@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "values": [
+    { "name": "disc revision", "group": "disc", "value": "sega-gt-eu-1.000", "source": "--verify-disc" },
+    { "name": "1ST_READ.BIN size", "group": "disc", "value": 1956804, "unit": "bytes", "source": "--verify-disc" },
+    { "name": "program sha256", "group": "disc", "value": "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33", "source": "--verify-disc" },
+    { "name": "program load base", "group": "runtime", "value": "0x8C010000", "source": "game.rs (console boot address)" },
+    { "name": "program entry", "group": "runtime", "value": "0x8C140F60", "source": "main.rs translation seed" },
+    { "name": "initial stack pointer", "group": "runtime", "value": "0x8C00F400", "source": "game.rs" },
+    { "name": "initial status register", "group": "runtime", "value": "0xF0", "source": "game.rs" },
+    { "name": "cpu clock", "group": "hardware", "value": 200, "unit": "MHz", "source": "public Dreamcast hardware spec" },
+    { "name": "main ram", "group": "hardware", "value": 16, "unit": "MB", "source": "public Dreamcast hardware spec" },
+    { "name": "video ram", "group": "hardware", "value": 8, "unit": "MB", "source": "public Dreamcast hardware spec" },
+    { "name": "video output", "group": "hardware", "value": "640x480", "source": "public Dreamcast hardware spec" },
+    { "name": "audio sample rate", "group": "hardware", "value": 44100, "unit": "Hz", "source": "public Dreamcast hardware spec" },
+    { "name": "top speed and gear ratios", "group": "driving", "value": "defined by the original SH-4 code, not yet extracted", "estimated": true },
+    { "name": "acceleration braking steering", "group": "driving", "value": "defined by the original SH-4 code, not yet extracted", "estimated": true },
+    { "name": "damage and wear", "group": "driving", "value": "defined by the original SH-4 code, not yet extracted", "estimated": true },
+    { "name": "race rules laps time", "group": "rules", "value": "defined by the original SH-4 code, not yet extracted", "estimated": true },
+    { "name": "controls and key mapping", "group": "controls", "value": "defined by the original SH-4 code and Maple input, not yet extracted", "estimated": true },
+    { "name": "hud layout", "group": "hud", "value": "defined by the original PowerVR2 drawing code, not yet extracted", "estimated": true },
+    { "name": "opponent ai", "group": "rules", "value": "defined by the original SH-4 code, not yet extracted", "estimated": true }
+  ]
+}

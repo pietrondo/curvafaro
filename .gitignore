@@ -1,0 +1,25 @@
+/target
+
+# Modulo del gioco: generato sul PC di chi possiede il gioco, mai distribuito.
+/src/gen/part_*.rs
+/src/gen/generated.rs
+/src/gen/stamp.txt
+
+# Immagini e risultati dei controlli locali.
+/shots
+
+# Mai dischi, dump, BIOS o asset del gioco.
+*.nrg
+*.gdi
+*.cdi
+*.chd
+*.iso
+*.bin
+*.dat
+*.elf
+*.gdr
+*.cue
+*.mdf
+*.mds
+dc_boot.bin
+dc_flash.bin

@@ -1,0 +1,13 @@
+NOTICE
+
+Questo progetto è una ricompilazione statica scritta da zero, distribuita con licenza MIT.
+Non contiene codice, asset, BIOS, dump o altri materiali di SEGA Corporation.
+
+"Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non è affiliato,
+sponsorizzato né approvato da SEGA.
+
+Il modulo di gioco tradotto (src/gen/) viene generato sul computer del giocatore dalla sua
+copia verificata del gioco, resta su quel computer e non può essere ridistribuito.
+
+Dipendenze di terze parti: nessuna. Il progetto usa solo la libreria standard di Rust e le
+API di sistema del sistema operativo.

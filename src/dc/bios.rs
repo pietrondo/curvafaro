@@ -1,0 +1,317 @@
+//! Chiamate di sistema del BIOS Dreamcast.
+//!
+//! Il BIOS vero riempie quattro vettori all'inizio della RAM con i puntatori ai
+//! propri gestori; il gioco carica il puntatore e salta. Qui i vettori
+//! puntano a un'area trappola: quando il programma ci arriva, l'esecuzione
+//! passa a queste funzioni e ritorna all'indirizzo in PR.
+//!
+//! Riferimento: https://mc.pp.se/dc/syscalls.html
+
+use super::cpu::Cpu;
+use crate::disc::Disc;
+
+pub const VEC_SYSINFO: u32 = 0x8C00_00B0;
+pub const VEC_ROMFONT: u32 = 0x8C00_00B4;
+pub const VEC_FLASH: u32 = 0x8C00_00B8;
+pub const VEC_MISC: u32 = 0x8C00_00BC;
+
+/// Area in cui mettiamo i nostri gestori finti.
+pub const TRAP_BASE: u32 = 0x8C00_0800;
+
+pub struct GdromRequest {
+    pub id: u32,
+    pub code: u32,
+    pub params: u32,
+    pub done: bool,
+    pub status: [u32; 4],
+}
+
+pub struct Bios {
+    pub flash: Vec<u8>,
+    pub requests: Vec<GdromRequest>,
+    pub next_id: u32,
+    /// Gestori installati dal gioco per le superfunzioni del vettore MISC.
+    pub handlers: [u32; 8],
+    pub sector_mode: [u32; 4],
+    pub log: Vec<String>,
+    pub gdrom_inited: bool,
+}
+
+impl Bios {
+    pub fn new() -> Bios {
+        Bios {
+            flash: vec![0xFF; 128 * 1024],
+            requests: Vec::new(),
+            next_id: 1,
+            handlers: [0; 8],
+            sector_mode: [0, 8192, 2048, 2048],
+            log: Vec::new(),
+            gdrom_inited: false,
+        }
+    }
+
+    pub fn note(&mut self, what: String) {
+        if self.log.len() < 200 {
+            self.log.push(what);
+        }
+    }
+
+    /// Scrive i vettori: il gioco li legge e salta ai nostri gestori.
+    pub fn install(&self, cpu: &mut Cpu) {
+        let traps = [
+            (VEC_SYSINFO, TRAP_BASE),
+            (VEC_ROMFONT, TRAP_BASE + 4),
+            (VEC_FLASH, TRAP_BASE + 8),
+            (VEC_MISC, TRAP_BASE + 12),
+        ];
+        for (slot, handler) in traps {
+            cpu.mem.write32(slot, handler);
+        }
+    }
+
+    /// Se il programma è entrato in un gestore, esegue la chiamata di sistema.
+    pub fn dispatch(&mut self, cpu: &mut Cpu, disc: &mut Disc) -> bool {
+        let pc = cpu.pc;
+        if pc < TRAP_BASE || pc >= TRAP_BASE + 16 {
+            return false;
+        }
+        let vector = (pc - TRAP_BASE) / 4;
+        let ret = cpu.pr;
+        match vector {
+            0 => self.sysinfo(cpu),
+            1 => self.romfont(cpu),
+            2 => self.flashrom(cpu),
+            _ => self.misc(cpu, disc),
+        }
+        cpu.pc = ret;
+        true
+    }
+
+    fn sysinfo(&mut self, cpu: &mut Cpu) {
+        let r7 = cpu.r[7];
+        match r7 {
+            0 => {
+                // SYSINFO_INIT: prepara i dati di sistema in 8C000068-8C00007F
+                for i in 0..6u32 {
+                    cpu.mem.write32(0x8C00_0068 + i * 4, 0);
+                }
+                cpu.r[0] = 0;
+            }
+            2 => {
+                // SYSINFO_ICON: r4 = icona, r5 = destinazione (704 byte)
+                cpu.r[0] = 0xFFFF_FFFF; // -1: lettura fallita
+            }
+            3 => {
+                // SYSINFO_ID: puntatore all'identificativo di 8 byte
+                cpu.r[0] = 0x8C00_0068;
+            }
+            _ => {
+                self.note(format!("SYSINFO non implementata: r7={r7}"));
+                cpu.r[0] = 0;
+            }
+        }
+    }
+
+    fn romfont(&mut self, cpu: &mut Cpu) {
+        let r1 = cpu.r[1];
+        self.note(format!("ROMFONT richiesta: r1={r1}"));
+        cpu.r[0] = 0;
+    }
+
+    fn flashrom(&mut self, cpu: &mut Cpu) {
+        let r7 = cpu.r[7];
+        match r7 {
+            0 => {
+                // FLASHROM_INFO: r4 = partizione, r5 = due interi (offset, dimensione)
+                let part = cpu.r[4];
+                let out = cpu.r[5];
+                if part <= 4 {
+                    cpu.mem.write32(out, part * 0x1_0000);
+                    cpu.mem.write32(out + 4, 0x1_0000);
+                    cpu.r[0] = 0;
+                } else {
+                    cpu.r[0] = 0xFFFF_FFFF;
+                }
+            }
+            1 => {
+                // FLASHROM_READ: r4 = posizione, r5 = destinazione, r6 = byte
+                let start = cpu.r[4] as usize;
+                let dst = cpu.r[5];
+                let len = cpu.r[6] as usize;
+                let mut done = 0usize;
+                while done < len && start + done < self.flash.len() {
+                    cpu.mem.write8(dst + done as u32, self.flash[start + done]);
+                    done += 1;
+                }
+                cpu.r[0] = done as u32;
+            }
+            2 => {
+                // FLASHROM_WRITE: r4 = posizione, r5 = origine, r6 = byte
+                let start = cpu.r[4] as usize;
+                let src = cpu.r[5];
+                let len = cpu.r[6] as usize;
+                let mut done = 0usize;
+                while done < len && start + done < self.flash.len() {
+                    let v = cpu.mem.read8(src + done as u32);
+                    // si possono solo scrivere 0 dove c'è 1
+                    self.flash[start + done] &= v;
+                    done += 1;
+                }
+                cpu.r[0] = done as u32;
+            }
+            3 => {
+                // FLASHROM_DELETE: r4 = inizio partizione
+                let start = cpu.r[4] as usize;
+                for i in 0..0x1_0000usize {
+                    if start + i < self.flash.len() {
+                        self.flash[start + i] = 0xFF;
+                    }
+                }
+                cpu.r[0] = 0;
+            }
+            _ => {
+                self.note(format!("FLASHROM non implementata: r7={r7}"));
+                cpu.r[0] = 0xFFFF_FFFF;
+            }
+        }
+    }
+
+    fn misc(&mut self, cpu: &mut Cpu, disc: &mut Disc) {
+        let r6 = cpu.r[6] as i32;
+        let r7 = cpu.r[7];
+        if r6 == -1 {
+            match r7 {
+                0 => {
+                    self.install(cpu);
+                    cpu.r[0] = 0;
+                }
+                1 => {
+                    // MISC_SETVECTOR: r4 = superfunzione, r5 = gestore o 0
+                    let sup = (cpu.r[4] & 7) as usize;
+                    self.handlers[sup] = cpu.r[5];
+                    self.note(format!("MISC_SETVECTOR: superfunzione {sup} -> 0x{:08x}", cpu.r[5]));
+                    cpu.r[0] = 0;
+                }
+                _ => {
+                    self.note(format!("MISC non implementata: r7={r7}"));
+                    cpu.r[0] = 0;
+                }
+            }
+            return;
+        }
+        if r6 >= 1 && r6 <= 7 {
+            let handler = self.handlers[r6 as usize];
+            if handler != 0 {
+                // il gioco ha installato un gestore proprio: lo eseguiamo
+                cpu.pc = handler;
+                return;
+            }
+            self.note(format!("superfunzione {r6} senza gestore"));
+            cpu.r[0] = 0xFFFF_FFFF;
+            return;
+        }
+        // r6 == 0: GDROM
+        self.gdrom(cpu, disc, r7);
+    }
+
+    fn gdrom(&mut self, cpu: &mut Cpu, disc: &mut Disc, r7: u32) {
+        match r7 {
+            3 => {
+                self.gdrom_inited = true;
+                self.note("GDROM_INIT".into());
+            }
+            4 => {
+                // GDROM_CHECK_DRIVE: r4 = due interi (stato, tipo disco)
+                let out = cpu.r[4];
+                cpu.mem.write32(out, 2); // in standby
+                cpu.mem.write32(out + 4, 0x80); // GDROM
+                cpu.r[0] = 0;
+            }
+            10 => {
+                // GDROM_SECTOR_MODE: r4 = 4 interi (0 = imposta, 1 = interroga)
+                let p = cpu.r[4];
+                let get = cpu.mem.read32(p);
+                if get == 0 {
+                    for i in 0..4usize {
+                        self.sector_mode[i] = cpu.mem.read32(p + (i as u32) * 4);
+                    }
+                    cpu.r[0] = 0;
+                } else {
+                    for i in 0..4usize {
+                        cpu.mem.write32(p + (i as u32) * 4, self.sector_mode[i]);
+                    }
+                    cpu.r[0] = 0;
+                }
+            }
+            0 => {
+                // GDROM_SEND_COMMAND: r4 = codice, r5 = blocco parametri
+                let code = cpu.r[4];
+                let params = cpu.r[5];
+                let id = self.next_id;
+                self.next_id += 1;
+                let mut words = [0u32; 8];
+                for (i, w) in words.iter_mut().enumerate() {
+                    *w = cpu.mem.read32(params + (i as u32) * 4);
+                }
+                self.note(format!(
+                    "GDROM_SEND_COMMAND id={id} codice=0x{code:02x} parametri=0x{params:08x} [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
+                    words[0], words[1], words[2], words[3], words[4], words[5]
+                ));
+                self.requests.push(GdromRequest { id, code, params, done: false, status: [0; 4] });
+                cpu.r[0] = id;
+            }
+            1 => {
+                // GDROM_CHECK_COMMAND: r4 = id, r5 = 4 interi di stato
+                let id = cpu.r[4];
+                let out = cpu.r[5];
+                let mut result = 0u32;
+                if let Some(req) = self.requests.iter().find(|r| r.id == id) {
+                    result = if req.done { 2 } else { 1 };
+                    for i in 0..4usize {
+                        cpu.mem.write32(out + (i as u32) * 4, req.status[i]);
+                    }
+                }
+                cpu.r[0] = result;
+            }
+            2 => {
+                // GDROM_MAINLOOP: esegue le richieste in coda
+                let pending: Vec<usize> = self
+                    .requests
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| !r.done)
+                    .map(|(i, _)| i)
+                    .collect();
+                for i in pending {
+                    let (code, params) = (self.requests[i].code, self.requests[i].params);
+                    self.run_gdrom_command(cpu, disc, code, params);
+                    self.requests[i].done = true;
+                }
+            }
+            8 => {
+                // GDROM_ABORT_COMMAND
+                let id = cpu.r[4];
+                self.requests.retain(|r| r.id != id);
+                cpu.r[0] = 0;
+            }
+            9 => { /* GDROM_RESET */ }
+            _ => {
+                self.note(format!("GDROM non implementata: r7={r7}"));
+                cpu.r[0] = 0xFFFF_FFFF;
+            }
+        }
+    }
+
+    /// Esegue un comando del GD-ROM. Per ora registra e basta: i codici
+    /// effettivamente usati dal gioco si scoprono dai log.
+    fn run_gdrom_command(&mut self, cpu: &mut Cpu, _disc: &mut Disc, code: u32, params: u32) {
+        let mut words = [0u32; 6];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = cpu.mem.read32(params + (i as u32) * 4);
+        }
+        self.note(format!(
+            "esecuzione comando GDROM 0x{code:02x}: [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
+            words[0], words[1], words[2], words[3], words[4], words[5]
+        ));
+    }
+}

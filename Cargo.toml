@@ -1,0 +1,22 @@
+[package]
+name = "segagt-recomp"
+version = "0.1.0"
+edition = "2021"
+description = "Sega GT (Dreamcast, SH-4) static recompilation to native Windows, in Rust"
+
+[[bin]]
+name = "segagt"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.dev]
+opt-level = 0
+debug = false
+incremental = true
+
+[profile.release]
+opt-level = 1
+debug = false
+codegen-units = 16
+panic = "abort"
