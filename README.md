@@ -12,21 +12,21 @@ verificata, e non va distribuito.
 > "Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non è affiliato
 > né approvato da SEGA. Vedi `NOTICE`.
 
-## Stato, con prove
+## Latest verified development run
 
-| Passo | Stato | Prova |
-|---|---|---|
-| Legge la copia del giocatore (`.nrg`, ISO9660) | funziona | `--verify-disc`: `sega-gt-eu-1.000`, 1.956.804 byte |
-| Traduce SH‑4 → Rust e compila | funziona | `--prepare`: scoperta statica (`bsr`, `jsr` su letterale, prologo SH‑4), 4000 funzioni in 577 moduli locali; poi `cargo build --release` |
-| Esegue il programma ricompilato | parziale | 48.000.000 istruzioni, 23 frame video, 788 accessi hardware non emulati |
-| Raggiunge il menu / una gara | **bloccato** | si ferma nell'inizializzazione: mancano PowerVR2, Holly e Maple |
-| Audio, comandi, salvataggi | non verificato | dipende dal punto sopra |
-| RecompLauncher | non integrato | non c'è ancora una gara da lanciare |
+Sega GT is **not playable yet**. In the latest development test with the PAL copy
+(`sega-gt-eu-1.000`), a strict Rust build executed translated code past the
+previous stop at `0x8C149CB2` and returned to the caller. At about 44.05 million
+guest instructions, the game requested a restart to the Dreamcast BIOS menu.
+There is no verified original frame, game menu or race yet.
 
-Il punto esatto del blocco è l'hardware della console: senza la GPU (liste di comando,
-texture, tile/vertex), i registri Holly (interrupt, DMA, bus G2) e Maple (controller/VMU),
-il gioco resta nel suo ciclo di avvio e non disegna nulla. Non è aggirabile con un'immagine
-sostitutiva senza smettere di essere una ricompilazione fedele.
+Only strict execution counts for the native boot milestone. A diagnostic
+interpreter, rendering signal or synthetic test does not establish that the
+original game is playable. RecompLauncher packaging remains a future step.
+
+**Maintainers:** Update this README when a milestone is verified or when build
+and launch instructions change. Check staged changes and outgoing commits for
+personal data and game-derived material before pushing.
 
 ## Compilare
 
