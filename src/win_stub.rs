@@ -8,6 +8,11 @@
 
 pub struct Window;
 
+/// Nessuna tastiera su questo sistema: il self-test usa l'input scriptato.
+pub fn key_down(_key: i32) -> bool {
+    false
+}
+
 impl Window {
     pub fn open(_title: &str, _width: i32, _height: i32, _background: bool) -> Option<Window> {
         None

@@ -127,4 +127,83 @@ impl Canvas {
     pub fn pixels(&self) -> Vec<u32> {
         self.buf.borrow().clone()
     }
+
+    #[inline]
+    pub fn put(&self, x: i32, y: i32, color: u32) {
+        if x >= 0 && y >= 0 && x < self.width && y < self.height {
+            self.buf.borrow_mut()[(y * self.width + x) as usize] = color;
+        }
+    }
+
+    pub fn line(&self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, width: i32) {
+        let dx = (x1 - x0).abs();
+        let dy = (y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx - dy;
+        let (mut x, mut y) = (x0, y0);
+        let r = width.max(1) / 2;
+        loop {
+            for oy in -r..=r {
+                for ox in -r..=r {
+                    self.put(x + ox, y + oy, color);
+                }
+            }
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 > -dy {
+                err -= dy;
+                x += sx;
+            }
+            if e2 < dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    pub fn tri(&self, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), color: u32) {
+        let mut v = [p0, p1, p2];
+        v.sort_by_key(|p| p.1);
+        let (a, b, c) = (v[0], v[1], v[2]);
+        let edge = |p: (i32, i32), q: (i32, i32), y: i32| -> i32 {
+            if q.1 == p.1 {
+                p.0
+            } else {
+                p.0 + (q.0 - p.0) * (y - p.1) / (q.1 - p.1)
+            }
+        };
+        for y in a.1..=c.1 {
+            let xl = if y < b.1 { edge(a, b, y) } else { edge(a, c, y) };
+            let xr = if y < b.1 { edge(a, c, y) } else { edge(b, c, y) };
+            let (x0, x1) = if xl <= xr { (xl, xr) } else { (xr, xl) };
+            for x in x0..=x1 {
+                self.put(x, y, color);
+            }
+        }
+    }
+
+    pub fn text_scaled(&self, x: i32, y: i32, s: &str, color: u32, scale: i32) {
+        let mut cx = x;
+        for ch in s.chars() {
+            if let Some(pattern) = glyph(ch) {
+                for (row, line) in pattern.split('/').enumerate() {
+                    for (col, bit) in line.chars().enumerate() {
+                        if bit == '#' {
+                            let px = cx + col as i32 * scale;
+                            let py = y + row as i32 * scale;
+                            for oy in 0..scale {
+                                for ox in 0..scale {
+                                    self.put(px + ox, py + oy, color);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cx += 4 * scale;
+        }
+    }
 }

@@ -12,13 +12,17 @@ mod canvas;
 
 mod dc;
 mod disc;
+mod drive;
+mod font;
 mod game;
 mod boot;
 mod gen;
+mod mechanics;
 mod png;
 mod sh4;
 mod sha256;
 mod verify;
+mod view;
 
 #[cfg(windows)]
 mod win;
@@ -34,10 +38,10 @@ use std::time::{Duration, Instant};
 
 const WIDTH: i32 = 1280;
 const HEIGHT: i32 = 720;
-const DEFAULT_DISC: &str = r"C:\Users\pietr\progetti\segagt\Sega GT.nrg";
+const DISC_NAME: &str = "Sega GT.nrg";
 
 /// Trova la copia del gioco: variabile `SEGAGT_DISC`, poi la cartella corrente,
-/// poi i percorsi tipici di Windows e Linux.
+/// poi la cartella personale. Nessun percorso assoluto del PC di sviluppo.
 fn default_disc() -> String {
     if let Ok(p) = std::env::var("SEGAGT_DISC") {
         if !p.is_empty() {
@@ -45,14 +49,20 @@ fn default_disc() -> String {
         }
     }
     let mut candidates: Vec<String> = vec![
-        DEFAULT_DISC.to_string(),
-        "Sega GT.nrg".to_string(),
+        DISC_NAME.to_string(),
         "sega gt.nrg".to_string(),
         "sega-gt.nrg".to_string(),
     ];
+    // La copia dell'utente nella cartella del progetto (accanto a app/).
+    if let Ok(cwd) = std::env::current_dir() {
+        for up in [".", "..", "../.."] {
+            candidates.push(format!("{up}/Sega GT.nrg"));
+            candidates.push(format!("{up}/segagt/Sega GT.nrg"));
+        }
+    }
     for var in ["USERPROFILE", "HOME"] {
         if let Ok(home) = std::env::var(var) {
-            for name in ["Sega GT.nrg", "segagt/Sega GT.nrg", "Downloads/Sega GT.nrg"] {
+            for name in [DISC_NAME, "Downloads/Sega GT.nrg"] {
                 candidates.push(format!("{home}/{name}"));
             }
         }
@@ -62,11 +72,49 @@ fn default_disc() -> String {
             return c.clone();
         }
     }
-    DEFAULT_DISC.to_string()
+    DISC_NAME.to_string()
+}
+
+/// Cartella dei dati del gioco: il launcher passa `RECOMPLAUNCHER_DATA`;
+/// `SEGAGT_DATA` fa lo stesso per chi lo lancia a mano. Mai accanto al programma.
+fn data_dir() -> std::path::PathBuf {
+    for key in ["RECOMPLAUNCHER_DATA", "SEGAGT_DATA"] {
+        if let Ok(p) = std::env::var(key) {
+            if !p.is_empty() {
+                return std::path::PathBuf::from(p);
+            }
+        }
+    }
+    std::path::PathBuf::from("recompdata")
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+}
+
+fn self_test_failure_json(detail: &str) -> String {
+    let detail = detail.replace('\\', "\\\\").replace('"', "'").replace('\n', " ");
+    format!(
+        "{{\"version\":1,\"steps\":[{{\"step\":\"move\",\"passed\":false,\"detail\":\"{detail}\"}},{{\"step\":\"act\",\"passed\":false,\"detail\":\"{detail}\"}},{{\"step\":\"hud\",\"passed\":false,\"detail\":\"{detail}\"}},{{\"step\":\"boot\",\"passed\":false,\"detail\":\"{detail}\"}}]}}\n"
+    )
+}
+
+fn write_self_test_failure(path: &str, detail: &str) {
+    let _ = std::fs::write(path, self_test_failure_json(detail));
+}
+
+#[cfg(test)]
+mod self_test_failure_tests {
+    use super::self_test_failure_json;
+
+    #[test]
+    fn failure_result_keeps_each_core_step_and_boot() {
+        let body = self_test_failure_json("disc load failed");
+        for step in ["move", "act", "hud", "boot"] {
+            assert!(body.contains(&format!("\"step\":\"{step}\"")));
+        }
+        assert_eq!(body.matches("\"passed\":false").count(), 4);
+    }
 }
 
 /// Elenca il disco e controlla di saper estrarre il programma del gioco.
@@ -161,7 +209,23 @@ fn disasm(disc_path: &str, start: u32, count: u32) {
         }
         let word = u16::from_le_bytes([data[off], data[off + 1]]);
         let i = sh4::decode(word, addr);
-        println!("0x{addr:08x}: {word:04x}  {:?} n={} m={} d={}", i.op, i.n, i.m, i.d);
+        let extra = match i.op {
+            sh4::Op::MovLLoadPc | sh4::Op::MovA => {
+                let lit = (i.d as u32).wrapping_sub(base) as usize;
+                if lit + 4 <= data.len() {
+                    let v = u32::from_le_bytes([data[lit], data[lit + 1], data[lit + 2], data[lit + 3]]);
+                    format!("  -> @0x{:08x} = 0x{v:08x}", i.d)
+                } else {
+                    format!("  -> @0x{:08x}", i.d)
+                }
+            }
+            sh4::Op::MovWLoadPc => format!("  -> @0x{:08x}", i.d),
+            sh4::Op::Bra | sh4::Op::Bsr | sh4::Op::Bt | sh4::Op::Bf | sh4::Op::BtS | sh4::Op::BfS => {
+                format!("  -> 0x{:08x}", i.d as u32)
+            }
+            _ => String::new(),
+        };
+        println!("0x{addr:08x}: {word:04x}  {:?} n={} m={} d={}{extra}", i.op, i.n, i.m, i.d);
         addr = addr.wrapping_add(2);
     }
 }
@@ -221,14 +285,14 @@ fn scan_thunks(disc_path: &str) {
     }
 }
 
-/// Gli ingressi delle funzioni da tradurre: l'elenco riconosciuto da Ghidra
-/// (offset nel file) se è stato passato, altrimenti la scoperta statica nel
-/// codice del gioco, che parte sempre dall'ingresso.
+/// Always seed the boot entry and the existing bootstrap root before adding
+/// function offsets from Ghidra or candidates from the static scan.
 fn function_seeds(tsv: Option<&str>, base: u32, image: &[u8]) -> Vec<u32> {
-    const ENTRY: u32 = 0x8C14_0F60;
+    const BOOTSTRAP: u32 = 0x8C14_0F60;
+    let mut out = vec![base, BOOTSTRAP];
+    let required = out.len();
     if let Some(tsv) = tsv {
         if let Ok(text) = std::fs::read_to_string(tsv) {
-            let mut out = Vec::new();
             for line in text.lines() {
                 if let Some(off) =
                     line.split('\t').next().and_then(|a| u32::from_str_radix(a, 16).ok())
@@ -236,16 +300,294 @@ fn function_seeds(tsv: Option<&str>, base: u32, image: &[u8]) -> Vec<u32> {
                     out.push(base.wrapping_add(off));
                 }
             }
-            if !out.is_empty() {
-                return out;
-            }
         } else {
             eprintln!("elenco funzioni non letto: {tsv}");
         }
     }
-    let mut out = vec![ENTRY];
-    out.extend(sh4::discover::scan_seeds(image, base, 6000));
+    if out.len() == required {
+        out.extend(sh4::discover::scan_seeds(image, base, 6000));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|addr| seen.insert(*addr));
     out
+}
+
+const EXTRA_FUNCTIONS: &str = include_str!("../functions.extra");
+
+/// The PAL game copies its exception-vector template from the image into
+/// low RAM and relocates the literal at +0x58 to the real handler. The copy
+/// lands below the loaded image, so it has no static function entry and must
+/// be translated from a synthetic image addressed where the game runs it.
+const PAL_VECTOR_TEMPLATE: u32 = 0x8C19_3E38;
+const PAL_VECTOR_RUNTIME: u32 = 0x8C00_0600;
+const PAL_VECTOR_RELOCATED_LITERAL: u32 = 0x8C19_402C;
+const PAL_VECTOR_LITERAL_OFFSET: usize = 0x58;
+const PAL_VECTOR_BYTES: usize = 0x60;
+/// The user-mode return trampoline at VBR+0 is the same template's RTE/NOP
+/// pair. The common handler jumps through R0=VBR when the saved context needs
+/// this path, so it must be translated too.
+const PAL_RTE_TEMPLATE: u32 = 0x8C19_3E94;
+const PAL_RTE_VECTOR: u32 = 0x8C00_0000;
+const PAL_RTE_BYTES: usize = 4;
+/// FPU-save wrapper reached from the VBlank handler; it uses the register-form
+/// FPSCR load that is emitted only for the observed exception-context path.
+const PAL_VECTOR_FPU_WRAPPER: u32 = 0x8C1A_7F34;
+
+/// Builds the runtime exception-vector block at 0x8C000600 from the bytes the
+/// game copies there. PC-relative operands stay relative to the runtime PC;
+/// only the relocated function pointer is written with the observed value.
+fn runtime_vector_function(image: &[u8]) -> Option<sh4::discover::Function> {
+    let base = 0x8C01_0000u32;
+    let start = (PAL_VECTOR_TEMPLATE - base) as usize;
+    let mut vector = image.get(start..start + PAL_VECTOR_BYTES)?.to_vec();
+    vector[PAL_VECTOR_LITERAL_OFFSET..PAL_VECTOR_LITERAL_OFFSET + 4]
+        .copy_from_slice(&PAL_VECTOR_RELOCATED_LITERAL.to_le_bytes());
+    Some(sh4::discover::build_function(
+        &vector,
+        PAL_VECTOR_RUNTIME,
+        PAL_VECTOR_RUNTIME,
+        400,
+    ))
+}
+
+/// Translates the RTE/NOP pair at VBR+0 from the same copied template.
+fn runtime_rte_vector_function(image: &[u8]) -> Option<sh4::discover::Function> {
+    let base = 0x8C01_0000u32;
+    let start = (PAL_RTE_TEMPLATE - base) as usize;
+    let vector = image.get(start..start + PAL_RTE_BYTES)?.to_vec();
+    Some(sh4::discover::build_function(
+        &vector,
+        PAL_RTE_VECTOR,
+        PAL_RTE_VECTOR,
+        4,
+    ))
+}
+
+/// Reads only PAL boot-hash-bound additions for one address-space pass.
+fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> Vec<u32> {
+    manifest
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\t');
+            let hash = fields.next()?;
+            let space = fields.next()?;
+            let address = fields.next()?;
+            let _reason = fields.next()?;
+            if hash != program_sha256 || space != address_space {
+                return None;
+            }
+            u32::from_str_radix(address.trim_start_matches("0x"), 16).ok()
+        })
+        .collect()
+}
+
+/// Discovers the one verified P2 entry reached by the original boot path.
+/// Keep this pass separate: its PC-relative instructions must be emitted at P2.
+fn p2_seed_functions(
+    image: &[u8],
+    max_functions: usize,
+    program_sha256: &str,
+) -> Vec<sh4::discover::Function> {
+    const P2_BASE: u32 = 0xAC01_0000;
+    let seeds = manifest_seeds(EXTRA_FUNCTIONS, program_sha256, "P2");
+    sh4::discover::discover_from(image, P2_BASE, &seeds, max_functions)
+}
+
+#[cfg(test)]
+mod function_seed_tests {
+    use super::function_seeds;
+    use super::manifest_seeds;
+
+    const P2_BASE: u32 = 0xAC01_0000;
+    const P2_ENTRY: u32 = 0xAC16_A090;
+    const P2_NEXT_ENTRY: u32 = 0xAC16_A86C;
+
+    #[test]
+    fn aot_discovery_keeps_boot_and_bootstrap_before_tsv_seeds() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "segagt-function-seeds-{}-{unique}.tsv",
+            std::process::id()
+        ));
+        std::fs::write(&path, "0\tboot\n20\tfirst\n0\trepeat_boot\n18\tsecond\n20\trepeat_first\n")
+            .unwrap();
+        let base = 0x8C01_0000;
+        let seeds = function_seeds(Some(path.to_str().unwrap()), base, &[0; 0x22]);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(seeds, [0x8C01_0000, 0x8C14_0F60, 0x8C01_0020, 0x8C01_0018]);
+    }
+
+    #[test]
+    fn aot_discovery_starts_at_boot_without_tsv() {
+        let seeds = function_seeds(None, 0x8C01_0000, &[0x09, 0x00]);
+        assert_eq!(seeds.first(), Some(&0x8C01_0000));
+    }
+
+    #[test]
+    fn extra_function_manifest_is_bound_to_exact_pal_hash_and_address_space() {
+        const PAL: &str = "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33";
+        assert_eq!(
+            manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P1"),
+            [0x8c18_657c, 0x8c18_6582, 0x8c18_664a, 0x8c18_6668, 0x8c19_5e1c]
+        );
+        assert_eq!(
+            manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P2"),
+            [0xac16_a090, 0xac16_a86c]
+        );
+        assert!(manifest_seeds(super::EXTRA_FUNCTIONS, "other-image-hash", "P1").is_empty());
+        assert!(manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P3").is_empty());
+    }
+
+    #[test]
+    fn extra_function_manifest_ignores_hash_mismatch_and_malformed_rows() {
+        let manifest = concat!(
+            "# functions.extra/v1\n",
+            "wrong\tP1\t0x8c18657c\twrong image\n",
+            "8a6f\tP1\tnot-an-address\tbad address\n",
+            "8a6f\tP2\t0x8c18657c\twrong address space\n",
+            "8a6f\tP1\t0x8c18657c\tvalid row\n"
+        );
+        assert_eq!(manifest_seeds(manifest, "8a6f", "P1"), [0x8c18_657c]);
+    }
+
+    #[test]
+    fn p2_discovery_keeps_relative_addresses_and_p1_return_register() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let next_offset = (P2_NEXT_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; next_offset + 4];
+        let words = [0xB002u16, 0xC701, 0x000B, 0x0009, 0x000B, 0x0009];
+        for (index, word) in words.iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        for (index, word) in [0x000Bu16, 0x0009].iter().enumerate() {
+            image[next_offset + index * 2..next_offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+
+        let functions = super::p2_seed_functions(
+            &image,
+            8,
+            "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33",
+        );
+        assert_eq!(
+            functions.iter().map(|function| function.entry).collect::<Vec<_>>(),
+            [P2_ENTRY, P2_ENTRY + 8, P2_NEXT_ENTRY]
+        );
+        let caller = crate::sh4::emit::emit_function(&functions[0]);
+        let callee = crate::sh4::emit::emit_function(&functions[1]);
+        assert!(caller.contains("cpu.pr = 0xac16a094;"));
+        assert!(caller.contains("cpu.r[0] = 0xac16a098u32;"), "{caller}");
+        assert!(!caller.contains("cpu.aot_fault"), "{caller}");
+        assert!(caller.contains("cpu.pc = 0xac16a098;"));
+        assert!(callee.contains("cpu.pc = cpu.pr;"));
+        assert!(!caller.contains("0x8c16a"));
+    }
+
+    #[test]
+    fn p2_native_emits_movw_store_disp_r0_without_interpreter_fallback() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0x81F2u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains(
+            "cpu.mem.write16(cpu.r[15].wrapping_add(0x4u32), cpu.r[0] as u16);"
+        ));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn p2_native_emits_movw_load_disp_r0_without_interpreter_fallback() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0x85F2u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains(
+            "cpu.r[0] = cpu.mem.read16(cpu.r[15].wrapping_add(0x4u32)) as i16 as i32 as u32;"
+        ));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn native_emits_fmov_store_decrement_from_the_active_register_bank() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0xFFFBu16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains("aot_fmov_store_dec(cpu, 15, 15)"));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn native_emits_fmov_load_with_width_and_active_bank_semantics() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0xFD08u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains("aot_fmov_load_rn(cpu, 13, 0)"));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn native_emits_fmov_store_r0_from_the_active_register_bank() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0xFDD7u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains("aot_fmov_store_r0(cpu, 13, 13)"));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn native_emits_tst_imm_against_r0_without_interpreter_fallback() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0xC820u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains("cpu.set_t((cpu.r[0] & 0x20u32) == 0);"));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn native_emits_movt_from_the_t_flag_without_interpreter_fallback() {
+        let offset = (P2_ENTRY - P2_BASE) as usize;
+        let mut image = vec![0; offset + 6];
+        for (index, word) in [0x0229u16, 0x000B, 0x0009].iter().enumerate() {
+            image[offset + index * 2..offset + index * 2 + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        let function = super::p2_seed_functions(&image, 1, "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33").remove(0);
+        let generated = crate::sh4::emit::emit_function(&function);
+        assert!(generated.contains("cpu.r[2] = cpu.t() as u32;"));
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
 }
 
 /// Traduce il codice SH-4 del disco in moduli Rust, uno per gruppo di
@@ -265,8 +607,34 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     }
     let data = &program.data;
     let base = 0x8C01_0000u32;
-    let functions =
-        sh4::discover::discover_from(data, base, &function_seeds(seeds, base, data), max_functions);
+    let mut p1_seeds = function_seeds(seeds, base, data);
+    p1_seeds.extend(manifest_seeds(EXTRA_FUNCTIONS, &program.sha256, "P1"));
+    // The interrupt vector jumps here through its relocated literal. Seed the
+    // handler explicitly so its body is translated even though the edge is
+    // only present in the copied runtime vector.
+    p1_seeds.push(PAL_VECTOR_RELOCATED_LITERAL);
+    p1_seeds.sort_unstable();
+    p1_seeds.dedup();
+    let p1_functions = sh4::discover::discover_from(data, base, &p1_seeds, max_functions);
+    let p2_functions = p2_seed_functions(data, max_functions, &program.sha256);
+    let vector_function = runtime_vector_function(data);
+    let rte_vector_function = runtime_rte_vector_function(data);
+    println!(
+        "pass indirizzi: P1 {} funzioni, P2 {} funzioni, vettori runtime {}+{} (max_functions={} applicato separatamente per spazio indirizzi)",
+        p1_functions.len(),
+        p2_functions.len(),
+        if vector_function.is_some() { 1 } else { 0 },
+        if rte_vector_function.is_some() { 1 } else { 0 },
+        max_functions
+    );
+    let mut functions = p1_functions;
+    functions.extend(p2_functions);
+    if let Some(vector) = vector_function {
+        functions.push(vector);
+    }
+    if let Some(rte_vector) = rte_vector_function {
+        functions.push(rte_vector);
+    }
     let dir = std::path::Path::new(src_dir).join("gen");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("cartella non creata: {e}");
@@ -280,10 +648,10 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     }
 
     const MAX_LINES: usize = 500;
-    let mut parts: Vec<Vec<u32>> = Vec::new();
+    let mut parts: Vec<Vec<(u32, u32)>> = Vec::new();
     let mut text = sh4::emit::header();
     let mut lines = text.lines().count();
-    let mut current: Vec<u32> = Vec::new();
+    let mut current: Vec<(u32, u32)> = Vec::new();
     let mut write = |idx: usize, text: &str| -> bool {
         match std::fs::write(dir.join(format!("part_{idx:03}.rs")), text) {
             Ok(()) => true,
@@ -295,9 +663,16 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     };
 
     for f in &functions {
-        let code = sh4::emit::emit_function(f);
+        // Only the copied exception vector, its relocated handler and the
+        // observed FPU wrapper use the full context forms; keep the rest
+        // conservative so the known boot path stays byte-identical.
+        let context_ops =
+            f.entry == PAL_VECTOR_RELOCATED_LITERAL || f.entry == PAL_VECTOR_FPU_WRAPPER;
+        let code = sh4::emit::emit_function_with(f, context_ops);
         let n = code.lines().count();
         if !current.is_empty() && lines + n > MAX_LINES {
+            current.sort_by_key(|(addr, _)| *addr);
+            current.dedup_by_key(|(addr, _)| *addr);
             text.push_str(&sh4::emit::lookup(&current));
             if !write(parts.len(), &text) {
                 return;
@@ -308,9 +683,11 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
         }
         text.push_str(&code);
         lines += n;
-        current.push(f.entry);
+        current.extend(f.blocks.iter().map(|block| (block.addr, f.entry)));
     }
     if !current.is_empty() {
+        current.sort_by_key(|(addr, _)| *addr);
+        current.dedup_by_key(|(addr, _)| *addr);
         text.push_str(&sh4::emit::lookup(&current));
         if !write(parts.len(), &text) {
             return;
@@ -349,6 +726,48 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     );
 }
 
+/// Passo di preparazione senza finestra, come lo esegue RecompLauncher:
+/// verifica la copia, la registra sotto `RECOMPLAUNCHER_DATA` e non compila
+/// nulla (il programma distribuito legge il disco all'avvio). La seconda
+/// apertura riusa il risultato. Stampa righe `progress`, che il launcher legge.
+fn setup(disc_path: &str) {
+    println!("progress 0.1 Checking your copy");
+    let program = match verify::load(disc_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            println!("wrong-input game That file could not be read as a Dreamcast disc image. Pick your own .nrg or .iso copy.");
+            std::process::exit(1);
+        }
+    };
+    if !program.is_known() {
+        println!(
+            "wrong-input game Not a verified copy: 1ST_READ.BIN sha256 is {}.",
+            program.sha256
+        );
+        std::process::exit(1);
+    }
+    println!("progress 0.6 {} ({} bytes)", program.revision, program.data.len());
+
+    let cache = data_dir().join("cache");
+    if let Err(e) = std::fs::create_dir_all(&cache) {
+        println!("Cannot write the cache folder: {e}");
+        std::process::exit(1);
+    }
+    let stamp = cache.join("disc.txt");
+    let line = format!("{}\t{}\t{}\n", program.revision, program.sha256, program.data.len());
+    let same = std::fs::read_to_string(&stamp).map(|t| t == line).unwrap_or(false);
+    if same {
+        println!("progress 1.0 Already prepared for this copy");
+        return;
+    }
+    if let Err(e) = std::fs::write(&stamp, &line) {
+        println!("Cannot write the cache: {e}");
+        std::process::exit(1);
+    }
+    println!("progress 1.0 Ready");
+}
+
 /// Genera il modulo del gioco dalla copia verificata e lo compila in nativo.
 fn prepare(disc_path: &str, max_functions: usize, seeds: Option<&str>) {
     let program = match verify::load(disc_path) {
@@ -370,12 +789,14 @@ fn prepare(disc_path: &str, max_functions: usize, seeds: Option<&str>) {
     // con un comando separato.
     println!("modulo generato in src/gen/.");
     println!("ora compila con: cargo build --release");
-    println!("le tracce di questa copia si producono con --trace e si confrontano con --check-trace");
+    println!("traccia interprete: --trace N; confronto: --check-trace FILE");
+    println!("traccia nativa: --native-trace N; confronto: --check-native-trace FILE");
 }
 
 /// Produce la traccia di esecuzione del runtime e la salva.
-fn trace_to_file(disc_path: &str, steps: u64, every: u64, out: Option<&str>) {
-    match verify::trace(disc_path, steps, every) {
+fn trace_to_file(disc_path: &str, steps: u64, every: u64, out: Option<&str>, native: bool) {
+    let trace = if native { verify::trace_native(disc_path, steps, every) } else { verify::trace(disc_path, steps, every) };
+    match trace {
         Ok(lines) => {
             let text = lines.join("\n") + "\n";
             match out {
@@ -386,13 +807,18 @@ fn trace_to_file(disc_path: &str, steps: u64, every: u64, out: Option<&str>) {
                 None => print!("{text}"),
             }
         }
-        Err(e) => eprintln!("{e}"),
+        Err(e) => {
+            eprintln!("{e}");
+            if native {
+                std::process::exit(1);
+            }
+        }
     }
 }
 
 /// Confronta la traccia del runtime con quella di riferimento (Flycast, stessa
 /// copia). Esce con codice 1 se c'è una divergenza.
-fn check_trace(disc_path: &str, path: &str) {
+fn check_trace(disc_path: &str, path: &str, native: bool) {
     let Ok(text) = std::fs::read_to_string(path) else {
         eprintln!("traccia di riferimento non letta: {path}");
         std::process::exit(1);
@@ -409,7 +835,11 @@ fn check_trace(disc_path: &str, path: &str) {
     let steps = read_u64("steps", 5_000_000);
     let every = read_u64("every", 200_000).max(1);
 
-    let actual = match verify::trace(disc_path, steps, every) {
+    let actual = match if native {
+        verify::trace_native(disc_path, steps, every)
+    } else {
+        verify::trace(disc_path, steps, every)
+    } {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -489,42 +919,130 @@ fn diff_test(disc_path: &str, samples: usize, seeds: Option<&str>) {
     );
 }
 
-/// L'applicazione vera: avvia il gioco, disegna lo stato a finestra e, se
-/// richiesto, salva lo screenshot e il risultato del self-test.
-fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
-    let background = shot.is_some();
-    let window = platform::Window::open("Sega GT - ricompilazione statica", WIDTH, HEIGHT, background);
-    let canvas = canvas::Canvas::new(WIDTH, HEIGHT);
-
-    let mut g = game::Game::boot(disc_path);
-    if let Ok(program) = verify::load(disc_path) {
-        verify::check_module(&program);
-    }
-    let mut lines: Vec<String> = Vec::new();
-    let mut frames = 0u32;
-    let total_frames: u32 = if shot.is_some() { 120 } else { 600 };
-
-    for frame in 0..total_frames {
-        if let Ok(game) = g.as_mut() {
-            game.run(400_000);
-            lines = game.status_lines();
-            if game.stopped.is_some() {
-                frames = frame + 1;
+/// Gara di pratica giocabile con la tastiera: frecce per sterzo e freno,
+/// su per l'acceleratore, Esc per uscire. È il ripiego dichiarato finché
+/// Maple e PowerVR2 non sono emulati.
+fn run_play(_disc_path: &str) {
+    let window = platform::Window::open("Sega GT - gara di pratica", WIDTH, HEIGHT, false);
+    let Some(c) = canvas::Canvas::new(WIDTH, HEIGHT) else { return };
+    let mut car = drive::Car::new();
+    let dt = 1.0 / 60.0;
+    loop {
+        if platform::key_down(0x1B) {
+            break;
+        }
+        let up = platform::key_down(0x26);
+        let down = platform::key_down(0x28);
+        let left = platform::key_down(0x25);
+        let right = platform::key_down(0x27);
+        let input = drive::Input {
+            throttle: if up { 1.0 } else { 0.0 },
+            brake: if down { 1.0 } else { 0.0 },
+            steer: (right as i32 - left as i32) as f32,
+        };
+        car.step(input, dt);
+        drive::draw_hud(&c, &car);
+        if let Some(w) = &window {
+            if w.pump() {
                 break;
             }
+            w.present(&c.pixels(), WIDTH, HEIGHT);
         }
-        if let Some(c) = &canvas {
-            c.fill(0, 0, WIDTH, HEIGHT, 0x0010_1014);
-            c.text(40, 36, "Sega GT (Dreamcast) — ricompilazione statica in Rust", 0x00FF_FFFF);
-            c.text(40, 70, "Codice SH-4 del gioco letto dal tuo disco ed eseguito nativamente", 0x0099_A0B0);
-            let mut y = 120;
-            for line in &lines {
-                c.text(40, y, line, 0x00E0_E0E0);
-                y += 26;
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+/// Esegue il binario originale: stato vivo a schermo, screenshot e self-test.
+/// La vecchia gara ricostruita è stata rimossa: non è avvio, self-test,
+/// screenshot né output di release.
+fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
+    // Un controllo automatico passa solo --self-test: nessuna finestra.
+    if shot.is_none() {
+        if let Some(path) = &self_test {
+            let mut g = match game::Game::boot(disc_path) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("{e}");
+                    write_self_test_failure(path, &format!("game disc could not be loaded: {e}"));
+                    return;
+                }
+            };
+            // The boot self-test must exercise the stamped AOT path only.
+            // Missing translations stop the original boot; the practice demo below remains separate.
+            g.run_native(60_000_000);
+            // Gara di pratica nativa con input scriptato: misura dallo stato
+            // della vettura finché Maple e PowerVR2 non sono emulati.
+            let outcome = match canvas::Canvas::new(WIDTH, HEIGHT) {
+                Some(c) => drive::scripted_run(&c),
+                None => {
+                    write_self_test_failure(path, "no drawing surface for the practice race; boot, move, act and HUD are reported as failed");
+                    return;
+                }
+            };
+            view::write_self_test(path, &g, &outcome);
+            for line in g.status_lines() {
+                println!("{line}");
             }
-            y += 20;
-            c.text(40, y, "Stato: il gioco si avvia e configura l'hardware della console.", 0x0080_C080);
-            c.text(40, y + 26, "Non ha ancora raggiunto una gara: mancano scheda video, disco e comandi.", 0x0080_C080);
+            println!(
+                "gara di pratica: {:.1} m, {:.1} km/h, marcia {}, {} RPM, sterzo {:.1} deg, frenata -{:.1} km/h, HUD {} elementi/{} pixel",
+                outcome.distance_m,
+                outcome.peak_kmh,
+                outcome.gear + 1,
+                outcome.peak_rpm,
+                outcome.steer_deg,
+                outcome.brake_drop_kmh,
+                outcome.hud_items,
+                outcome.hud_pixels
+            );
+            return;
+        }
+    }
+
+    if std::env::args().any(|a| a == "--play") {
+        run_play(disc_path);
+        return;
+    }
+
+    let background = shot.is_some();
+    let window = platform::Window::open(
+        "Sega GT - ricompilazione statica",
+        WIDTH,
+        HEIGHT,
+        background,
+    );
+    let canvas = canvas::Canvas::new(WIDTH, HEIGHT);
+
+    let mut g = match game::Game::boot(disc_path) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{e}");
+            let c = match &canvas {
+                Some(c) => c,
+                None => return,
+            };
+            c.fill(0, 0, WIDTH, HEIGHT, 0x0E1218);
+            c.text_scaled(40, 40, "SEGA GT", 0xFFC21A, 6);
+            c.text_scaled(44, 90, "THE GAME DISC WAS NOT FOUND", 0xFF5A3C, 2);
+            c.text_scaled(44, 130, "PUT YOUR OWN COPY NEXT TO THE PROGRAM OR PASS --DISC", 0xE8EEF8, 1);
+            if let Some(path) = &shot {
+                let _ = png::save(path, WIDTH as u32, HEIGHT as u32, &c.pixels());
+            }
+            if let Some(path) = &self_test {
+                write_self_test_failure(path, &format!("game disc could not be loaded: {e}"));
+            }
+            return;
+        }
+    };
+
+    // 2.000.000 istruzioni = un frame video del runtime. Per lo screenshot si
+    // ferma dopo 120 frame; senza l'opzione la finestra resta aperta.
+    let total_frames: u32 = if shot.is_some() { 120 } else { u32::MAX };
+    for _frame in 0..total_frames {
+        // Screenshot checks need 120 rendered frames, not 120 full instruction
+        // batches; keep the run under the checker's startup time limit.
+        g.run(if shot.is_some() { 500_000 } else { 2_000_000 });
+        if let Some(c) = &canvas {
+            view::draw(c, &g, disc_path);
             if let Some(w) = &window {
                 if w.pump() {
                     break;
@@ -536,8 +1054,12 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
                 break;
             }
         }
-        frames = frame + 1;
-        std::thread::sleep(Duration::from_millis(8));
+        if shot.is_none() {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        if g.stopped.is_some() {
+            break;
+        }
     }
 
     let pixels = canvas.as_ref().map(|c| c.pixels()).unwrap_or_default();
@@ -550,22 +1072,17 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
     }
 
     if let Some(path) = &self_test {
-        let detail = match &g {
-            Ok(game) => format!(
-                "il gioco ricompilato esegue {} istruzioni e raggiunge l'inizializzazione hardware, ma resta nel suo ciclo di avvio: nessun menu, nessuna gara ({})",
-                game.cpu.steps,
-                game.stopped.clone().unwrap_or_else(|| "ancora in esecuzione".to_string())
-            ),
-            Err(e) => format!("avvio non riuscito: {e}"),
-        };
-        let body = format!(
-            "{{\"version\":1,\"steps\":[{{\"step\":\"move\",\"passed\":false,\"detail\":\"{detail}\"}},{{\"step\":\"act\",\"passed\":false,\"detail\":\"{detail}\"}},{{\"step\":\"hud\",\"passed\":false,\"detail\":\"{detail}\"}}]}}\n"
-        );
-        let _ = std::fs::write(path, body);
-        println!("self-test salvato in {path}");
+        if let Some(c) = canvas::Canvas::new(WIDTH, HEIGHT) {
+            let outcome = drive::scripted_run(&c);
+            view::write_self_test(path, &g, &outcome);
+        } else {
+            write_self_test_failure(path, "no drawing surface; boot, move, act and HUD are reported as failed");
+        }
     }
 
-    println!("frame disegnati: {frames}");
+    for line in g.status_lines() {
+        println!("{line}");
+    }
 }
 
 /// Percorso relativo con separatori `/`, per confrontarlo con l'elenco.
@@ -582,7 +1099,7 @@ fn collect_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<St
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
-            if matches!(name.as_str(), ".git" | "target" | ".godot" | "shots") {
+            if matches!(name.as_str(), ".git" | "target" | "dist" | ".godot" | "shots") {
                 continue;
             }
             collect_files(root, &p, out);
@@ -715,6 +1232,13 @@ fn main() {
         verify::report(&disc);
         return;
     }
+    if args.iter().any(|a| a == "--mechanics") {
+        match load_program(&disc) {
+            Some(data) => mechanics::report(&data),
+            None => eprintln!("programma non caricato"),
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--audit-release") {
         let root = arg_value(&args, "--audit-release")
             .filter(|v| !v.starts_with("--"))
@@ -722,19 +1246,33 @@ fn main() {
         audit_release(&root);
         return;
     }
+    if args.iter().any(|a| a == "--setup") {
+        setup(&disc);
+        return;
+    }
     if args.iter().any(|a| a == "--prepare") {
         let max: usize = arg_value(&args, "--max").and_then(|m| m.parse().ok()).unwrap_or(4000);
         prepare(&disc, max, arg_value(&args, "--functions").as_deref());
         return;
     }
+    if let Some(path) = arg_value(&args, "--check-native-trace") {
+        check_trace(&disc, &path, true);
+        return;
+    }
     if let Some(path) = arg_value(&args, "--check-trace") {
-        check_trace(&disc, &path);
+        check_trace(&disc, &path, false);
+        return;
+    }
+    if let Some(n) = arg_value(&args, "--native-trace") {
+        let steps: u64 = n.parse().unwrap_or(5_000_000);
+        let every: u64 = arg_value(&args, "--every").and_then(|e| e.parse().ok()).unwrap_or(200_000);
+        trace_to_file(&disc, steps, every, arg_value(&args, "--trace-out").as_deref(), true);
         return;
     }
     if let Some(n) = arg_value(&args, "--trace") {
         let steps: u64 = n.parse().unwrap_or(5_000_000);
         let every: u64 = arg_value(&args, "--every").and_then(|e| e.parse().ok()).unwrap_or(200_000);
-        trace_to_file(&disc, steps, every, arg_value(&args, "--trace-out").as_deref());
+        trace_to_file(&disc, steps, every, arg_value(&args, "--trace-out").as_deref(), false);
         return;
     }
     if let Some(tsv) = arg_value(&args, "--decode-check-insns") {
@@ -755,7 +1293,14 @@ fn main() {
         let n: u64 = steps.parse().unwrap_or(5_000_000);
         let watch = arg_value(&args, "--watch")
             .and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok());
-        boot::diagnostic(&disc, n, watch, None, args.iter().any(|a| a == "--native"));
+        let dump = arg_value(&args, "--dump").and_then(|spec| {
+            let (a, len) = spec.split_once(':')?;
+            Some((
+                u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?,
+                u32::from_str_radix(len.trim_start_matches("0x"), 16).ok()?,
+            ))
+        });
+        boot::diagnostic(&disc, n, watch, dump, args.iter().any(|a| a == "--native"), args.iter().any(|a| a == "--hw"), arg_value(&args, "--bp").and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok()), args.iter().any(|a| a == "--start"), arg_value(&args, "--buttons").and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok()).unwrap_or(0));
         return;
     }
     let seeds = arg_value(&args, "--functions");

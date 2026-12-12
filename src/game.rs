@@ -3,11 +3,23 @@
 use crate::dc;
 use crate::disc::Disc;
 
+#[derive(Clone, Debug)]
+pub struct BootEvent {
+    pub instruction: u64,
+    pub kind: &'static str,
+    pub detail: String,
+}
+
+fn untranslated_native_reason(native: bool, pc: u32) -> Option<String> {
+    native.then(|| format!("AOT block not compiled for guest PC 0x{pc:08x}"))
+}
+
 pub struct Game {
     pub cpu: dc::Cpu,
     pub bios: dc::bios::Bios,
     pub disc: Disc,
     pub entry: u32,
+    pub program_sha256: String,
     /// Motivo per cui l'esecuzione si è fermata, se si è fermata.
     pub stopped: Option<String>,
     /// Indirizzo da sorvegliare: chi lo scrive e con che valore.
@@ -16,6 +28,20 @@ pub struct Game {
     pub watch_hits: Vec<(u32, u32)>,
     /// Blocchi di codice tradotto eseguiti in nativo.
     pub native_blocks: u64,
+    /// Ordered host-visible boot events (BIOS calls and delivered IRQs only).
+    pub events: Vec<BootEvent>,
+    /// Ultimi indirizzi eseguiti, per capire dove si è rotto il flusso.
+    pub recent: std::collections::VecDeque<u32>,
+    /// Prima volta che PR è diventato un indirizzo fuori dalla RAM:
+    /// (istruzione che lo ha causato, PR, R15).
+    pub bad_pr: Option<(u32, u32, u32)>,
+    /// Prima volta che la pila è scesa sotto l'area di guardia: (istruzione, R15).
+    pub sp_low: Option<(u32, u32)>,
+    /// Campioni di PC per capire dove passa il tempo (diagnostica).
+    pub hotspots: std::collections::BTreeMap<u32, u32>,
+    pub hotspot: bool,
+    /// Punto di rottura per la diagnostica: si ferma lì e stampa lo stato.
+    pub break_at: Option<u32>,
 }
 
 impl Game {
@@ -29,6 +55,7 @@ impl Game {
         let data = disc
             .read_at(main.lba, main.size as usize)
             .map_err(|e| format!("estrazione fallita: {e}"))?;
+        let program_sha256 = crate::sha256::sha256(&data);
 
         let mut cpu = dc::Cpu::new();
         // il Dreamcast carica il binario a 0x8C010000
@@ -36,34 +63,106 @@ impl Game {
         cpu.mem.ram[base..base + data.len()].copy_from_slice(&data);
         cpu.pc = 0x8C01_0000;
         cpu.r[15] = 0x8C00_F400; // puntatore di pila iniziale del BIOS
-        cpu.sr = 0xF0;
+        // Il BIOS lascia la CPU in modalità supervisore (MD=1) con gli
+        // interrupt mascherati. Senza MD la prima LDC SR del gioco non può
+        // riportare la CPU in supervisore.
+        cpu.sr = 0x4000_00F0;
+        // La BIOS della console lascia VBR sull'area dei suoi gestori in RAM:
+        // i giochi scrivono i propri gestori nella tabella in 0x8C000000.
+        cpu.vbr = 0x8C00_0000;
 
         let mut bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, bios, disc, entry: 0x8C01_0000, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0 })
+        Ok(Game { cpu, bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
     /// dalla RAM o se resta bloccato in un ciclo stretto.
     pub fn run(&mut self, max_steps: u64) {
-        self.run_mode(max_steps, false)
+        self.run_mode(max_steps, false, false)
     }
 
-    /// Esecuzione nativa: dove esiste il codice tradotto lo chiama, altrimenti
-    /// usa l'interprete per le istruzioni non ancora tradotte.
+    /// Esecuzione con blocchi tradotti. Refuse to call this native execution
+    /// when the generated module is absent from this executable.
     pub fn run_native(&mut self, max_steps: u64) {
-        self.run_mode(max_steps, true)
+        if !crate::gen::is_compiled() {
+            self.stopped = Some("native execution unavailable: generated game module was not compiled".to_string());
+            return;
+        }
+        match option_env!("SEGAGT_GAME_STAMP") {
+            Some(stamp) if stamp == self.program_sha256 => {}
+            Some(stamp) => {
+                self.stopped = Some(format!(
+                    "native execution refused: AOT stamp {} does not match loaded game {}",
+                    &stamp[..stamp.len().min(12)],
+                    &self.program_sha256[..self.program_sha256.len().min(12)]
+                ));
+                return;
+            }
+            None => {
+                self.stopped = Some("native execution unavailable: AOT module has no game stamp".to_string());
+                return;
+            }
+        }
+        self.cpu.aot_fault = None;
+        self.run_mode(max_steps, true, true)
     }
 
-    fn run_mode(&mut self, max_steps: u64, native: bool) {
+    fn run_mode(&mut self, max_steps: u64, native: bool, fallback: bool) {
+        let start_steps = self.cpu.steps;
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
-        for _ in 0..max_steps {
+        while self.cpu.steps.saturating_sub(start_steps) < max_steps {
+            let bios_log_before = self.bios.log.len();
             if self.bios.dispatch(&mut self.cpu, &mut self.disc) {
+                for detail in self.bios.log.iter().skip(bios_log_before) {
+                    self.events.push(BootEvent {
+                        instruction: self.cpu.steps,
+                        kind: "bios",
+                        detail: detail.clone(),
+                    });
+                }
+                if self.bios.system_reset {
+                    self.stopped = Some("il gioco ha chiesto il riavvio al menu del BIOS".to_string());
+                    return;
+                }
                 continue;
             }
+            // Holly IRL is delivered through the architectural SH-4 exception
+            // path; the software table at VBR+0x200 is not an interrupt vector.
+            let lvl = self.cpu.mem.irq_level;
+            if lvl != 0 {
+                let bit = self.cpu.mem.irq_bit;
+                let interrupted_pc = self.cpu.pc;
+                if self.cpu.enter_interrupt(lvl) {
+                    self.cpu.mem.irq_active = Some(bit);
+                    self.cpu.mem.irq_count += 1;
+                    let detail = format!(
+                        "IRQ level {lvl} bit {bit} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
+                        self.cpu.intevt(), self.cpu.pc
+                    );
+                    if self.cpu.mem.irq_log.len() < 60 {
+                        self.cpu.mem.irq_log.push(detail.clone());
+                    }
+                    self.events.push(BootEvent {
+                        instruction: self.cpu.steps,
+                        kind: "irq",
+                        detail,
+                    });
+                    continue;
+                }
+            }
             let pc = self.cpu.pc;
+            if let Some(bp) = self.break_at {
+                if pc == bp {
+                    self.stopped = Some(format!("punto di rottura a 0x{bp:08x}"));
+                    return;
+                }
+            }
+            if self.hotspot && self.cpu.steps % 64 == 0 {
+                *self.hotspots.entry(pc).or_insert(0) += 1;
+            }
             if !matches!(
                 pc,
                 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF | 0xAC00_0000..=0xACFF_FFFF
@@ -72,15 +171,42 @@ impl Game {
                 return;
             }
             let before = self.watch.map(|a| self.cpu.mem.read32(a));
+            if self.recent.len() >= 64 {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(pc);
             match if native { crate::gen::lookup(pc) } else { None } {
                 Some(f) => {
+                    // The lookup key may be a P1 alias; guest PC stays P2.
+                    self.cpu.pc = pc;
+                    self.cpu.mem.pc = pc;
                     f(&mut self.cpu);
-                    self.cpu.mem.video.tick(1);
                     self.native_blocks += 1;
+                    if let Some(missing_pc) = self.cpu.aot_fault.take() {
+                        self.cpu.pc = missing_pc;
+                        self.stopped = Some(format!("AOT call reached untranslated guest PC 0x{missing_pc:08x}"));
+                        return;
+                    }
                 }
                 None => {
+                    if native && !fallback {
+                        if let Some(reason) = untranslated_native_reason(native, pc) {
+                            self.stopped = Some(reason);
+                            return;
+                        }
+                    }
                     self.cpu.step();
-                    self.cpu.mem.video.tick(1);
+                    self.cpu.mem.tick_video(1);
+                }
+            }
+            if self.sp_low.is_none() && self.cpu.r[15] < 0x8C00_C000 {
+                self.sp_low = Some((pc, self.cpu.r[15]));
+            }
+            if self.bad_pr.is_none() {
+                let pr = self.cpu.pr;
+                let in_ram = matches!(pr, 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF | 0xAC00_0000..=0xACFF_FFFF);
+                if pr != 0 && !in_ram {
+                    self.bad_pr = Some((pc, pr, self.cpu.r[15]));
                 }
             }
             if let (Some(a), Some(before)) = (self.watch, before) {
@@ -115,9 +241,39 @@ impl Game {
         }
         if let Some(why) = &self.stopped {
             lines.push(format!("Fermato: {why}"));
+            let tail: Vec<String> = self
+                .recent
+                .iter()
+                .map(|a| format!("0x{a:08x}"))
+                .collect();
+            lines.push(format!("Ultimi indirizzi: {}", tail.join(" ")));
+            if let Some((pc, sp)) = self.sp_low {
+                lines.push(format!("Pila sotto la base: da 0x{pc:08x} R15=0x{sp:08x}"));
+            }
+            if let Some((pc, pr, sp)) = self.bad_pr {
+                lines.push(format!("PR fuori dalla RAM: da 0x{pc:08x} PR=0x{pr:08x} SP=0x{sp:08x}"));
+            }
         } else {
             lines.push("In esecuzione".to_string());
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod native_mode_tests {
+    use super::untranslated_native_reason;
+
+    #[test]
+    fn native_runner_stops_instead_of_interpreting_untranslated_pc() {
+        assert_eq!(
+            untranslated_native_reason(true, 0x8C01_2340).as_deref(),
+            Some("AOT block not compiled for guest PC 0x8c012340")
+        );
+    }
+
+    #[test]
+    fn interpreter_diagnostic_keeps_untranslated_pc_available() {
+        assert_eq!(untranslated_native_reason(false, 0x8C01_2340), None);
     }
 }

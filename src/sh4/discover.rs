@@ -17,16 +17,34 @@ pub struct Block {
 
 pub enum End {
     /// Salto: `cond` è Some(true) per bt/bt.s, Some(false) per bf/bf.s.
-    Branch { target: u32, cond: Option<bool>, fallthrough: u32, delay: Option<Insn> },
+    Branch {
+        target: u32,
+        cond: Option<bool>,
+        fallthrough: u32,
+        delay: Option<Insn>,
+    },
     /// Chiamata a funzione con indirizzo noto (bsr).
-    Call { target: u32, ret: u32, delay: Option<Insn> },
+    Call {
+        target: u32,
+        ret: u32,
+        delay: Option<Insn>,
+    },
     /// Chiamata indiretta (jsr @rN).
-    CallReg { reg: u8, ret: u32, delay: Option<Insn> },
+    CallReg {
+        reg: u8,
+        ret: u32,
+        delay: Option<Insn>,
+    },
     /// Ritorno: rts torna a PR, rte ripristina SR e torna a SPC.
-    Return { delay: Option<Insn>, from_exception: bool },
+    Return {
+        delay: Option<Insn>,
+        from_exception: bool,
+    },
     /// Salto indiretto (jmp @rN).
     Indirect { reg: u8, delay: Option<Insn> },
-    /// Controllo non tradotto (braf, bsrf, trapa): riparte l'interprete da lì.
+    /// Salto PC-relativo indiretto (`braf @rN`).
+    Braf { reg: u8, base: u32, delay: Option<Insn> },
+    /// Controllo non tradotto (bsrf, trapa): riparte l'interprete da lì.
     Fallback { addr: u32 },
     /// Il blocco finisce senza salto: si prosegue all'indirizzo indicato.
     Fallthrough { next: u32 },
@@ -53,16 +71,162 @@ fn is_control(op: Op) -> bool {
 }
 
 fn word_at(image: &[u8], addr: u32, base: u32) -> Option<u16> {
-    let off = addr.wrapping_sub(base) as usize;
-    if off + 1 < image.len() {
-        Some(u16::from_le_bytes([image[off], image[off + 1]]))
-    } else {
-        None
+    let off = addr.checked_sub(base)? as usize;
+    let bytes = image.get(off..)?.get(..2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn code_address(image: &[u8], base: u32, addr: u32) -> bool {
+    addr & 1 == 0 && word_at(image, addr, base).is_some()
+}
+
+fn literal_target(image: &[u8], base: u32, slot: u32) -> Option<u32> {
+    let off = slot.checked_sub(base)? as usize;
+    let bytes = image.get(off..)?.get(..4)?.try_into().ok()?;
+    let target = u32::from_le_bytes(bytes);
+    code_address(image, base, target).then_some(target)
+}
+
+type LiteralFacts = [BTreeSet<u32>; 16];
+
+fn empty_literal_facts() -> LiteralFacts {
+    std::array::from_fn(|_| BTreeSet::new())
+}
+
+fn preserves_literal_reg(insn: &Insn, reg: u8) -> bool {
+    match insn.op {
+        Op::MovLLoadPc | Op::MovWLoadPc => insn.n != reg,
+        Op::MovLLoadDisp
+        | Op::MovLStoreDec
+        | Op::MovBLoadRn
+        | Op::MovWLoadRn
+        | Op::MovLLoadRn => insn.n != reg,
+        // These memory operations do not update a GPR.
+        Op::MovLStoreRn | Op::MovLStoreDisp => true,
+        Op::MovA => reg != 0,
+        Op::MovReg | Op::MovImm | Op::AddImm | Op::Add => insn.n != reg,
+        // FPU operations leave GPRs unchanged except address-update forms.
+        Op::FmovLoadInc => insn.m != reg,
+        Op::FmovStoreDec => insn.n != reg,
+        Op::Fadd | Op::Fsub | Op::Fmul | Op::Fdiv | Op::FcmpEq | Op::FcmpGt
+        | Op::FmovLoadRn | Op::FmovLoadR0 | Op::FmovStoreRn | Op::FmovStoreR0
+        | Op::FmovReg | Op::Fldi0 | Op::Fldi1 | Op::Flds | Op::Fsts | Op::Float
+        | Op::Ftrc | Op::Fneg | Op::Fabs | Op::Fsqrt | Op::Fsrra | Op::Fmac
+        | Op::Fipr | Op::Ftrv | Op::Fsca | Op::Fcnvds | Op::Fcnvsd | Op::Frchg
+        | Op::Fschg | Op::Fpchg | Op::Tst | Op::CmpEq | Op::CmpHs | Op::CmpHi
+        | Op::CmpGe | Op::CmpGt | Op::CmpPz | Op::CmpPl | Op::Nop => true,
+        // Do not infer preservation across unmodelled GPR writes.
+        _ => false,
     }
 }
 
+fn transfer_literal_facts(image: &[u8], base: u32, insns: &[Insn], facts: &mut LiteralFacts) {
+    for insn in insns {
+        for reg in 0..16 {
+            if insn.op == Op::MovLLoadPc && insn.n == reg as u8 {
+                facts[reg].clear();
+                if let Some(target) = literal_target(image, base, insn.d as u32) {
+                    facts[reg].insert(target);
+                }
+            } else if preserves_literal_reg(insn, reg as u8) {
+            } else {
+                facts[reg].clear();
+            }
+        }
+    }
+}
+
+fn block_literal_target(image: &[u8], base: u32, block: &Block, reg: u8) -> Option<u32> {
+    let mut facts = empty_literal_facts();
+    transfer_literal_facts(image, base, &block.insns, &mut facts);
+    (facts[reg as usize].len() == 1).then(|| *facts[reg as usize].first().unwrap())
+}
+
+fn merge_literal_facts(current: &mut Option<LiteralFacts>, incoming: LiteralFacts) -> bool {
+    let Some(current) = current else {
+        *current = Some(incoming);
+        return true;
+    };
+
+    let mut changed = false;
+    for (known, next) in current.iter_mut().zip(incoming) {
+        for target in next {
+            changed |= known.insert(target);
+        }
+    }
+    changed
+}
+
+fn block_literal_facts(image: &[u8], base: u32, function: &Function) -> Vec<Option<LiteralFacts>> {
+    let block_indices: std::collections::BTreeMap<_, _> = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.addr, index))
+        .collect();
+    let Some(&entry_index) = block_indices.get(&function.entry) else {
+        return vec![None; function.blocks.len()];
+    };
+
+    let mut incoming = vec![None; function.blocks.len()];
+    incoming[entry_index] = Some(empty_literal_facts());
+    let mut queue = VecDeque::from([entry_index]);
+
+    while let Some(index) = queue.pop_front() {
+        let Some(mut out) = incoming[index].clone() else { continue };
+        let block = &function.blocks[index];
+        transfer_literal_facts(image, base, &block.insns, &mut out);
+        let mut edges = Vec::new();
+        match &block.end {
+            End::Branch { target, cond, fallthrough, delay } => {
+                if let Some(delay) = delay {
+                    transfer_literal_facts(image, base, std::slice::from_ref(delay), &mut out);
+                }
+                edges.push(*target);
+                if cond.is_some() {
+                    edges.push(*fallthrough);
+                }
+            }
+            End::Call { ret, .. } | End::CallReg { ret, .. } => {
+                // A callee may clobber any GPR; preserve no literal fact past it.
+                edges.push(*ret);
+                out = empty_literal_facts();
+            }
+            End::Fallthrough { next } => edges.push(*next),
+            End::Indirect { .. }
+            | End::Braf { .. }
+            | End::Return { .. }
+            | End::Fallback { .. } => {}
+        }
+
+        for address in edges {
+            let Some(&next_index) = block_indices.get(&address) else { continue };
+            if merge_literal_facts(&mut incoming[next_index], out.clone()) {
+                queue.push_back(next_index);
+            }
+        }
+    }
+
+    function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let mut facts = incoming[index].clone()?;
+            transfer_literal_facts(image, base, &block.insns, &mut facts);
+            Some(facts)
+        })
+        .collect()
+}
+
 fn nop() -> Insn {
-    Insn { op: Op::Nop, n: 0, m: 0, d: 0, raw: 0x0009 }
+    Insn {
+        op: Op::Nop,
+        n: 0,
+        m: 0,
+        d: 0,
+        raw: 0x0009,
+    }
 }
 
 /// Costruisce i blocchi di una funzione a partire dal suo ingresso.
@@ -95,73 +259,121 @@ pub fn build_function(image: &[u8], base: u32, entry: u32, max_blocks: usize) ->
             let delayed = insn.op.is_delayed();
             let delay = if delayed {
                 let d = addr + 2;
-                Some(word_at(image, d, base).map(|w| decode(w, d)).unwrap_or_else(nop))
+                Some(
+                    word_at(image, d, base)
+                        .map(|w| decode(w, d))
+                        .unwrap_or_else(nop),
+                )
             } else {
                 None
             };
             let ret = if delayed { addr + 4 } else { addr + 2 };
+            if matches!(insn.op, Op::Bsr | Op::Jsr) && code_address(image, base, ret) {
+                queue.push_back(ret);
+            }
             break match insn.op {
                 Op::Bra => {
                     queue.push_back(insn.d as u32);
-                    End::Branch { target: insn.d as u32, cond: None, fallthrough: ret, delay }
+                    End::Branch {
+                        target: insn.d as u32,
+                        cond: None,
+                        fallthrough: ret,
+                        delay,
+                    }
                 }
                 Op::Bt | Op::BtS => {
                     queue.push_back(insn.d as u32);
                     queue.push_back(ret);
-                    End::Branch { target: insn.d as u32, cond: Some(true), fallthrough: ret, delay }
+                    End::Branch {
+                        target: insn.d as u32,
+                        cond: Some(true),
+                        fallthrough: ret,
+                        delay,
+                    }
                 }
                 Op::Bf | Op::BfS => {
                     queue.push_back(insn.d as u32);
                     queue.push_back(ret);
-                    End::Branch { target: insn.d as u32, cond: Some(false), fallthrough: ret, delay }
+                    End::Branch {
+                        target: insn.d as u32,
+                        cond: Some(false),
+                        fallthrough: ret,
+                        delay,
+                    }
                 }
-                Op::Bsr => End::Call { target: insn.d as u32, ret, delay },
-                Op::Jsr => End::CallReg { reg: insn.n, ret, delay },
+                Op::Bsr => End::Call {
+                    target: insn.d as u32,
+                    ret,
+                    delay,
+                },
+                Op::Jsr => End::CallReg {
+                    reg: insn.n,
+                    ret,
+                    delay,
+                },
                 Op::Jmp => End::Indirect { reg: insn.n, delay },
-                Op::Rts => End::Return { delay, from_exception: false },
-                Op::Rte => End::Return { delay, from_exception: true },
+                Op::Braf => End::Braf { reg: insn.n, base: addr.wrapping_add(4), delay },
+                Op::Rts => End::Return {
+                    delay,
+                    from_exception: false,
+                },
+                Op::Rte => End::Return {
+                    delay,
+                    from_exception: true,
+                },
                 _ => End::Fallback { addr },
             };
         };
-        blocks.push(Block { addr: start, insns, end });
+        blocks.push(Block {
+            addr: start,
+            insns,
+            end,
+        });
     }
     Function { entry, blocks }
 }
 
-/// Scopre le funzioni a partire da un elenco di ingressi: segue le chiamate
-/// dirette e quelle indirette il cui bersaglio è caricato da un letterale.
-pub fn discover_from(image: &[u8], base: u32, seeds: &[u32], max_functions: usize) -> Vec<Function> {
+/// Follows direct calls and indirect calls or jumps with literal-pool targets.
+pub fn discover_from(
+    image: &[u8],
+    base: u32,
+    seeds: &[u32],
+    max_functions: usize,
+) -> Vec<Function> {
     let mut entries: BTreeSet<u32> = BTreeSet::new();
     let mut queue: VecDeque<u32> = VecDeque::new();
+    let mut reachable: VecDeque<u32> = VecDeque::new();
+    let mut queued_reachable: BTreeSet<u32> = BTreeSet::new();
+    let mut translated: BTreeSet<u32> = BTreeSet::new();
     for s in seeds {
-        if base <= *s && (*s as usize) < base as usize + image.len() && entries.insert(*s) {
+        if code_address(image, base, *s) && entries.insert(*s) {
             queue.push_back(*s);
         }
     }
     let mut functions = Vec::new();
 
-    while let Some(start) = queue.pop_front() {
+    while let Some(start) = reachable.pop_front().or_else(|| queue.pop_front()) {
         if functions.len() >= max_functions {
             break;
         }
+        if !translated.insert(start) {
+            continue;
+        }
         let f = build_function(image, base, start, 400);
-        for b in &f.blocks {
-            if let End::Call { target, .. } = b.end {
-                if entries.insert(target) {
-                    queue.push_back(target);
-                }
-            }
-            if let End::CallReg { reg, .. } = b.end {
-                for insn in &b.insns {
-                    if insn.op == Op::MovLLoadPc && insn.n == reg {
-                        let target = insn.d as u32;
-                        if base <= target
-                            && target < base + image.len() as u32
-                            && entries.insert(target)
-                        {
-                            queue.push_back(target);
-                        }
-                    }
+        let literal_facts = block_literal_facts(image, base, &f);
+        for (index, b) in f.blocks.iter().enumerate() {
+            let targets: Vec<u32> = match b.end {
+                End::Call { target, .. } if code_address(image, base, target) => vec![target],
+                End::CallReg { reg, .. } | End::Indirect { reg, .. } => literal_facts[index]
+                    .as_ref()
+                    .map(|facts| facts[reg as usize].iter().copied().collect())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for target in targets {
+                // Follow validated edges before spending the budget on unvisited seeds.
+                if !translated.contains(&target) && queued_reachable.insert(target) {
+                    reachable.push_back(target);
                 }
             }
         }
@@ -177,14 +389,11 @@ pub fn discover(image: &[u8], base: u32, entry: u32, max_functions: usize) -> Ve
 
 /// Cerca gli ingressi delle funzioni senza un elenco esterno: chiamate dirette
 /// (`bsr`), chiamate indirette il cui indirizzo viene caricato subito prima
-/// (`mov.l @(disp,PC),rN` + `jsr @rN`) e il prologo tipico SH-4
+/// (`mov.l @(disp,PC),rN` + `jsr @rN` o `jmp @rN`) e il prologo tipico SH-4
 /// (`mov.l r14,@-r15` + `sts.l pr,@-r15`). E' una scoperta statica, quindi
 /// possono comparire candidati falsi: restano codice mai chiamato.
 pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
     let mut seeds: BTreeSet<u32> = BTreeSet::new();
-    let in_range = |a: u32| {
-        a >= base && ((a - base) as usize) + 1 < image.len() && a & 1 == 0
-    };
     let word = |off: usize| -> Option<u16> {
         if off + 1 < image.len() {
             Some(u16::from_le_bytes([image[off], image[off + 1]]))
@@ -198,7 +407,7 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
         let addr = base.wrapping_add(off as u32);
         let insn = decode(w, addr);
 
-        if insn.op == Op::Bsr && in_range(insn.d as u32) {
+        if insn.op == Op::Bsr && code_address(image, base, insn.d as u32) {
             seeds.insert(insn.d as u32);
         }
         if off % 4 == 0 && w == 0x2FE6 {
@@ -206,11 +415,13 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
                 seeds.insert(addr);
             }
         }
-        if insn.op == Op::MovLLoadPc && in_range(insn.d as u32) {
+        if insn.op == Op::MovLLoadPc {
             if let Some(next) = word(off + 2) {
-                let call = decode(next, addr.wrapping_add(2));
-                if call.op == Op::Jsr && call.n == insn.n {
-                    seeds.insert(insn.d as u32);
+                let transfer = decode(next, addr.wrapping_add(2));
+                if matches!(transfer.op, Op::Jsr | Op::Jmp) && transfer.n == insn.n {
+                    if let Some(target) = literal_target(image, base, insn.d as u32) {
+                        seeds.insert(target);
+                    }
                 }
             }
         }
@@ -220,4 +431,505 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
         off += 2;
     }
     seeds.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{block_literal_facts, block_literal_target, build_function, discover, discover_from, scan_seeds, End};
+
+    const BASE: u32 = 0x8C01_0000;
+
+    fn image(words: &[u16]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn braf_discovery_records_rn_and_pc_plus_four_base() {
+        let data = image(&[0x0023, 0x0009, 0x0009, 0x0009]);
+        let function = build_function(&data, BASE, BASE, 8);
+        assert!(matches!(
+            function.blocks[0].end,
+            End::Braf { reg: 0, base, delay: Some(_) } if base == BASE + 4
+        ));
+    }
+
+    #[test]
+    fn aot_discovery_translates_call_continuations_after_delay_slots() {
+        for call in [0xB002, 0x420B] {
+            let data = image(&[call, 0x0009, 0x000B, 0x0009, 0x000B, 0x0009]);
+            let functions = discover(&data, BASE, BASE, 10);
+            let block_addresses: Vec<_> =
+                functions[0].blocks.iter().map(|block| block.addr).collect();
+            assert_eq!(block_addresses, [BASE, BASE + 4], "call {call:#06x}");
+        }
+    }
+
+    #[test]
+    fn aot_discovery_reads_little_endian_target_from_call_literal_slot() {
+        let data = image(&[
+            0xD202, 0x420B, 0x0009, 0x000B, 0x0009, 0x0000, 0x0010, 0x8C01, 0x000B, 0x0009,
+        ]);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|f| f.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x10]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 0x10]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_mova_r0_setup() {
+        // Same caller pattern as Sega GT at 0x8C14A5F6: R3 holds the literal
+        // target, while MOVA changes only R0 before JSR @R3.
+        let base = 0x8C14_A5F6u32;
+        let target = 0x8C18_26FAu32;
+        let literal = 0x8C14_A6A4u32;
+        let mut data = vec![0; (target - base) as usize + 2];
+        for (addr, raw) in [(base, 0xD32B_u16), (base + 2, 0xC729), (base + 4, 0x430B), (base + 6, 0xF408), (target, 0x4F22)] {
+            let offset = (addr - base) as usize;
+            data[offset..offset + 2].copy_from_slice(&raw.to_le_bytes());
+        }
+        let offset = (literal - base) as usize;
+        data[offset..offset + 4].copy_from_slice(&target.to_le_bytes());
+        let entries: Vec<_> = discover(&data, base, base, 8)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [base, target]);
+
+        // The same MOVA does clobber a pending literal target when JSR uses R0.
+        let mut clobbered = data;
+        clobbered[0..2].copy_from_slice(&0xD02B_u16.to_le_bytes());
+        clobbered[4..6].copy_from_slice(&0x400B_u16.to_le_bytes());
+        let entries: Vec<_> = discover(&clobbered, base, base, 8)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [base]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_loaded_jump_past_other_register_load() {
+        let data = image(&[
+            0x0009, 0xD202, 0xD303, 0x422B, 0x0009, 0x0000, 0x0010, 0x8C01, 0x000B, 0x0009, 0x0000,
+            0x0000,
+        ]);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|f| f.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x10]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_add_immediate() {
+        // Mirrors the Sega GT callsite: MOV.L loads R2, ADD #16,R3, then
+        // JSR @R2. The arithmetic must not invalidate R2's literal target.
+        let data = image(&[
+            0xD203, 0x7310, 0x420B, 0x0009, 0x000B, 0x0009, 0x0000, 0x0000, 0x0020, 0x8C01, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x000B, 0x0009,
+        ]);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x20]);
+
+        let clobbered = image(&[
+            0xD203, 0x7210, 0x420B, 0x0009, 0x000B, 0x0009, 0x0000, 0x0000, 0x0020, 0x8C01, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x000B, 0x0009,
+        ]);
+        let entries: Vec<_> = discover(&clobbered, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_register_add() {
+        // Sega GT loads the JSR target into R3, then adjusts other registers
+        // before the call (including ADD R12,R2 at 0x8C16B372).
+        let make_image = |arithmetic| {
+            let mut words = vec![
+                0xD307, // MOV.L @(disp,PC),R3; literal slot at BASE + 0x20
+                arithmetic, // ADD to R2 in the real sequence; R3 must survive
+                0x34CC, // ADD R12,R4; unrelated to the pending R3 target
+                0x430B, // JSR @R3
+                0x34CC, // delay slot
+                0x000B, 0x0009, // continuation
+            ];
+            words.resize(16, 0x0000); // align/fill before literal slot
+            words.extend([0x0030, 0x8C01]); // target 0x8C010030
+            words.resize(24, 0x0009);
+            words.extend([0x4F22, 0x0009]); // valid code at target
+            image(&words)
+        };
+        let data = make_image(0x32CC);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x30]);
+
+        // Arithmetic that writes the actual jump register must invalidate it.
+        let clobbered = make_image(0x33CC);
+        let entries: Vec<_> = discover(&clobbered, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_carries_literal_target_across_branch_loop_to_indirect_call() {
+        let make_image = |middle| {
+            let mut words = vec![
+                0x430B, // Earlier JSR whose continuation begins the literal-load block
+                0x0009, // delay slot
+                0xDB3E, // MOV.L @(disp,PC),R11; literal slot at BASE + 0x100
+                0x6A43, // MOV R4,R10
+                0x7A10, // ADD #16,R10
+                0x6543, // MOV R4,R5
+                0x6C43, // MOV R4,R12
+                0x6D43, // MOV R4,R13
+                0x9236, // MOV.W @(disp,PC),R2
+                0x60E2, // MOV.L @R14,R0
+                0x63D2, // MOV.L @R13,R3
+                0x320C, // ADD R0,R2
+                0x323C, // ADD R3,R2
+                0x6120, // MOV.B @R2,R1
+                middle, // NOP normally; clobber R11 before either branch path
+                0x2118, // TST R1,R1
+                0x8905, // BT to the JSR block at BASE + 0x2C
+                0x0009,
+                0xAFFC, // BRA back to the BT block, forming a loop
+                0x0009, // delay slot
+                0x0009, 0x0009, 0x0009,
+                0x4B0B, // JSR @R11
+                0x0009, // delay slot
+                0x000B, 0x0009, // continuation returns before the literal pool
+            ];
+            words.resize(128, 0x0009);
+            words.extend([0x0180, 0x8C01]); // target 0x8C010180
+            words.resize(192, 0x0009);
+            words.extend([0x000B, 0x0009]); // valid code at target
+            image(&words)
+        };
+
+        let data = make_image(0x0009);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x180]);
+
+        // A definition on the loop path invalidates the target at the join.
+        let clobbered = make_image(0xEB01); // MOV #1,R11
+        let entries: Vec<_> = discover(&clobbered, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_tracks_pal_literal_through_real_loop_blocks_and_call_continuation() {
+        // PAL caller at 0x8C194690: the initial JSR returns at 0x8C194696,
+        // where R11 is loaded from 0x8C194734. The BT/BF.S loop then reaches
+        // JSR @R11 at 0x8C1946B4. A separate path that overwrites R11 must
+        // invalidate the cross-block target.
+        let base = 0x8C19_4680u32;
+        let entry = base + 0x10;
+        let call_target = 0x8C19_5E1Cu32;
+        let literal = base + 0xB4;
+        let mut words = vec![0x0009; ((call_target - base) / 2 + 2) as usize];
+        let put = |words: &mut [u16], addr: u32, raw: u16| {
+            words[((addr - base) / 2) as usize] = raw;
+        };
+        for (addr, raw) in [
+            (entry, 0xE300),        // MOV #0,R3
+            (entry + 2, 0x400B),    // JSR @R0; continuation 0x8C194696
+            (entry + 4, 0x0009),    // delay slot
+            (base + 0x16, 0xE400),  // harmless setup at 0x8C194696
+            (base + 0x18, 0xDB26),  // MOV.L @(PC),R11 -> 0x8C194734
+            (base + 0x1A, 0x6A43),  // MOV R4,R10
+            (base + 0x1C, 0x7A10),  // ADD #16,R10
+            (base + 0x1E, 0x6543),  // MOV R4,R5
+            (base + 0x20, 0x6C43),  // MOV R4,R12
+            (base + 0x22, 0x6D43),  // MOV R4,R13
+            (base + 0x24, 0x9236),  // MOV.W @(PC),R2
+            (base + 0x26, 0x60E2),  // MOV.L @R14,R0
+            (base + 0x28, 0x63D2),  // MOV.L @R13,R3
+            (base + 0x2A, 0x320C),  // ADD R0,R2
+            (base + 0x2C, 0x323C),  // ADD R3,R2
+            (base + 0x2E, 0x6120),  // MOV.B @R2,R1
+            (base + 0x30, 0x2118),  // TST R1,R1
+            (base + 0x32, 0x8901),  // BT 0x8C1946B8
+            (base + 0x34, 0x4B0B),  // JSR @R11 at 0x8C1946B4
+            (base + 0x36, 0x64C2),  // delay slot
+            (base + 0x38, 0x7D04),  // loop body
+            (base + 0x3A, 0x3DA2),
+            (base + 0x3C, 0x8FF2),  // BF/S 0x8C1946A4
+            (base + 0x3E, 0x7C04),  // delay slot
+            (call_target, 0x4F22),  // valid target code
+            (call_target + 2, 0x0009),
+        ] {
+            put(&mut words, addr, raw);
+        }
+        let slot_index = ((literal - base) / 2) as usize;
+        words[slot_index..slot_index + 2]
+            .copy_from_slice(&[(call_target & 0xFFFF) as u16, (call_target >> 16) as u16]);
+        let data = image(&words);
+        let function = build_function(&data, base, entry, 400);
+        let facts = block_literal_facts(&data, base, &function);
+        let jsr_index = function.blocks.iter().position(|block| block.addr == base + 0x34).unwrap();
+        assert!(facts[jsr_index].as_ref().unwrap()[11].contains(&call_target));
+        let entries: Vec<_> = discover_from(&data, base, &[entry], 16)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [entry, call_target]);
+
+        // A definition on the only path before JSR must invalidate the target.
+        put(&mut words, base + 0x2E, 0xEB01); // MOV #1,R11
+        let clobbered = image(&words);
+        let entries: Vec<_> = discover_from(&clobbered, base, &[entry], 16)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [entry]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_register_loads_and_move() {
+        // The second unrelated setup instruction writes R2, while the call
+        // target remains in R1 (the Sega GT callsite shape).
+        let data = image(&[
+            0xD103, 0xE201, 0xD302, 0x410B, 0x0009, 0x000B, 0x0009, 0x0000, 0x0020, 0x8C01, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x000B, 0x0009,
+        ]);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x20]);
+
+        let clobbered = image(&[
+            0xD103, 0xE101, 0xD302, 0x410B, 0x0009, 0x000B, 0x0009, 0x0000, 0x0020, 0x8C01, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x000B, 0x0009,
+        ]);
+        let entries: Vec<_> = discover(&clobbered, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_stack_argument_stores() {
+        // The target is loaded into R3, then stack arguments are stored
+        // before JSR @R3. Those stores do not clobber the call register.
+        let mut words = vec![
+            0xD304, // MOV.L @(disp,PC),R3; literal slot at BASE + 20
+            0x1F51, 0x1F52, 0x1F53, 0x1F54, // MOV.L R5,@(disp,R15)
+            0x430B, // JSR @R3
+            0x0009, // delay slot
+            0x000B, 0x0009, // continuation (RTS, NOP)
+            0x0000, // align/fill before literal slot
+            0x0030, 0x8C01, // target 0x8C010030
+        ];
+        words.resize(24, 0x0009);
+        words.extend([0x000B, 0x0009]);
+        let data = image(&words);
+        let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x30]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_register_moves() {
+        // Mirrors the target callsite: literal target in R3, two unrelated
+        // register moves and an immediate setup, then JSR @R3.
+        let make_image = |move_word| {
+            let mut words = vec![
+                0xD304, // MOV.L @(disp,PC),R3; literal slot at BASE + 20
+                move_word, 0x6783, // MOV R8,R7
+                0xE601, // MOV #1,R6
+                0x430B, // JSR @R3
+                0x54F1, // delay slot
+                0x000B, 0x0009, // continuation
+                0x0000, 0x0000, // align/fill before literal slot
+                0x0030, 0x8C01, // target 0x8C010030
+            ];
+            words.resize(24, 0x0009);
+            words.extend([0x000B, 0x0009]);
+            image(&words)
+        };
+
+        let entries: Vec<_> = discover(&make_image(0x65D3), BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 0x30]);
+
+        // MOV R4,R3 clobbers the loaded target and must prevent discovery.
+        let clobbered: Vec<_> = discover(&make_image(0x6343), BASE, BASE, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(clobbered, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_unrelated_displacement_load() {
+        // Mirrors the Sega GT callsite: R3 holds the literal target, while
+        // MOV.L @(12,R15),R7 loads an unrelated stack argument before JSR.
+        let make_image = |load_word| {
+            let mut words = vec![
+                0xD304, // MOV.L @(disp,PC),R3; literal slot at BASE + 20
+                0x2F26, // MOV.L R2,@-R15
+                load_word, 0x430B, // JSR @R3
+                0x54F4, // delay slot
+                0x000B, // continuation
+                0x0009, 0x0000, 0x0000, 0x0000, // align/fill
+                0x0030, 0x8C01, // target 0x8C010030
+            ];
+            words.resize(24, 0x0009);
+            words.extend([0x000B, 0x0009]);
+            image(&words)
+        };
+
+        let functions = discover_from(&make_image(0x57F3), BASE, &[BASE], 2);
+        let entries: Vec<_> = functions.iter().map(|function| function.entry).collect();
+        assert_eq!(entries, [BASE, BASE + 0x30]);
+        let call_block = functions[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.end, super::End::CallReg { reg: 3, .. }))
+            .expect("caller instructions should be in one JSR block");
+        assert!(call_block
+            .insns
+            .iter()
+            .any(|insn| insn.op == super::Op::MovLLoadPc && insn.n == 3));
+        assert!(call_block
+            .insns
+            .iter()
+            .any(|insn| insn.op == super::Op::MovLStoreDec && insn.n == 15));
+        assert!(call_block
+            .insns
+            .iter()
+            .any(|insn| insn.op == super::Op::MovLLoadDisp && insn.n == 7));
+
+        // The target ranks second from this caller: a one-function cap excludes it,
+        // while a cap of two includes it. The real PAL run had 1511 functions under
+        // its configured cap of 3000, so that run was not capped.
+        let capped: Vec<_> = discover_from(&make_image(0x57F3), BASE, &[BASE], 1)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(capped, [BASE]);
+
+        // The same load into R3 overwrites the literal target and must stop discovery.
+        let clobbered: Vec<_> = discover_from(&make_image(0x53F3), BASE, &[BASE], 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert_eq!(clobbered, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_follows_literal_call_past_fpu_register_ops() {
+        // Same-dump Sega GT shape: D234 loads R2; FMOV register-only/FPU
+        // operations preserve R2; JSR @R2 follows. The delayed store is not
+        // part of the preceding instruction list used for target resolution.
+        let base = 0x8C14_A5AC;
+        let target: u32 = 0x8C17_5A78;
+        let make_image = |middle: u16| {
+            let mut data = vec![0u8; (target - base + 2) as usize];
+            for (index, word) in [0xD234, 0xF43A, middle, 0x420B, 0xF427].iter().enumerate() {
+                data[index * 2..index * 2 + 2].copy_from_slice(&word.to_le_bytes());
+            }
+            // D234's literal slot is ((PC + 4) & ~3) + 0x34*4 = base+0xD4.
+            data[0xD4..0xD8].copy_from_slice(&target.to_le_bytes());
+            let target_off = (target - base) as usize;
+            data[target_off..target_off + 2].copy_from_slice(&0xD418u16.to_le_bytes());
+            data
+        };
+
+        let data = make_image(0xF266);
+        let caller = build_function(&data, base, base, 10);
+        let call_block = caller.blocks.iter().find(|block| {
+            matches!(&block.end, End::CallReg { reg: 2, .. })
+        }).expect("fixture should decode as JSR @R2");
+        assert_eq!(call_block.insns.iter().map(|insn| insn.raw).collect::<Vec<_>>(), [0xD234, 0xF43A, 0xF266]);
+        assert_eq!(call_block.insns[0].d as u32, base + 0xD4);
+        assert_eq!(block_literal_target(&data, base, call_block, 2), Some(target));
+        let functions = discover_from(&data, base, &[base], 10);
+        let entries: Vec<_> = functions.iter().map(|function| function.entry).collect();
+        assert_eq!(entries, [base, target]);
+
+        let clobbered = discover_from(&make_image(0xE200), base, &[base], 10);
+        let entries: Vec<_> = clobbered.iter().map(|function| function.entry).collect();
+        assert_eq!(entries, [base]);
+    }
+
+    #[test]
+    fn aot_discovery_prioritizes_reachable_code_over_pending_seeds() {
+        let data = image(&[
+            0x0009, 0xD202, 0xD303, 0x422B, 0x0009, 0x0000, 0x0010, 0x8C01, 0x000B, 0x0009, 0x000B,
+            0x0009,
+        ]);
+        for seeds in [
+            vec![BASE, BASE + 0x14],
+            vec![BASE, BASE + 0x14, BASE + 0x10],
+        ] {
+            let entries: Vec<_> = discover_from(&data, BASE, &seeds, 2)
+                .into_iter()
+                .map(|f| f.entry)
+                .collect();
+            assert_eq!(entries, [BASE, BASE + 0x10]);
+            let entries: Vec<_> = discover_from(&data, BASE, &seeds, 4)
+                .into_iter()
+                .map(|f| f.entry)
+                .collect();
+            assert_eq!(entries, [BASE, BASE + 0x10, BASE + 0x14]);
+        }
+        let direct = image(&[0xB002, 0x0009, 0x000B, 0x0009, 0x000B, 0x0009]);
+        let entries: Vec<_> = discover_from(&direct, BASE, &[BASE, BASE + 4], 2)
+            .into_iter()
+            .map(|f| f.entry)
+            .collect();
+        assert_eq!(entries, [BASE, BASE + 8]);
+    }
+
+    #[test]
+    fn aot_discovery_does_not_follow_a_clobbered_literal_target() {
+        for transfer in [0x420B, 0x422B] {
+            let data = image(&[
+                0xD202, 0x6233, transfer, 0x0009, 0x000B, 0x0009, 0x0010, 0x8C01, 0x000B, 0x0009,
+            ]);
+            let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+                .into_iter()
+                .map(|f| f.entry)
+                .collect();
+            assert_eq!(entries, [BASE], "transfer {transfer:#06x}");
+        }
+    }
+
+    #[test]
+    fn aot_discovery_rejects_truncated_literals_and_invalid_targets() {
+        for literal in [&[0x0010][..], &[0x0001, 0x8C01], &[0x0200, 0x8C01]] {
+            let mut data = image(&[0xD202, 0x420B, 0x0009, 0x000B, 0x0009, 0x0000]);
+            data.extend(image(literal));
+            let entries: Vec<_> = discover(&data, BASE, BASE, 10)
+                .into_iter()
+                .map(|f| f.entry)
+                .collect();
+            assert_eq!(entries, [BASE], "literal words: {literal:?}");
+            assert!(scan_seeds(&data, BASE, 10).is_empty());
+        }
+    }
 }

@@ -27,6 +27,10 @@ pub fn diagnostic(
     watch: Option<u32>,
     dump: Option<(u32, u32)>,
     native: bool,
+    hw: bool,
+    bp: Option<u32>,
+    start: bool,
+    buttons: u16,
 ) {
     if let Ok(program) = verify::load(disc_path) {
         println!("copia: {} ({})", program.revision, program.sha256);
@@ -40,6 +44,14 @@ pub fn diagnostic(
         }
     };
     g.watch = watch;
+    g.cpu.mem.hw_trace = hw;
+    g.hotspot = hw;
+    g.break_at = bp;
+    let mut pad = buttons;
+    if start {
+        pad |= 0x08;
+    }
+    g.cpu.mem.pad.buttons |= pad;
     if native {
         g.run_native(max_steps);
     } else {
@@ -56,6 +68,23 @@ pub fn diagnostic(
     }
     if let Some((a, len)) = dump {
         dump_ram(&mut g, a, len);
+        println!("disassemblaggio RAM da 0x{a:08x}:");
+        let mut addr = a;
+        let end = a.wrapping_add(len);
+        while addr < end {
+            let w = g.cpu.mem.read16(addr);
+            let i = crate::sh4::decode(w, addr);
+            let extra = match i.op {
+                crate::sh4::Op::MovLLoadPc | crate::sh4::Op::MovA => {
+                    format!("  -> @0x{:08x} = 0x{:08x}", i.d, g.cpu.mem.read32(i.d as u32))
+                }
+                crate::sh4::Op::Bra | crate::sh4::Op::Bsr | crate::sh4::Op::Bt | crate::sh4::Op::Bf
+                | crate::sh4::Op::BtS | crate::sh4::Op::BfS => format!("  -> 0x{:08x}", i.d as u32),
+                _ => String::new(),
+            };
+            println!("  0x{addr:08x}: {w:04x}  {:?} n={} m={} d={}{extra}", i.op, i.n, i.m, i.d);
+            addr = addr.wrapping_add(2);
+        }
     }
     print!("registri:");
     for i in 0..16 {
@@ -80,6 +109,18 @@ pub fn diagnostic(
             println!("  {line}");
         }
     }
+    if !g.cpu.mem.maple_log.is_empty() {
+        println!("Maple ({} DMA, {} comandi):", g.cpu.mem.maple_dma_count, g.cpu.mem.maple_log.len());
+        for line in g.cpu.mem.maple_log.iter().take(20) {
+            println!("  {line}");
+        }
+    }
+    if g.cpu.mem.irq_count > 0 || !g.cpu.mem.irq_log.is_empty() {
+        println!("interrupt consegnati: {}", g.cpu.mem.irq_count);
+        for line in g.cpu.mem.irq_log.iter().take(40) {
+            println!("  {line}");
+        }
+    }
     if !g.cpu.mem.holly_stats.is_empty() {
         println!("registri Holly toccati ({}):", g.cpu.mem.holly_stats.len());
         for (addr, (count, value, write)) in &g.cpu.mem.holly_stats {
@@ -87,6 +128,23 @@ pub fn diagnostic(
                 "  0x{addr:08x}  {count:>8} volte  {}",
                 if *write { format!("ultimo valore 0x{value:08x}") } else { "solo letture".to_string() }
             );
+        }
+    }
+    if !g.cpu.mem.hw_stats.is_empty() {
+        println!("traccia hardware (indirizzo, accessi, ultimo valore, ultimo PC):");
+        for ((addr, write), (count, value, pc)) in &g.cpu.mem.hw_stats {
+            println!(
+                "  0x{addr:08x}  {}  {count:>8}  ultimo 0x{value:08x}  da 0x{pc:08x}",
+                if *write { "W" } else { "R" }
+            );
+        }
+    }
+    if !g.hotspots.is_empty() {
+        let mut v: Vec<(u32, u32)> = g.hotspots.iter().map(|(a, c)| (*a, *c)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("PC piu' eseguiti (campioni ogni 64 istruzioni):");
+        for (addr, count) in v.iter().take(30) {
+            println!("  0x{addr:08x}  {count}");
         }
     }
 }

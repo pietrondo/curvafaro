@@ -6,47 +6,165 @@
 use super::decode::{Insn, Op};
 use super::discover::{End, Function};
 
-fn emit_insn(i: &Insn, out: &mut String) {
+fn emit_insn(i: &Insn, pc: u32, account_step: bool, out: &mut String) {
+    emit_insn_mode(i, pc, account_step, false, out)
+}
+
+fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out: &mut String) {
     let (n, m, d) = (i.n, i.m, i.d);
     // l'immediato come lo vede l'hardware: 32 bit senza segno
     let du = d as u32;
     let line = match i.op {
         Op::MovBLoadRn => format!("cpu.r[{n}] = cpu.mem.read8(cpu.r[{m}]) as i8 as i32 as u32;"),
+        Op::MovBLoadDispR0 => format!(
+            "cpu.r[0] = cpu.mem.read8(cpu.r[{m}].wrapping_add({du:#x}u32)) as i8 as i32 as u32;"
+        ),
+        Op::MovWLoadDispR0 => format!(
+            "cpu.r[0] = cpu.mem.read16(cpu.r[{m}].wrapping_add({du:#x}u32)) as i16 as i32 as u32;"
+        ),
+        Op::MovBLoadInc => {
+            let load = format!("cpu.r[{n}] = cpu.mem.read8(cpu.r[{m}]) as i8 as i32 as u32;");
+            if n == m { load } else { format!("{load} cpu.r[{m}] = cpu.r[{m}].wrapping_add(1);") }
+        }
         Op::MovWLoadRn => format!("cpu.r[{n}] = cpu.mem.read16(cpu.r[{m}]) as i16 as i32 as u32;"),
         Op::MovLLoadRn => format!("cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}]);"),
         Op::MovBStoreRn => format!("cpu.mem.write8(cpu.r[{n}], cpu.r[{m}] as u8);"),
         Op::MovWStoreRn => format!("cpu.mem.write16(cpu.r[{n}], cpu.r[{m}] as u16);"),
         Op::MovLStoreRn => format!("cpu.mem.write32(cpu.r[{n}], cpu.r[{m}]);"),
+        Op::MovBStoreR0 => format!(
+            "cpu.mem.write8(cpu.r[{n}].wrapping_add(cpu.r[0]), cpu.r[{m}] as u8);"
+        ),
+        Op::MovWStoreR0 => format!(
+            "cpu.mem.write16(cpu.r[{n}].wrapping_add(cpu.r[0]), cpu.r[{m}] as u16);"
+        ),
+        Op::MovLStoreR0 => format!(
+            "cpu.mem.write32(cpu.r[{n}].wrapping_add(cpu.r[0]), cpu.r[{m}]);"
+        ),
         Op::MovLLoadInc => format!(
             "cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}]); cpu.r[{m}] = cpu.r[{m}].wrapping_add(4);"
         ),
+        Op::MovLLoadR0 => format!(
+            "cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}].wrapping_add(cpu.r[0]));"
+        ),
+        Op::MovWLoadR0 => format!(
+            "cpu.r[{n}] = cpu.mem.read16(cpu.r[{m}].wrapping_add(cpu.r[0])) as i16 as i32 as u32;"
+        ),
+        Op::MovBLoadR0 => format!(
+            "cpu.r[{n}] = cpu.mem.read8(cpu.r[{m}].wrapping_add(cpu.r[0])) as i8 as i32 as u32;"
+        ),
+        Op::Fldi0 => format!(
+            "if cpu.fpscr & 0x200000 != 0 {{ cpu.xf[{n}] = 0; }} else {{ cpu.fr[{n}] = 0; }}"
+        ),
+        Op::Fldi1 => format!(
+            "if cpu.fpscr & 0x200000 != 0 {{ cpu.xf[{n}] = 0x3f800000; }} else {{ cpu.fr[{n}] = 0x3f800000; }}"
+        ),
+        Op::Fadd => format!("crate::dc::fpu::aot_fadd(cpu, {n}, {m});"),
+        Op::Fmul => format!("crate::dc::fpu::aot_fmul(cpu, {n}, {m});"),
+        Op::Fsub => format!("crate::dc::fpu::aot_fsub(cpu, {n}, {m});"),
+        Op::Flds => format!("crate::dc::fpu::aot_flds(cpu, {n});"),
+        Op::Fsts => format!("crate::dc::fpu::aot_fsts(cpu, {n});"),
+        Op::Ftrc => format!("crate::dc::fpu::aot_ftrc(cpu, {n});"),
+        Op::Fdiv => format!("crate::dc::fpu::aot_fdiv(cpu, {n}, {m});"),
+        Op::Fneg => format!("crate::dc::fpu::aot_fneg(cpu, {n});"),
+        Op::Float => format!("crate::dc::fpu::aot_float(cpu, {n});"),
+        Op::FcmpGt => format!("crate::dc::fpu::aot_fcmp_gt(cpu, {n}, {m});"),
+        Op::FmovReg => format!("crate::dc::fpu::aot_fmov_reg(cpu, {n}, {m});"),
         Op::MovLStoreDec => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(4); cpu.mem.write32(cpu.r[{n}], cpu.r[{m}]);"
         ),
         Op::MovLLoadDisp => format!("cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}].wrapping_add({du:#x}u32));"),
         Op::MovLStoreDisp => format!("cpu.mem.write32(cpu.r[{n}].wrapping_add({du:#x}u32), cpu.r[{m}]);"),
+        Op::MovBStoreDispR0 => format!(
+            "cpu.mem.write8(cpu.r[{m}].wrapping_add({du:#x}u32), cpu.r[0] as u8);"
+        ),
+        Op::MovWStoreDispR0 => format!(
+            "cpu.mem.write16(cpu.r[{m}].wrapping_add({du:#x}u32), cpu.r[0] as u16);"
+        ),
+        Op::FmovStoreDec => format!(
+            "crate::dc::fpu::aot_fmov_store_dec(cpu, {n}, {m});"
+        ),
+        Op::FmovLoadRn => format!(
+            "crate::dc::fpu::aot_fmov_load_rn(cpu, {n}, {m});"
+        ),
+        Op::FmovLoadInc => format!(
+            "crate::dc::fpu::aot_fmov_load_inc(cpu, {n}, {m});"
+        ),
+        Op::FmovStoreR0 => format!(
+            "crate::dc::fpu::aot_fmov_store_r0(cpu, {n}, {m});"
+        ),
+        Op::FmovStoreRn => format!(
+            "crate::dc::fpu::aot_fmov_store_rn(cpu, {n}, {m});"
+        ),
+        Op::FmovLoadR0 => format!(
+            "crate::dc::fpu::aot_fmov_load_r0(cpu, {n}, {m});"
+        ),
         Op::MovImm => format!("cpu.r[{n}] = {du:#x}u32;"),
         Op::MovReg => format!("cpu.r[{n}] = cpu.r[{m}];"),
+        Op::Movt => format!("cpu.r[{n}] = cpu.t() as u32;"),
+        Op::MulL => format!("cpu.macl = cpu.r[{n}].wrapping_mul(cpu.r[{m}]);"),
+        Op::MulsW => format!(
+            "cpu.macl = ((cpu.r[{n}] as i16 as i32).wrapping_mul(cpu.r[{m}] as i16 as i32)) as u32;"
+        ),
+        Op::MuluW => format!(
+            "cpu.macl = (cpu.r[{n}] as u16 as u32).wrapping_mul(cpu.r[{m}] as u16 as u32);"
+        ),
         Op::MovLLoadPc => format!("cpu.r[{n}] = cpu.mem.read32({du:#x}u32);"),
         Op::MovWLoadPc => format!("cpu.r[{n}] = cpu.mem.read16({du:#x}u32) as i16 as i32 as u32;"),
+        Op::MovA => format!("cpu.r[0] = {du:#x}u32;"),
         Op::Add => format!("cpu.r[{n}] = cpu.r[{n}].wrapping_add(cpu.r[{m}]);"),
         Op::AddImm => format!("cpu.r[{n}] = cpu.r[{n}].wrapping_add({du:#x}u32);"),
+        Op::Addc => format!(
+            "let addc_sum = cpu.r[{n}] as u64 + cpu.r[{m}] as u64 + cpu.t() as u64; cpu.r[{n}] = addc_sum as u32; cpu.set_t(addc_sum > 0xffff_ffff);"
+        ),
+        Op::Div0s => format!(
+            "let div0s_q = cpu.r[{n}] & 0x80000000 != 0; let div0s_m = cpu.r[{m}] & 0x80000000 != 0; cpu.set_q(div0s_q); cpu.set_m(div0s_m); cpu.set_t(div0s_q != div0s_m);"
+        ),
+        Op::Div0u => "cpu.set_m(false); cpu.set_q(false); cpu.set_t(false);".to_string(),
+        Op::Div1 => format!("cpu.div1({m}, {n});"),
         Op::Sub => format!("cpu.r[{n}] = cpu.r[{n}].wrapping_sub(cpu.r[{m}]);"),
+        Op::Subc => format!(
+            "let subc_diff = (cpu.r[{n}] as u64).wrapping_sub(cpu.r[{m}] as u64 + cpu.t() as u64); cpu.r[{n}] = subc_diff as u32; cpu.set_t(subc_diff > 0xffff_ffff);"
+        ),
+        Op::Dt => format!(
+            "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(1); cpu.set_t(cpu.r[{n}] == 0);"
+        ),
+        Op::Tas => format!("cpu.aot_tas({n});"),
         Op::And => format!("cpu.r[{n}] &= cpu.r[{m}];"),
+        Op::AndImm => format!("cpu.r[0] &= {du:#x}u32;"),
         Op::Or => format!("cpu.r[{n}] |= cpu.r[{m}];"),
+        Op::OrImm => format!("cpu.r[0] |= {du:#x}u32;"),
         Op::Xor => format!("cpu.r[{n}] ^= cpu.r[{m}];"),
         Op::Not => format!("cpu.r[{n}] = !cpu.r[{m}];"),
         Op::Neg => format!("cpu.r[{n}] = (cpu.r[{m}] as i32).wrapping_neg() as u32;"),
+        Op::Tst => format!("cpu.set_t((cpu.r[{n}] & cpu.r[{m}]) == 0);"),
+        Op::TstImm => format!("cpu.set_t((cpu.r[0] & {du:#x}u32) == 0);"),
         Op::CmpEq => format!("cpu.set_t(cpu.r[{n}] == cpu.r[{m}]);"),
         Op::CmpGe => format!("cpu.set_t((cpu.r[{n}] as i32) >= (cpu.r[{m}] as i32));"),
         Op::CmpGt => format!("cpu.set_t((cpu.r[{n}] as i32) > (cpu.r[{m}] as i32));"),
         Op::CmpHi => format!("cpu.set_t(cpu.r[{n}] > cpu.r[{m}]);"),
         Op::CmpHs => format!("cpu.set_t(cpu.r[{n}] >= cpu.r[{m}]);"),
+        Op::CmpStr => format!(
+            "let cmp_str_xor = cpu.r[{n}] ^ cpu.r[{m}]; cpu.set_t((cmp_str_xor & 0xFF00_0000 == 0) | (cmp_str_xor & 0x00FF_0000 == 0) | (cmp_str_xor & 0x0000_FF00 == 0) | (cmp_str_xor & 0x0000_00FF == 0));"
+        ),
         Op::CmpEqImm => format!("cpu.set_t(cpu.r[0] == {du:#x}u32);"),
         Op::CmpPl => format!("cpu.set_t((cpu.r[{n}] as i32) > 0);"),
         Op::CmpPz => format!("cpu.set_t((cpu.r[{n}] as i32) >= 0);"),
         Op::Shll => format!("cpu.r[{n}] <<= 1;"),
         Op::Shlr => format!("cpu.r[{n}] >>= 1;"),
+        Op::Rotr => format!("cpu.r[{n}] = cpu.r[{n}].rotate_right(1);"),
+        Op::Rotcl => format!(
+            "let rotcl_carry = cpu.r[{n}] & 0x80000000 != 0; cpu.r[{n}] = (cpu.r[{n}] << 1) | cpu.t() as u32; cpu.set_t(rotcl_carry);"
+        ),
+        Op::Rotcr => format!(
+            "let rotcr_carry = cpu.r[{n}] & 1 != 0; cpu.r[{n}] = (cpu.r[{n}] >> 1) | ((cpu.t() as u32) << 31); cpu.set_t(rotcr_carry);"
+        ),
+        Op::Shar => format!("cpu.r[{n}] = ((cpu.r[{n}] as i32) >> 1) as u32;"),
+        Op::Shad => format!(
+            "let shad_shift = cpu.r[{m}] as i32; cpu.r[{n}] = if shad_shift < 0 {{ ((cpu.r[{n}] as i32) >> ((!cpu.r[{m}] & 0x1f) + 1)) as u32 }} else {{ cpu.r[{n}] << (cpu.r[{m}] & 0x1f) }};"
+        ),
+        Op::Shld => format!(
+            "let shld_shift = cpu.r[{m}] as i32; cpu.r[{n}] = if shld_shift < 0 {{ cpu.r[{n}] >> ((!cpu.r[{m}] & 0x1f) + 1) }} else {{ cpu.r[{n}] << (cpu.r[{m}] & 0x1f) }};"
+        ),
         Op::Shll2 => format!("cpu.r[{n}] <<= 2;"),
         Op::Shlr2 => format!("cpu.r[{n}] >>= 2;"),
         Op::Shll8 => format!("cpu.r[{n}] <<= 8;"),
@@ -60,82 +178,202 @@ fn emit_insn(i: &Insn, out: &mut String) {
         Op::StsLPr => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(4); cpu.mem.write32(cpu.r[{n}], cpu.pr);"
         ),
+        Op::StsMacl => format!("cpu.r[{n}] = cpu.macl;"),
+        Op::StsFpul => format!("cpu.r[{n}] = cpu.fpul;"),
+        Op::LdcSr => format!(
+            "if cpu.sr & 0x40000000 == 0 {{ cpu.aot_fault = Some({pc:#x}); cpu.pc = {pc:#x}; return; }} cpu.sr = cpu.r[{n}] & 0x700083f3; cpu.sync_bank();"
+        ),
+        Op::StcSr => format!("cpu.r[{n}] = cpu.sr;"),
+        Op::StcVbr => format!("cpu.r[{n}] = cpu.vbr;"),
         Op::LdsLPr => format!(
             "cpu.pr = cpu.mem.read32(cpu.r[{n}]); cpu.r[{n}] = cpu.r[{n}].wrapping_add(4);"
         ),
-        Op::Nop => String::new(),
-        _ => format!(
-            "let _ = cpu.exec_insn(&sh4::Insn {{ op: sh4::Op::{:?}, n: {n}, m: {m}, d: {d}, raw: {} }});",
-            i.op, i.raw
+        Op::StcLSr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.sr);"
         ),
+        Op::StcLGbr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.gbr);"
+        ),
+        Op::StcLVbr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.vbr);"
+        ),
+        Op::StcLSsr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.ssr);"
+        ),
+        Op::StcLSpc if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.spc);"
+        ),
+        Op::StcLSgr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.sgr);"
+        ),
+        Op::StsLMach if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.mach);"
+        ),
+        Op::StsLMacl if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.macl);"
+        ),
+        Op::StsLFpul if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.fpul);"
+        ),
+        Op::StsLFpscr if context_ops => format!(
+            "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.fpscr);"
+        ),
+        Op::StsFpscr => format!("cpu.r[{n}] = cpu.fpscr;"),
+        Op::LdcLSr if context_ops => format!(
+            "let a = cpu.r[{n}]; if cpu.sr & 0x40000000 == 0 {{ cpu.aot_fault = Some({pc:#x}); cpu.pc = {pc:#x}; return; }} cpu.sr = cpu.mem.read32(a) & 0x700083f3; cpu.r[{n}] = a.wrapping_add(4); cpu.sync_bank();"
+        ),
+        Op::LdcLGbr if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.gbr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdcLVbr if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.vbr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdcLSsr if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.ssr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdcLSpc if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.spc = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdcLSgr if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.sgr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdsLMach if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.mach = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdsLMacl if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.macl = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdsLFpul if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.fpul = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdsLFpscr if context_ops => format!(
+            "let a = cpu.r[{n}]; cpu.fpscr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+        ),
+        Op::LdsFpul => format!("cpu.fpul = cpu.r[{n}];"),
+        Op::LdsFpscr => format!("cpu.fpscr = cpu.r[{n}];"),
+        Op::Fsca => format!("crate::dc::fpu::aot_fsca(cpu, {n});"),
+        Op::Ocbi | Op::Ocbp | Op::Ocbwb | Op::Icbi | Op::Pref | Op::Synco | Op::Ldtlb
+        | Op::Sleep | Op::Nop => String::new(),
+        // Unsupported guest instructions must stop AOT execution at this PC;
+        // generated code must never silently fall back to the interpreter.
+        _ => {
+            out.push_str(&format!(
+                "cpu.mem.pc = {pc:#x};\ncpu.aot_fault = Some({pc:#x});\ncpu.pc = {pc:#x};\nreturn;\n"
+            ));
+            return;
+        }
     };
+    out.push_str(&format!("cpu.mem.pc = {pc:#x};\n"));
+    if account_step {
+        out.push_str("cpu.steps = cpu.steps.wrapping_add(1);\n");
+    }
     out.push_str(&line);
     out.push('\n');
+    if account_step {
+        out.push_str("cpu.mem.tick_video(1);\n");
+    }
 }
 
-fn emit_block(b: &super::discover::Block, out: &mut String) {
+fn emit_control_begin(pc: u32, out: &mut String) {
+    out.push_str(&format!("cpu.mem.pc = {pc:#x};\ncpu.steps = cpu.steps.wrapping_add(1);\n"));
+}
+
+fn emit_control_end(out: &mut String) {
+    out.push_str("cpu.mem.tick_video(1);\n");
+}
+
+fn emit_block(b: &super::discover::Block, context_ops: bool, out: &mut String) {
+    let mut next_insn_pc = b.addr;
     for insn in &b.insns {
-        emit_insn(insn, out);
+        emit_insn_mode(insn, next_insn_pc, true, context_ops, out);
+        next_insn_pc = next_insn_pc.wrapping_add(2);
     }
     let delay = |out: &mut String, d: &Option<Insn>| {
         if let Some(d) = d {
-            emit_insn(d, out);
+            emit_insn_mode(d, next_insn_pc.wrapping_add(2), false, context_ops, out);
         }
     };
     match &b.end {
-        End::Fallthrough { next } => out.push_str(&format!("pc = {next:#x};\n")),
+        End::Fallthrough { next } => out.push_str(&format!("cpu.pc = {next:#x};\nreturn;\n")),
         End::Branch { target, cond: None, delay: d, .. } => {
+            emit_control_begin(next_insn_pc, out);
             delay(out, d);
-            out.push_str(&format!("pc = {target:#x};\n"));
+            emit_control_end(out);
+            out.push_str(&format!("cpu.pc = {target:#x};\nreturn;\n"));
         }
         End::Branch { target, cond: Some(want_t), fallthrough, delay: d } => {
+            emit_control_begin(next_insn_pc, out);
             out.push_str(&format!("let take = cpu.t() == {want_t};\n"));
             delay(out, d);
+            emit_control_end(out);
             out.push_str(&format!(
-                "if take {{ pc = {target:#x}; }} else {{ pc = {fallthrough:#x}; }}\n"
+                "if take {{ cpu.pc = {target:#x}; }} else {{ cpu.pc = {fallthrough:#x}; }} return;\n"
             ));
         }
         End::Call { target, ret, delay: d } => {
+            emit_control_begin(next_insn_pc, out);
             out.push_str(&format!("cpu.pr = {ret:#x};\n"));
             delay(out, d);
-            out.push_str(&format!("cpu.call_target({target:#x}, {ret:#x});\npc = {ret:#x};\n"));
+            emit_control_end(out);
+            out.push_str(&format!("cpu.pc = {target:#x};\nreturn;\n"));
         }
         End::CallReg { reg, ret, delay: d } => {
+            emit_control_begin(next_insn_pc, out);
             // il bersaglio si legge prima del delay slot, come fa l'hardware
             out.push_str(&format!("let call_target = cpu.r[{reg}];\ncpu.pr = {ret:#x};\n"));
             delay(out, d);
-            out.push_str(&format!("cpu.call_target(call_target, {ret:#x});\npc = {ret:#x};\n"));
+            emit_control_end(out);
+            out.push_str("cpu.pc = call_target;\nreturn;\n");
         }
         End::Return { delay: d, from_exception: false } => {
+            emit_control_begin(next_insn_pc, out);
             delay(out, d);
+            emit_control_end(out);
             out.push_str("cpu.pc = cpu.pr;\nreturn;\n");
         }
         End::Return { delay: d, from_exception: true } => {
+            emit_control_begin(next_insn_pc, out);
             delay(out, d);
-            out.push_str("cpu.sr = cpu.ssr;\ncpu.pc = cpu.spc;\nreturn;\n");
+            emit_control_end(out);
+            out.push_str("cpu.sr = cpu.ssr;\ncpu.mem.on_rte();\ncpu.pc = cpu.spc;\nreturn;\n");
         }
         End::Indirect { reg, delay: d } => {
+            emit_control_begin(next_insn_pc, out);
             out.push_str(&format!("let jump_target = cpu.r[{reg}];\n"));
             delay(out, d);
-            out.push_str("pc = jump_target;\n");
+            emit_control_end(out);
+            out.push_str("cpu.pc = jump_target;\nreturn;\n");
+        }
+        End::Braf { reg, base, delay: d } => {
+            emit_control_begin(next_insn_pc, out);
+            out.push_str(&format!("let jump_target = {base:#x}u32.wrapping_add(cpu.r[{reg}]);\n"));
+            delay(out, d);
+            emit_control_end(out);
+            out.push_str("cpu.pc = jump_target;\nreturn;\n");
         }
         End::Fallback { addr } => {
-            out.push_str(&format!("cpu.pc = {addr:#x};\nreturn;\n"));
+            out.push_str(&format!("cpu.aot_fault = Some({addr:#x});\ncpu.pc = {addr:#x};\nreturn;\n"));
         }
     }
 }
 
 /// Il testo di una funzione tradotta.
 pub fn emit_function(f: &Function) -> String {
+    emit_function_with(f, false)
+}
+
+/// Like `emit_function`, but enables the exception-context save/restore and
+/// FSCA forms only for the runtime vector and its handler. Other functions keep
+/// the conservative fallback so the known boot path stays byte-identical.
+pub fn emit_function_with(f: &Function, context_ops: bool) -> String {
     let name = format!("f_{:08x}", f.entry);
     let mut out = String::new();
     out.push_str(&format!("pub fn {name}(cpu: &mut Cpu) {{\n"));
-    out.push_str(&format!("    let mut pc: u32 = {:#x};\n", f.entry));
-    out.push_str("    loop {\n        match pc {\n");
+    out.push_str("    match cpu.pc {\n");
     for b in &f.blocks {
         out.push_str(&format!("            {:#x}u32 => {{\n", b.addr));
         let mut body = String::new();
-        emit_block(b, &mut body);
+        emit_block(b, context_ops, &mut body);
         for line in body.lines() {
             out.push_str("                ");
             out.push_str(line);
@@ -143,8 +381,8 @@ pub fn emit_function(f: &Function) -> String {
         }
         out.push_str("            }\n");
     }
-    out.push_str("            _ => { cpu.pc = pc; return; }\n");
-    out.push_str("        }\n    }\n}\n\n");
+    out.push_str("        _ => {}\n");
+    out.push_str("    }\n}\n\n");
     out
 }
 
@@ -158,12 +396,687 @@ pub fn header() -> String {
 }
 
 /// La tabella che dall'indirizzo porta alla funzione tradotta.
-pub fn lookup(entries: &[u32]) -> String {
+pub fn lookup(entries: &[(u32, u32)]) -> String {
     let mut out = String::new();
     out.push_str("pub fn lookup(addr: u32) -> Option<fn(&mut Cpu)> {\n    match addr {\n");
-    for e in entries {
-        out.push_str(&format!("        {e:#x} => Some(f_{e:08x}),\n"));
+    for (addr, function) in entries {
+        out.push_str(&format!("        {addr:#x} => Some(f_{function:08x}),\n"));
     }
     out.push_str("        _ => None,\n    }\n}\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{emit_function, emit_insn, lookup};
+    use crate::sh4::discover::{Block, End, Function};
+    use crate::sh4::decode::{Insn, Op};
+
+    #[test]
+    fn lookup_maps_each_basic_block_to_its_owning_function() {
+        let generated = lookup(&[(0x1000, 0x1000), (0x1004, 0x1000)]);
+        assert!(generated.contains("0x1004 => Some(f_00001000)"));
+    }
+
+    #[test]
+    fn tst_sets_only_the_t_bit_from_the_register_mask() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x2638, 0x1000);
+        assert_eq!(insn.op, Op::Tst);
+        emit_insn(&insn, 0x1000, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x1000;\ncpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.set_t((cpu.r[6] & cpu.r[3]) == 0);\ncpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn addc_writes_low_sum_and_sets_t_only_for_unsigned_carry() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x323E, 0x8C18_212C);
+        assert_eq!(insn.op, Op::Addc);
+        emit_insn(&insn, 0x8C18_212C, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c18212c;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let addc_sum = cpu.r[2] as u64 + cpu.r[3] as u64 + cpu.t() as u64; cpu.r[2] = addc_sum as u32; cpu.set_t(addc_sum > 0xffff_ffff);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn cmp_str_sets_t_when_any_corresponding_byte_matches() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x232C, 0x1000);
+        assert_eq!(insn.op, Op::CmpStr);
+        emit_insn(&insn, 0x1000, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x1000;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let cmp_str_xor = cpu.r[3] ^ cpu.r[2]; cpu.set_t((cmp_str_xor & 0xFF00_0000 == 0) | (cmp_str_xor & 0x00FF_0000 == 0) | (cmp_str_xor & 0x0000_FF00 == 0) | (cmp_str_xor & 0x0000_00FF == 0));\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn mov_l_store_r0_writes_m_plus_r0_to_n() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x0456, 0x8C18_15E0);
+        assert_eq!(insn.op, Op::MovLStoreR0);
+        emit_insn(&insn, 0x8C18_15E0, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1815e0;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.mem.write32(cpu.r[4].wrapping_add(cpu.r[0]), cpu.r[5]);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn mov_w_store_r0_wraps_address_writes_only_halfword_and_preserves_flags() {
+        let pc = 0x8C14_71FC;
+        let insn = crate::sh4::decode::decode(0x0455, pc);
+        assert_eq!(insn.op, Op::MovWStoreR0);
+
+        let mut generated = String::new();
+        emit_insn(&insn, pc, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1471fc;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.mem.write16(cpu.r[4].wrapping_add(cpu.r[0]), cpu.r[5] as u16);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.r[0] = 1;
+        cpu.r[4] = 0xFFFF_FFFF;
+        cpu.r[5] = 0x1234_BEEF;
+        cpu.mem.write32(0, 0xA1B2_C3D4);
+        cpu.sr = 0x4000_00F1;
+        let sr_before = cpu.sr;
+        cpu.exec_insn(&insn);
+        assert_eq!(cpu.mem.read32(0), 0xA1B2_BEEF);
+        assert_eq!(cpu.mem.read8(2), 0xB2);
+        assert_eq!(cpu.mem.read8(3), 0xA1);
+        assert_eq!(cpu.sr, sr_before);
+    }
+
+    #[test]
+    fn mov_l_load_r0_reads_m_plus_r0_into_n() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x004E, 0x8C1A_837A);
+        assert_eq!(insn.op, Op::MovLLoadR0);
+        emit_insn(&insn, 0x8C1A_837A, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1a837a;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.r[0] = cpu.mem.read32(cpu.r[4].wrapping_add(cpu.r[0]));\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn mov_b_load_r0_sign_extends_indexed_byte_into_n() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x014C, 0x8C1A_9348);
+        assert_eq!(insn.op, Op::MovBLoadR0);
+        emit_insn(&insn, 0x8C1A_9348, true, &mut generated);
+        assert_eq!(
+            generated,
+            concat!(
+                "cpu.mem.pc = 0x8c1a9348;\n",
+                "cpu.steps = cpu.steps.wrapping_add(1);\n",
+                "cpu.r[1] = cpu.mem.read8(cpu.r[4].wrapping_add(cpu.r[0])) as i8 as i32 as u32;\n",
+                "cpu.mem.tick_video(1);\n"
+            )
+        );
+    }
+
+    #[test]
+    fn fldi0_writes_zero_to_selected_fr_bank_without_touching_other_bank() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0xF48D, 0x8C14_A100);
+        assert_eq!(insn.op, Op::Fldi0);
+        emit_insn(&insn, 0x8C14_A100, true, &mut generated);
+        assert_eq!(
+            generated,
+            concat!(
+                "cpu.mem.pc = 0x8c14a100;\n",
+                "cpu.steps = cpu.steps.wrapping_add(1);\n",
+                "if cpu.fpscr & 0x200000 != 0 { cpu.xf[4] = 0; } else { cpu.fr[4] = 0; }\n",
+                "cpu.mem.tick_video(1);\n"
+            )
+        );
+    }
+
+    #[test]
+    fn fldi1_emits_single_precision_one_to_selected_fr_bank() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0xF49D, 0x8C14_A526);
+        assert_eq!(insn.op, Op::Fldi1);
+        emit_insn(&insn, 0x8C14_A526, true, &mut generated);
+        assert!(generated.contains(
+            "if cpu.fpscr & 0x200000 != 0 { cpu.xf[4] = 0x3f800000; } else { cpu.fr[4] = 0x3f800000; }"
+        ));
+    }
+
+    #[test]
+    fn fadd_emits_shared_active_bank_and_precision_semantics() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0xF440, 0x8C14_A528);
+        assert_eq!(insn.op, Op::Fadd);
+        emit_insn(&insn, 0x8C14_A528, true, &mut generated);
+        assert!(generated.contains("aot_fadd(cpu, 4, 4);"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn fmul_emits_shared_active_bank_and_precision_semantics() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0xF342, 0x8C18_2932);
+        assert_eq!(insn.op, Op::Fmul);
+        emit_insn(&insn, 0x8C18_2932, true, &mut generated);
+        assert!(generated.contains("aot_fmul(cpu, 3, 4);"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn ftrc_emits_shared_interpreter_semantics() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0xF33D, 0x8C18_2934);
+        assert_eq!(insn.op, Op::Ftrc);
+        emit_insn(&insn, 0x8C18_2934, true, &mut generated);
+        assert!(generated.contains("aot_ftrc(cpu, 3);"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn sts_fpul_emits_register_transfer_without_native_fault() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x035A, 0x8C18_293C);
+        assert_eq!(insn.op, Op::StsFpul);
+        emit_insn(&insn, 0x8C18_293C, true, &mut generated);
+        assert!(generated.contains("cpu.r[3] = cpu.fpul;"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn fmov_aot_emission_uses_shared_sz_aware_helpers() {
+        for (raw, expected) in [
+            (0xFDF9, "aot_fmov_load_inc(cpu, 13, 15);"),
+            (0xF343, "aot_fdiv(cpu, 3, 4);"),
+            (0xF44D, "aot_fneg(cpu, 4);"),
+            (0xF447, "aot_fmov_store_r0(cpu, 4, 4);"),
+            (0xF45B, "aot_fmov_store_dec(cpu, 4, 5);"),
+            (0xF34A, "aot_fmov_store_rn(cpu, 3, 4);"),
+            (0xF448, "aot_fmov_load_rn(cpu, 4, 4);"),
+            (0xF346, "aot_fmov_load_r0(cpu, 3, 4);"),
+        ] {
+            let mut generated = String::new();
+            let insn = crate::sh4::decode::decode(raw, 0x1000);
+            emit_insn(&insn, 0x1000, true, &mut generated);
+            assert!(generated.contains(expected), "{generated}");
+        }
+    }
+
+    #[test]
+    fn shld_uses_signed_shift_count_for_logical_left_or_right() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x473D, 0x8C18_172E);
+        assert_eq!(insn.op, Op::Shld);
+        emit_insn(&insn, 0x8C18_172E, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c18172e;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let shld_shift = cpu.r[3] as i32; cpu.r[7] = if shld_shift < 0 { cpu.r[7] >> ((!cpu.r[3] & 0x1f) + 1) } else { cpu.r[7] << (cpu.r[3] & 0x1f) };\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn shad_uses_signed_right_shift_and_preserves_t() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x412C, 0x8C1A_9A04);
+        assert_eq!(insn.op, Op::Shad);
+        emit_insn(&insn, 0x8C1A_9A04, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1a9a04;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let shad_shift = cpu.r[2] as i32; cpu.r[1] = if shad_shift < 0 { ((cpu.r[1] as i32) >> ((!cpu.r[2] & 0x1f) + 1)) as u32 } else { cpu.r[1] << (cpu.r[2] & 0x1f) };\n\
+             cpu.mem.tick_video(1);\n"
+        );
+        assert!(!generated.contains("cpu.set_t"), "SHAD does not change T: {generated}");
+    }
+
+    #[test]
+    fn div0s_sets_q_m_and_t_from_operand_signs() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x2127, 0x8C0C_AB9E);
+        assert_eq!(insn.op, Op::Div0s);
+        emit_insn(&insn, 0x8C0C_AB9E, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0cab9e;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let div0s_q = cpu.r[1] & 0x80000000 != 0; let div0s_m = cpu.r[2] & 0x80000000 != 0; cpu.set_q(div0s_q); cpu.set_m(div0s_m); cpu.set_t(div0s_q != div0s_m);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn div0u_clears_q_m_and_t_without_faulting() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x0019, 0x8C0C_ADC4);
+        assert_eq!(insn.op, Op::Div0u);
+        emit_insn(&insn, 0x8C0C_ADC4, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0cadc4;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.set_m(false); cpu.set_q(false); cpu.set_t(false);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+        assert!(!generated.contains("cpu.aot_fault"));
+    }
+
+    #[test]
+    fn lds_fpul_register_form_is_emitted_without_fault() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x435A, 0x8C14_A852);
+        assert_eq!(insn.op, Op::LdsFpul);
+        emit_insn(&insn, 0x8C14_A852, true, &mut generated);
+        assert!(generated.contains("cpu.fpul = cpu.r[3];"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn ocbi_is_a_noop_without_fault() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x0493, 0x8C16_A154);
+        assert_eq!(insn.op, Op::Ocbi);
+        emit_insn(&insn, 0x8C16_A154, true, &mut generated);
+        assert!(generated.contains("cpu.mem.pc = 0x8c16a154;"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn subc_writes_low_difference_and_sets_t_for_unsigned_borrow() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x333A, 0x8C0C_ABA0);
+        assert_eq!(insn.op, Op::Subc);
+        emit_insn(&insn, 0x8C0C_ABA0, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0caba0;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let subc_diff = (cpu.r[3] as u64).wrapping_sub(cpu.r[3] as u64 + cpu.t() as u64); cpu.r[3] = subc_diff as u32; cpu.set_t(subc_diff > 0xffff_ffff);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn mulu_writes_unsigned_16x16_product_to_macl() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x220E, 0x8C16_BD0E);
+        assert_eq!(insn.op, Op::MuluW);
+        emit_insn(&insn, 0x8C16_BD0E, true, &mut generated);
+        assert!(
+            generated.contains(
+                "cpu.macl = (cpu.r[2] as u16 as u32).wrapping_mul(cpu.r[0] as u16 as u32);"
+            ),
+            "{generated}"
+        );
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn rotr_rotates_right_without_changing_t() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x4005, 0x8C1A_8B08);
+        assert_eq!(insn.op, Op::Rotr);
+        emit_insn(&insn, 0x8C1A_8B08, true, &mut generated);
+        assert!(generated.contains("cpu.r[0] = cpu.r[0].rotate_right(1);"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn rotcr_rotates_t_into_msb_and_lsb_into_t() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x4225, 0x8C0C_AD8C);
+        assert_eq!(insn.op, Op::Rotcr);
+        emit_insn(&insn, 0x8C0C_AD8C, true, &mut generated);
+        assert!(generated.contains("rotcr_carry"), "{generated}");
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn rotcl_shifts_old_t_into_register_and_old_msb_into_t() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x4124, 0x8C0C_ABA6);
+        assert_eq!(insn.op, Op::Rotcl);
+        emit_insn(&insn, 0x8C0C_ABA6, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0caba6;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let rotcl_carry = cpu.r[1] & 0x80000000 != 0; cpu.r[1] = (cpu.r[1] << 1) | cpu.t() as u32; cpu.set_t(rotcl_carry);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn div1_delegates_to_cpu_q_m_t_transition_helper() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x3304, 0x8C0C_ABA8);
+        assert_eq!(insn.op, Op::Div1);
+        emit_insn(&insn, 0x8C0C_ABA8, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0caba8;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.div1(0, 3);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn mul_l_writes_low_unsigned_product_to_macl() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x0237, 0x8C1A_8FC4);
+        assert_eq!(insn.op, Op::MulL);
+        emit_insn(&insn, 0x8C1A_8FC4, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1a8fc4;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.macl = cpu.r[2].wrapping_mul(cpu.r[3]);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn sts_macl_in_bsr_delay_slot_keeps_pr_and_single_cycle_accounting() {
+        let call_pc = 0x8C1A_8FC6;
+        let delay_pc = 0x8C1A_8FC8;
+        let return_pc = 0x8C1A_8FCA;
+        let target = 0x8C1A_85C0;
+        let delay = crate::sh4::decode::decode(0x041A, delay_pc);
+        assert_eq!(delay.op, Op::StsMacl);
+
+        let function = Function {
+            entry: call_pc,
+            blocks: vec![Block {
+                addr: call_pc,
+                insns: vec![],
+                end: End::Call { target, ret: return_pc, delay: Some(delay) },
+            }],
+        };
+        let generated = emit_function(&function);
+        let pr = generated.find("cpu.pr = 0x8c1a8fca;").unwrap();
+        let slot = generated.find("cpu.mem.pc = 0x8c1a8fc8;").unwrap();
+        assert!(generated.contains("cpu.r[4] = cpu.macl;"), "unsupported delay slot: {generated}");
+        let write = generated.find("cpu.r[4] = cpu.macl;").unwrap();
+        let tick = generated.find("cpu.mem.tick_video(1);").unwrap();
+        let jump = generated.find("cpu.pc = 0x8c1a85c0;").unwrap();
+        assert!(pr < slot && slot < write && write < tick && tick < jump, "{generated}");
+        assert_eq!(generated.matches("cpu.steps = cpu.steps.wrapping_add(1);").count(), 1);
+        assert_eq!(generated.matches("cpu.mem.tick_video(1);").count(), 1);
+        assert!(!generated.contains("cpu.aot_fault"), "{generated}");
+    }
+
+    #[test]
+    fn mov_b_load_inc_sign_extends_and_only_increments_distinct_source() {
+        for (opcode, expected) in [
+            (0x6274, "cpu.r[2] = cpu.mem.read8(cpu.r[7]) as i8 as i32 as u32; cpu.r[7] = cpu.r[7].wrapping_add(1);"),
+            (0x6224, "cpu.r[2] = cpu.mem.read8(cpu.r[2]) as i8 as i32 as u32;"),
+        ] {
+            let mut generated = String::new();
+            emit_insn(&crate::sh4::decode::decode(opcode, 0x1000), 0x1000, false, &mut generated);
+            assert_eq!(generated, format!("cpu.mem.pc = 0x1000;\n{expected}\n"));
+        }
+    }
+
+    #[test]
+    fn mov_b_store_r0_emits_wrapping_byte_address_and_matches_cpu_memory_effect() {
+        let pc = 0x8C19_5D58;
+        let insn = crate::sh4::decode::decode(0x0E44, pc);
+        assert_eq!(insn.op, Op::MovBStoreR0);
+
+        let mut generated = String::new();
+        emit_insn(&insn, pc, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c195d58;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.mem.write8(cpu.r[14].wrapping_add(cpu.r[0]), cpu.r[4] as u8);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.r[14] = 0xFFFF_FFF0;
+        cpu.r[0] = 0x40;
+        cpu.r[4] = 0x1234_56AB;
+        cpu.mem.write32(0x30, 0xA1B2_C3D4);
+        let sr_before = cpu.sr;
+        cpu.exec_insn(&insn);
+        assert_eq!(cpu.mem.read8(0x30), 0xAB);
+        assert_eq!(cpu.mem.read8(0x31), 0xC3);
+        assert_eq!(cpu.sr, sr_before);
+    }
+
+    #[test]
+    fn mov_b_store_disp_r0_wraps_address_and_preserves_adjacent_bytes_and_flags() {
+        let pc = 0x8C0C_B054;
+        let insn = crate::sh4::decode::decode(0x8011, pc);
+        assert_eq!(insn.op, Op::MovBStoreDispR0);
+
+        let mut generated = String::new();
+        emit_insn(&insn, pc, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c0cb054;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.mem.write8(cpu.r[1].wrapping_add(0x1u32), cpu.r[0] as u8);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.r[0] = 0x1234_56AB;
+        cpu.r[1] = 0xFFFF_FFFF;
+        cpu.mem.write32(0, 0xA1B2_C3D4);
+        cpu.sr = 0x4000_00F1;
+        let sr_before = cpu.sr;
+        cpu.exec_insn(&insn);
+        assert_eq!(cpu.mem.read8(0), 0xAB);
+        assert_eq!(cpu.mem.read8(1), 0xC3);
+        assert_eq!(cpu.mem.read8(2), 0xB2);
+        assert_eq!(cpu.sr, sr_before);
+    }
+
+    #[test]
+    fn mov_b_load_disp_r0_sign_extends_from_base_plus_byte_displacement() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x844C, 0x8C14_877C);
+        assert_eq!(insn.op, Op::MovBLoadDispR0);
+        emit_insn(&insn, 0x8C14_877C, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c14877c;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.r[0] = cpu.mem.read8(cpu.r[4].wrapping_add(0xcu32)) as i8 as i32 as u32;\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn stc_sr_copies_status_to_the_encoded_register() {
+        let mut generated = String::new();
+        emit_insn(&crate::sh4::decode::decode(0x0502, 0x1000), 0x1000, false, &mut generated);
+        assert_eq!(generated, "cpu.mem.pc = 0x1000;\ncpu.r[5] = cpu.sr;\n");
+    }
+
+    #[test]
+    fn ldc_sr_requires_privilege_masks_status_and_syncs_register_bank() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x400E, 0x1000);
+        assert_eq!(insn.op, Op::LdcSr);
+        emit_insn(&insn, 0x1000, false, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x1000;\n\
+             if cpu.sr & 0x40000000 == 0 { cpu.aot_fault = Some(0x1000); cpu.pc = 0x1000; return; } \
+             cpu.sr = cpu.r[0] & 0x700083f3; cpu.sync_bank();\n"
+        );
+    }
+
+    #[test]
+    fn stc_vbr_copies_vector_base_to_encoded_register() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x0E22, 0x1000);
+        assert_eq!(insn.op, Op::StcVbr);
+        emit_insn(&insn, 0x1000, false, &mut generated);
+        assert_eq!(generated, "cpu.mem.pc = 0x1000;\ncpu.r[14] = cpu.vbr;\n");
+    }
+
+    #[test]
+    fn ocbp_emits_a_timed_noop() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x04A3, 0x1000);
+        assert_eq!(insn.op, Op::Ocbp);
+        emit_insn(&insn, 0x1000, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x1000;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             \n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn dt_decrements_register_sets_t_on_zero_and_accounts_instruction() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x4510, 0x8C16_AEF6);
+        assert_eq!(insn.op, Op::Dt);
+        emit_insn(&insn, 0x8C16_AEF6, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c16aef6;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.r[5] = cpu.r[5].wrapping_sub(1); cpu.set_t(cpu.r[5] == 0);\n\
+             cpu.mem.tick_video(1);\n"
+        );
+    }
+
+    #[test]
+    fn shar_sign_extends_before_shift_and_does_not_change_t() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x4221, 0x8C16_AFF0);
+        assert_eq!(insn.op, Op::Shar);
+        emit_insn(&insn, 0x8C16_AFF0, true, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c16aff0;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             cpu.r[2] = ((cpu.r[2] as i32) >> 1) as u32;\n\
+             cpu.mem.tick_video(1);\n"
+        );
+        assert!(!generated.contains("cpu.set_t"));
+    }
+
+    #[test]
+    fn unsupported_delay_slot_fault_reports_its_own_pc() {
+        let function = Function {
+            entry: 0x8C16_AEA4,
+            blocks: vec![Block {
+                addr: 0x8C16_AEA4,
+                insns: vec![],
+                end: End::Branch {
+                    target: 0x8C16_AEA8,
+                    cond: None,
+                    fallthrough: 0x8C16_AEA8,
+                    delay: Some(Insn {
+                        op: Op::Unknown,
+                        n: 0,
+                        m: 0,
+                        d: 0,
+                        raw: 0xFFFF,
+                    }),
+                },
+            }],
+        };
+        let generated = emit_function(&function);
+        assert!(generated.contains("cpu.aot_fault = Some(0x8c16aea6)"));
+        assert!(generated.contains("cpu.mem.pc = 0x8c16aea6;"));
+    }
+
+    #[test]
+    fn and_imm_masks_r0_with_unsigned_immediate() {
+        let mut generated = String::new();
+        emit_insn(&crate::sh4::decode::decode(0xc9f0, 0x1000), 0x1000, false, &mut generated);
+        assert_eq!(generated, "cpu.mem.pc = 0x1000;\ncpu.r[0] &= 0xf0u32;\n");
+    }
+
+    #[test]
+    fn or_imm_sets_r0_bits_with_unsigned_immediate() {
+        let mut generated = String::new();
+        emit_insn(&crate::sh4::decode::decode(0xcbf0, 0x1000), 0x1000, false, &mut generated);
+        assert_eq!(generated, "cpu.mem.pc = 0x1000;\ncpu.r[0] |= 0xf0u32;\n");
+    }
+
+    #[test]
+    fn mov_w_load_r0_sign_extends_indexed_halfword() {
+        let mut generated = String::new();
+        let insn = crate::sh4::decode::decode(0x001d, 0x8c18_651e);
+        assert_eq!(insn.op, Op::MovWLoadR0);
+        emit_insn(&insn, 0x8c18_651e, false, &mut generated);
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c18651e;\ncpu.r[0] = cpu.mem.read16(cpu.r[1].wrapping_add(cpu.r[0])) as i16 as i32 as u32;\n"
+        );
+    }
+
+    #[test]
+    fn braf_uses_pc_plus_four_plus_register_and_preserves_pr() {
+        let function = Function {
+            entry: 0x8c18_6520,
+            blocks: vec![Block {
+                addr: 0x8c18_6520,
+                insns: vec![],
+                end: End::Braf {
+                    reg: 0,
+                    base: 0x8c18_6524,
+                    delay: Some(Insn { op: Op::Nop, n: 0, m: 0, d: 0, raw: 0x0009 }),
+                },
+            }],
+        };
+        let generated = emit_function(&function);
+        assert!(generated.contains("let jump_target = 0x8c186524u32.wrapping_add(cpu.r[0]);"));
+        assert!(generated.contains("cpu.pc = jump_target;"));
+        assert!(generated.contains("cpu.mem.pc = 0x8c186522;"));
+        assert!(!generated.contains("cpu.pr ="));
+    }
+
+    #[test]
+    fn unsupported_instruction_fails_closed_without_interpreter_fallback() {
+        let function = Function {
+            entry: 0x1000,
+            blocks: vec![Block {
+                addr: 0x1000,
+                insns: vec![Insn { op: Op::Unknown, n: 0, m: 0, d: 0, raw: 0xffff }],
+                end: End::Fallback { addr: 0x1000 },
+            }],
+        };
+        let generated = emit_function(&function);
+        assert!(generated.contains("cpu.aot_fault = Some(0x1000)"));
+        assert!(!generated.contains("cpu.exec_insn"));
+    }
 }

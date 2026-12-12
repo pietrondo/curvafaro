@@ -1,0 +1,108 @@
+# functions.extra/v1
+# sha256<TAB>address-space<TAB>address<TAB>provenance
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c18657c	Runtime target of BRAF at 0x8c186520 (opcode 0x0023): PC+4 0x8c186524 + R0 0x58 = 0x8c18657c; same-NRG code bytes verified at file offset 0x1757c.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c186582	Runtime target of BRAF at 0x8c186520 (opcode 0x0023): PC+4 0x8c186524 + R0 0x5e = 0x8c186582; same-NRG code bytes verified at file offset 0x176582.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c18664a	Runtime target of BRAF at 0x8c186602 (opcode 0x0023): PC+4 0x8c186606 + R0 0x44 = 0x8c18664a; same-NRG code bytes verified at file offset 0x1764a.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c186668	Runtime target of BRAF at 0x8c186602 (opcode 0x0023): PC+4 0x8c186606 + R0 0x62 = 0x8c186668; same-run RAM dump matches same-NRG code at file offset 0x176668.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c195e1c	Observed literal JSR target: 0x8c194698 loads R11 from slot 0x8c194734 (=0x8c195e1c), then JSR @R11 at 0x8c1946b4; same-NRG code bytes verified at file offset 0x185e1c.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P2	0xac16a090	Observed P2 entry reached by the original boot path; translated at P2 to preserve PC-relative semantics.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P2	0xac16a86c	Observed continuation from P2 entry 0xac16a090; kept as a separate P2 seed to retain P2 PC-relative addresses.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a7bf0	Observed R14 target of the relocated vector's JSR at 0x8c1940fc during the first PAL VBlank; PR=0x8c194100.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a7f34	Observed JSR @R9 target: block 0x8c1a7e6c loads R9 from slot 0x8c1a7ee0 (=0x8c1a7f34), then JSR @R9 at 0x8c1a7e94.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16ab92	Observed callback target of the FPU wrapper's JSR @R3 at 0x8c1a7f68; PR=0x8c1a7f6c.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16b68c	Registered by the VBlank list builder at 0x8c16b82a via literal 0x8c16b8ec and JSR @R13 at 0x8c16b83e.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16b698	Registered by the VBlank list builder at 0x8c16b82a via literal 0x8c16b8f0 and JSR @R13 at 0x8c16b84a.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16b772	Registered by the VBlank list builder at 0x8c16b82a via literal 0x8c16b8f4 and JSR @R13 at 0x8c16b856.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16b77a	Registered by the VBlank list builder at 0x8c16b82a via literal 0x8c16b8f8 and JSR @R13 at 0x8c16b862.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c181dda	Observed callback target of the FPU wrapper's JSR @R3 at 0x8c1a7f68; PR=0x8c1a7f6c; function is a bare RTS stub.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145814	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145932	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145a20	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1451e4	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145474	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145a82	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145b8e	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145b92	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145bfa	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145dce	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145dd6	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145c44	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145cb4	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145d2c	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145d30	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145da2	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145dc6	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145dde	Method pointer from runtime vtable 0x8c1bb94c (+0x0c..+0x50) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1697cc	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1697da	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16985a	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169876	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1698ce	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169988	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c16998e	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1699ac	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1699e0	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1699fc	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a0a	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a2c	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a4e	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a5e	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a7c	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169a98	Method pointer from runtime vtable 0x8c1bd360 (+0x00..+0x3c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169aba	Method pointer from runtime vtable 0x8c1bd360 (+0x40..+0x4c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169ac8	Method pointer from runtime vtable 0x8c1bd360 (+0x40..+0x4c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169ace	Method pointer from runtime vtable 0x8c1bd360 (+0x40..+0x4c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c169aee	Method pointer from runtime vtable 0x8c1bd360 (+0x40..+0x4c) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2180	Entry 0 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2284	Entry 1 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2480	Entry 2 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a25e4	Entry 3 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2780	Entry 4 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2900	Entry 5 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2c00	Entry 6 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a2ee0	Entry 7 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3180	Entry 8 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3400	Entry 9 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3508	Entry 10 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a36c0	Entry 11 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3840	Entry 12 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3a00	Entry 13 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3c80	Entry 14 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3ea6	Entry 15 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3eaa	Entry 16 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1a3eae	Entry 17 of static function table 0x8c1e572c (18 entries, zero-terminated) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1477fa	Method pointer from runtime vtable 0x8c1bba5c (4 entries, Malloc object) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1478c8	Method pointer from runtime vtable 0x8c1bba5c (4 entries, Malloc object) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c147ab2	Method pointer from runtime vtable 0x8c1bba5c (4 entries, Malloc object) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c147980	Method pointer from runtime vtable 0x8c1bba5c (4 entries, Malloc object) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1832b6	Direct JSR target from 0x8c188d94 (literal 0x8c188e6c) observed during PAL boot; PR=0x8c188d98.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1454cc	Terminal VBlank list callback from node 0x8c5cbe18; next=0, arg=0x8c2555a0; observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0cae8e	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0cae92	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0cae96	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0cae9a	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0cae9e	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caea2	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caea6	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeaa	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeae	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeb2	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeb6	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeba	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caebe	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caec2	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caec6	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caeca	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0caecc	Entry of dispatch table 0x8c0caed0 (17 entries) reached from trampoline 0x8c0cae70.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145e68	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145ea0	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145f70	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c14607c	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c146174	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c14621e	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1462da	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1463fa	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c145f30	Extended vtable 0x8c1bb94c entry (+0x5c..+0x74) observed during PAL boot; selected by caller 0x8c146f3e at offset 0x74.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c010a14	VBlank list callback reached from JSR @R3 at 0x8c16aba6 during PAL boot; PR=0x8c16abac.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c15cf50	VBlank list callback reached from JSR @R3 at 0x8c16aba6 during PAL boot; PR=0x8c16abac.
+# functions.extra/v1	P1	0x8c149c6c	AOT function entry reached after STARTRENDER/render-done

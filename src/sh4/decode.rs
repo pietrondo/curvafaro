@@ -41,9 +41,9 @@ pub enum Op {
     Bra, Bsr, Bt, Bf, BtS, BfS, Jmp, Jsr, Braf, Bsrf, Rts, Rte,
     // sistema
     LdcSr, LdcGbr, LdcVbr, LdcSsr, LdcSpc, LdcDbr, LdcBank,
-    LdcLSr, LdcLGbr, LdcLVbr, LdcLSsr, LdcLSpc,
+    LdcLSr, LdcLGbr, LdcLVbr, LdcLSsr, LdcLSpc, LdcLSgr, LdcLDbr,
     StcSr, StcGbr, StcVbr, StcSsr, StcSpc, StcSgr, StcDbr, StcBank,
-    StcLSr, StcLGbr, StcLVbr, StcLSsr, StcLSpc, StcLSgr, StcLBank, LdcLBank,
+    StcLSr, StcLGbr, StcLVbr, StcLSsr, StcLSpc, StcLSgr, StcLBank, LdcLBank, StsLDbr, LdsLDbr,
     LdsMach, LdsMacl, LdsPr, LdsFpul, LdsFpscr,
     LdsLMach, LdsLMacl, LdsLPr, LdsLFpul, LdsLFpscr,
     StsMach, StsMacl, StsPr, StsFpul, StsFpscr,
@@ -139,7 +139,8 @@ pub fn decode(raw: u16, pc: u32) -> Insn {
                 0x42 => Insn::new(Op::StcSpc, raw),
                 0x3A => Insn::new(Op::StcSgr, raw),
                 0xFA => Insn::new(Op::StcDbr, raw),
-                0x82 => Insn::new(Op::StcBank, raw),
+                // STC Rm_BANK,Rn : m = 8..15 seleziona R0_BANK..R7_BANK
+                0x82..=0xF2 if (op4 & 0x0F) == 2 => Insn::new(Op::StcBank, raw),
                 0x03 => Insn::new(Op::Bsrf, raw),
                 0x23 => Insn::new(Op::Braf, raw),
                 0x83 => Insn::new(Op::Pref, raw),
@@ -250,6 +251,7 @@ pub fn decode(raw: u16, pc: u32) -> Insn {
                 0x2E => Insn::new(Op::LdcVbr, raw),
                 0x32 => Insn::new(Op::StcLSgr, raw),
                 0x33 => Insn::new(Op::StcLSsr, raw),
+                0x36 => Insn::new(Op::LdcLSgr, raw),
                 0x37 => Insn::new(Op::LdcLSsr, raw),
                 0x3E => Insn::new(Op::LdcSsr, raw),
                 0x43 => Insn::new(Op::StcLSpc, raw),
@@ -262,12 +264,16 @@ pub fn decode(raw: u16, pc: u32) -> Insn {
                 0x66 => Insn::new(Op::LdsLFpscr, raw),
                 0x6A => Insn::new(Op::LdsFpscr, raw),
                 0xA9 | 0xE9 => Insn::new(Op::Movua, raw),
-                0x82 => Insn::new(Op::StcBank, raw),
-                0x83 => Insn::new(Op::StcLBank, raw),
-                0x87 => Insn::new(Op::LdcLBank, raw),
-                0x8E => Insn::new(Op::LdcBank, raw),
-                0xF2 => Insn::new(Op::StcLBank, raw),
-                0xF6 => Insn::new(Op::LdcLBank, raw),
+                // STS.L DBR,@-Rn e LDS.L @Rn+,DBR: DBR usa 0xF2/0xF6,
+                // non va confuso con i banchi (0x4n m3/0x4n m7).
+                0xF2 => Insn::new(Op::StsLDbr, raw),
+                0xF6 => Insn::new(Op::LdsLDbr, raw),
+                // STC.L Rm_BANK,@-Rn
+                0x83..=0xF3 if (op4 & 0x0F) == 3 => Insn::new(Op::StcLBank, raw),
+                // LDC.L @Rn+,Rm_BANK
+                0x87..=0xF7 if (op4 & 0x0F) == 7 => Insn::new(Op::LdcLBank, raw),
+                // LDC Rn,Rm_BANK
+                0x8E..=0xFE if (op4 & 0x0F) == 0xE => Insn::new(Op::LdcBank, raw),
                 0xFA => Insn::new(Op::LdcDbr, raw),
                 _ => Insn::new(Op::Unknown, raw),
             },
@@ -305,7 +311,7 @@ pub fn decode(raw: u16, pc: u32) -> Insn {
             0x8F => Insn::with(Op::BfS, raw, branch_target(pc, i0)),
             _ => Insn::new(Op::Unknown, raw),
         },
-        0x9 => Insn::with(Op::MovWLoadPc, raw, pc_relative(pc, u0 * 2)),
+        0x9 => Insn::with(Op::MovWLoadPc, raw, pc.wrapping_add(4) as i32 + u0 * 2),
         0xA => Insn::with(Op::Bra, raw, branch_target(pc, i1)),
         0xB => Insn::with(Op::Bsr, raw, branch_target(pc, i1)),
         0xC => match op2 {

@@ -1,6 +1,6 @@
 //! Stato della CPU SH-4 ed esecuzione di una istruzione per volta.
 
-use super::mem::Memory;
+use super::mem::{Memory, CCN_INTEVT_ADDRESS};
 use crate::sh4::{decode, Insn, Op};
 
 pub struct Cpu {
@@ -20,13 +20,26 @@ pub struct Cpu {
     pub fpscr: u32,
     pub fr: [u32; 16],
     pub xf: [u32; 16],
+    /// Banco di registri non attivo (R0_BANK..R7_BANK): il SH-4 ne ha due e
+    /// passa al banco 1 su interrupt/eccezione (SR.RB).
+    pub bank: [u32; 8],
+    /// Valore corrente di SR.RB, per sapere quando scambiare i banchi.
+    pub rb: bool,
     pub mem: Memory,
     pub steps: u64,
+    /// First untranslated guest PC reached by strict AOT calls.
+    pub aot_fault: Option<u32>,
 }
 
 pub enum Flow {
     Next,
     Branch(u32),
+}
+
+fn p2_alias_to_p1(target: u32) -> Option<u32> {
+    (0xAC00_0000..=0xACFF_FFFF)
+        .contains(&target)
+        .then(|| target.wrapping_sub(0x2000_0000))
 }
 
 impl Cpu {
@@ -48,18 +61,73 @@ impl Cpu {
             fpscr: 0,
             fr: [0; 16],
             xf: [0; 16],
+            bank: [0; 8],
+            rb: false,
             mem: Memory::new(),
             steps: 0,
+            aot_fault: None,
         }
+    }
+
+    /// Scambia i banchi R0-R7 quando SR.RB cambia, come il SH-4: le
+    /// istruzioni normali vedono sempre r[0..8] attivi.
+    pub fn sync_bank(&mut self) {
+        let rb = self.sr & 0x2000_0000 != 0;
+        if rb != self.rb {
+            for i in 0..8 {
+                std::mem::swap(&mut self.r[i], &mut self.bank[i]);
+            }
+            self.rb = rb;
+        }
+    }
+
+    /// Accept a Holly IRL interrupt if SH-4 BL/IMASK permit it.
+    /// `level` is the priority level and only IRL9/11/13 are modeled here.
+    /// Returns false without changing state when masked or unsupported.
+    pub fn enter_interrupt(&mut self, level: u8) -> bool {
+        let (imask, event) = match level {
+            6 => (9u32, 0x320),
+            4 => (11u32, 0x360),
+            2 => (13u32, 0x3A0),
+            _ => return false,
+        };
+        if self.sr & 0x1000_0000 != 0 || level as u32 <= ((self.sr >> 4) & 0xF) {
+            return false;
+        }
+        self.ssr = self.sr;
+        self.spc = self.pc;
+        self.sgr = self.r[15];
+        // Keep the accepted event in the architectural P4 register bank so
+        // the interrupt handler reads the same value through the guest bus.
+        self.mem.write32(CCN_INTEVT_ADDRESS, event);
+        // SH-4 Do_Interrupt raises BL/MD/RB and uses the architectural vector.
+        self.sr |= 0x7000_0000;
+        self.pc = self.vbr.wrapping_add(0x600);
+        self.sync_bank();
+        true
     }
 
     #[inline]
     pub fn t(&self) -> bool {
         self.sr & 1 != 0
     }
+
+    /// Reads the current SH-4 INTEVT value from its single bus-backed source.
+    pub fn intevt(&self) -> u32 {
+        self.mem.ccn_intevt()
+    }
     #[inline]
     pub fn set_t(&mut self, v: bool) {
         if v { self.sr |= 1 } else { self.sr &= !1 }
+    }
+
+    /// TAS.B: T is set only when the whole byte read is zero, then bit 7 is
+    /// set without changing the other bits.
+    pub fn aot_tas(&mut self, n: usize) {
+        let a = self.r[n];
+        let v = self.mem.read8(a);
+        self.set_t(v == 0);
+        self.mem.write8(a, v | 0x80);
     }
     #[inline]
     pub fn q(&self) -> bool {
@@ -82,6 +150,7 @@ impl Cpu {
     pub fn step(&mut self) {
         self.steps += 1;
         let pc = self.pc;
+        self.mem.pc = pc;
         let word = self.mem.read16(pc);
         let insn = decode(word, pc);
         self.pc = pc.wrapping_add(2);
@@ -96,6 +165,7 @@ impl Cpu {
             }
             self.pc = target;
         }
+        self.sync_bank();
     }
 
     fn exec(&mut self, insn: &Insn) -> Flow {
@@ -344,12 +414,7 @@ impl Cpu {
                 self.r[n] = v;
                 self.set_t(v == 0);
             }
-            Op::Tas => {
-                let a = r!(n);
-                let v = self.mem.read8(a);
-                self.set_t(v & 0x80 == 0);
-                self.mem.write8(a, v | 0x80);
-            }
+            Op::Tas => self.aot_tas(n),
             // ---- salti ----
             Op::Bra => return Flow::Branch(d as u32),
             Op::Bsr => {
@@ -390,6 +455,7 @@ impl Cpu {
             Op::Rte => {
                 let t = self.spc;
                 self.sr = self.ssr;
+                self.mem.on_rte();
                 return Flow::Branch(t);
             }
             // ---- sistema ----
@@ -424,9 +490,38 @@ impl Cpu {
                 self.spc = self.mem.read32(a);
                 self.r[n] = a.wrapping_add(4);
             }
+            Op::LdcLSgr => {
+                let a = r!(n);
+                self.sgr = self.mem.read32(a);
+                self.r[n] = a.wrapping_add(4);
+            }
+            Op::LdcLDbr => {
+                let a = r!(n);
+                self.dbr = self.mem.read32(a);
+                self.r[n] = a.wrapping_add(4);
+            }
+            Op::StsLDbr => {
+                let a = r!(n).wrapping_sub(4);
+                self.r[n] = a;
+                self.mem.write32(a, self.dbr);
+            }
+            Op::LdsLDbr => {
+                let a = r!(n);
+                self.dbr = self.mem.read32(a);
+                self.r[n] = a.wrapping_add(4);
+            }
+            Op::StcBank => self.r[n] = self.bank[(m as usize).wrapping_sub(8) & 7],
+            Op::StcLBank => {
+                let a = r!(n).wrapping_sub(4);
+                self.r[n] = a;
+                let v = self.bank[(m as usize).wrapping_sub(8) & 7];
+                self.mem.write32(a, v);
+            }
+            Op::LdcBank => self.bank[(m as usize).wrapping_sub(8) & 7] = r!(n),
             Op::LdcLBank => {
                 let a = r!(n);
-                let _ = self.mem.read32(a);
+                let v = self.mem.read32(a);
+                self.bank[(m as usize).wrapping_sub(8) & 7] = v;
                 self.r[n] = a.wrapping_add(4);
             }
             Op::StcSr => self.r[n] = self.sr,
@@ -552,7 +647,7 @@ impl Cpu {
     }
 
     /// DIV1: un passo della divisione a 32 bit (semantica dalla specifica SLEIGH).
-    fn div1(&mut self, m: usize, n: usize) {
+    pub(crate) fn div1(&mut self, m: usize, n: usize) {
         let tmp2 = self.r[m];
         let mut rn = self.r[n];
         let old_q = self.q();
@@ -598,8 +693,53 @@ impl Cpu {
         self.exec(insn)
     }
 
-    /// Chiama la funzione all'indirizzo `target`: usa il codice tradotto se
-    /// c'è, altrimenti l'interprete, e torna quando si rientra a `ret`.
+    /// Calls only compiled AOT code; it never falls through to the interpreter.
+    /// On failure, `aot_fault` and `pc` identify the first untranslated guest PC.
+    pub fn call_target_aot(&mut self, target: u32, ret: u32) -> bool {
+        if self.aot_fault.is_some() {
+            return false;
+        }
+        // Yield to the existing host BIOS dispatcher at its trap range. This
+        // is a runtime service, not guest instruction interpretation.
+        if (super::bios::TRAP_BASE..super::bios::TRAP_BASE + 20).contains(&target) {
+            self.pc = target;
+            return false;
+        }
+        let mut entry = target;
+        let function = match crate::gen::lookup(target) {
+            Some(function) => function,
+            None => {
+                let Some(alias) = p2_alias_to_p1(target) else {
+                    self.pc = target;
+                    self.aot_fault = Some(target);
+                    return false;
+                };
+                let Some(function) = crate::gen::lookup(alias) else {
+                    self.pc = target;
+                    self.aot_fault = Some(target);
+                    return false;
+                };
+                entry = alias;
+                function
+            }
+        };
+        if entry != target {
+            self.pc = entry;
+        }
+        function(self);
+        if self.aot_fault.is_some() {
+            return false;
+        }
+        if self.pc != ret {
+            let missing_pc = self.pc;
+            self.aot_fault = Some(missing_pc);
+            return false;
+        }
+        true
+    }
+
+    /// Diagnostic-only interpreter helper: uses translated code where present,
+    /// then interprets until returning to `ret`.
     pub fn call_target(&mut self, target: u32, ret: u32) {
         let saved = self.pc;
         match crate::gen::lookup(target) {
@@ -622,4 +762,163 @@ impl Cpu {
 fn insn_pc_plus_4(_insn: &Insn, pc_after: u32) -> u32 {
     // `pc_after` è già l'indirizzo dell'istruzione di ritardo + 2
     pc_after.wrapping_add(2)
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    use super::*;
+
+    #[test]
+    fn p2_code_alias_normalizes_to_p1_but_non_p2_addresses_do_not() {
+        assert_eq!(p2_alias_to_p1(0xAC16_A090), Some(0x8C16_A090));
+        assert_eq!(p2_alias_to_p1(0x8C16_A090), None);
+        assert_eq!(p2_alias_to_p1(0x0C16_A090), None);
+    }
+
+    #[test]
+    fn interrupt_obeys_bl_and_imask_and_enters_architectural_vector() {
+        let mut cpu = Cpu::new();
+        cpu.pc = 0x8C012340;
+        cpu.r[15] = 0x8C00F400;
+        cpu.vbr = 0x8C000000;
+        cpu.sr = 0x00000020; // IMASK=2 permits level 6.
+        assert!(cpu.enter_interrupt(6));
+        assert_eq!(cpu.intevt(), 0x320);
+        assert_eq!(cpu.mem.read32(0xFF00_0028), 0x320);
+        assert_eq!(cpu.pc, 0x8C000600);
+        assert_eq!(cpu.spc, 0x8C012340);
+        assert_eq!(cpu.ssr, 0x20);
+        assert_eq!(cpu.sgr, 0x8C00F400);
+        assert_ne!(cpu.sr & 0x10000000, 0);
+
+        // Reproduce the guest's MOV.L @R1,R1 at the reported handler PC.
+        // SH-4 encoding: 0110 nnnn mmmm 0010, with n=m=1 => 0x6112.
+        cpu.pc = 0x8C000636;
+        cpu.r[1] = CCN_INTEVT_ADDRESS;
+        cpu.mem.write16(cpu.pc, 0x6112);
+        cpu.step();
+        assert_eq!(cpu.r[1], 0x320);
+        assert_eq!(cpu.pc, 0x8C000638);
+    }
+
+    #[test]
+    fn interrupt_is_not_delivered_when_bl_or_imask_blocks_it() {
+        let mut cpu = Cpu::new();
+        cpu.pc = 0x1234;
+        cpu.sr = 0x10000000;
+        assert!(!cpu.enter_interrupt(6));
+        assert_eq!(cpu.pc, 0x1234);
+        assert_eq!(cpu.intevt(), 0);
+        cpu.sr = 0x60; // IMASK=6 blocks level 6.
+        assert!(!cpu.enter_interrupt(6));
+        assert_eq!(cpu.pc, 0x1234);
+        assert_eq!(cpu.intevt(), 0);
+    }
+
+    #[test]
+    fn rte_restores_sr_and_spc_but_does_not_invent_sgr_stack_restore() {
+        let mut cpu = Cpu::new();
+        cpu.sr = 0x20;
+        cpu.pc = 0x8C001000;
+        cpu.r[15] = 0x8C00F400;
+        assert!(cpu.enter_interrupt(6));
+        cpu.r[15] = 0x8C00E000; // handler chose to use a different stack value.
+        let insn = decode(0x002B, cpu.pc); // RTE
+        let Flow::Branch(target) = cpu.exec(&insn) else { panic!("RTE must branch to SPC"); };
+        cpu.pc = target;
+        cpu.sync_bank();
+        assert_eq!(cpu.sr, 0x20);
+        assert_eq!(cpu.pc, 0x8C001000);
+        assert_eq!(cpu.r[15], 0x8C00E000);
+    }
+
+    #[test]
+    fn missing_aot_call_target_fails_without_interpreter_steps() {
+        let mut cpu = Cpu::new();
+        cpu.pc = 0x8C010000;
+        let before = cpu.steps;
+        let target = 0xDEAD_BEEF;
+
+        assert!(!cpu.call_target_aot(target, 0x8C010004));
+        assert_eq!(cpu.steps, before);
+        assert_eq!(cpu.pc, target);
+        assert_eq!(cpu.aot_fault, Some(target));
+    }
+
+    #[test]
+    fn sts_fpul_copies_system_register_to_encoded_gpr() {
+        let mut cpu = Cpu::new();
+        cpu.pc = 0x8C18_293C;
+        cpu.fpul = 0x0000_00FF;
+        cpu.r[3] = 0xDEAD_BEEF;
+        cpu.mem.write16(cpu.pc, 0x035A); // STS FPUL,R3
+        cpu.step();
+        assert_eq!(cpu.r[3], 0x0000_00FF);
+        assert_eq!(cpu.pc, 0x8C18_293E);
+    }
+}
+
+#[cfg(test)]
+mod div1_tests {
+    use super::Cpu;
+
+    #[test]
+    fn div1_covers_q_m_t_transition_matrix_and_preserves_other_sr_bits() {
+        let cases = [
+            // old Q, M, T, Rn, Rm, expected Rn, Q, T
+            (false, false, false, 0x0000_0000, 0x0000_0020, 0xFFFF_FFE0, true, false),
+            (false, false, true, 0x0000_0001, 0x0000_0001, 0x0000_0002, false, true),
+            (false, true, false, 0x7FFF_FFFF, 0x0000_0002, 0x0000_0000, false, false),
+            (false, true, true, 0x0000_0001, 0x0000_0001, 0x0000_0004, true, true),
+            (true, false, false, 0x7FFF_FFFF, 0x0000_0002, 0x0000_0000, true, false),
+            (true, false, true, 0x0000_0001, 0x0000_0001, 0x0000_0004, false, true),
+            (true, true, false, 0x8000_0000, 0x0000_0000, 0x0000_0000, false, false),
+            (true, true, true, 0x8000_0000, 0x0000_0002, 0xFFFF_FFFF, true, true),
+        ];
+
+        for (old_q, m_flag, old_t, rn, rm, expected_rn, expected_q, expected_t) in cases {
+            let mut cpu = Cpu::new();
+            let preserved_sr = 0x4000_0020;
+            cpu.sr = preserved_sr
+                | (u32::from(old_q) << 8)
+                | (u32::from(m_flag) << 9)
+                | u32::from(old_t);
+            cpu.r[3] = rn;
+            cpu.r[0] = rm;
+
+            cpu.div1(0, 3);
+
+            assert_eq!(cpu.r[3], expected_rn, "old Q={old_q}, M={m_flag}, T={old_t}");
+            assert_eq!(cpu.q(), expected_q, "old Q={old_q}, M={m_flag}, T={old_t}");
+            assert_eq!(cpu.m(), m_flag, "old Q={old_q}, M={m_flag}, T={old_t}");
+            assert_eq!(cpu.t(), expected_t, "old Q={old_q}, M={m_flag}, T={old_t}");
+            assert_eq!(cpu.sr & !0x301, preserved_sr, "unrelated SR bits changed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tas_tests {
+    use super::Cpu;
+
+    #[test]
+    fn tas_sets_t_only_for_zero_byte_and_preserves_other_bits() {
+        let mut cpu = Cpu::new();
+        cpu.r[1] = 0x8C00_1000;
+
+        cpu.mem.write8(0x8C00_1000, 0x01);
+        cpu.aot_tas(1);
+        assert!(!cpu.t());
+        assert_eq!(cpu.mem.read8(0x8C00_1000), 0x81);
+
+        cpu.mem.write8(0x8C00_1000, 0x00);
+        cpu.aot_tas(1);
+        assert!(cpu.t());
+        assert_eq!(cpu.mem.read8(0x8C00_1000), 0x80);
+
+        cpu.mem.write8(0x8C00_1000, 0x7F);
+        cpu.aot_tas(1);
+        assert!(!cpu.t());
+        assert_eq!(cpu.mem.read8(0x8C00_1000), 0xFF);
+    }
 }

@@ -99,6 +99,7 @@ extern "system" {
     fn ReleaseDC(hwnd: Hwnd, dc: Hdc) -> i32;
     fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
 }
 
 #[link(name = "gdi32")]
@@ -136,6 +137,11 @@ pub struct Window {
     pub hwnd: Hwnd,
     pub width: i32,
     pub height: i32,
+}
+
+/// Un tasto virtuale è premuto in questo momento (GetAsyncKeyState).
+pub fn key_down(key: i32) -> bool {
+    unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
 }
 
 impl Window {

@@ -14,6 +14,8 @@ pub const VEC_SYSINFO: u32 = 0x8C00_00B0;
 pub const VEC_ROMFONT: u32 = 0x8C00_00B4;
 pub const VEC_FLASH: u32 = 0x8C00_00B8;
 pub const VEC_MISC: u32 = 0x8C00_00BC;
+/// Vettore di sistema: riavvio al menu del BIOS.
+pub const VEC_SYSTEM: u32 = 0x8C00_00E0;
 
 /// Area in cui mettiamo i nostri gestori finti.
 pub const TRAP_BASE: u32 = 0x8C00_0800;
@@ -35,6 +37,8 @@ pub struct Bios {
     pub sector_mode: [u32; 4],
     pub log: Vec<String>,
     pub gdrom_inited: bool,
+    /// Il gioco ha chiesto il riavvio al menu del BIOS (vettore 0x8C0000E0).
+    pub system_reset: bool,
 }
 
 impl Bios {
@@ -47,6 +51,7 @@ impl Bios {
             sector_mode: [0, 8192, 2048, 2048],
             log: Vec::new(),
             gdrom_inited: false,
+            system_reset: false,
         }
     }
 
@@ -63,6 +68,7 @@ impl Bios {
             (VEC_ROMFONT, TRAP_BASE + 4),
             (VEC_FLASH, TRAP_BASE + 8),
             (VEC_MISC, TRAP_BASE + 12),
+            (VEC_SYSTEM, TRAP_BASE + 16),
         ];
         for (slot, handler) in traps {
             cpu.mem.write32(slot, handler);
@@ -72,16 +78,32 @@ impl Bios {
     /// Se il programma è entrato in un gestore, esegue la chiamata di sistema.
     pub fn dispatch(&mut self, cpu: &mut Cpu, disc: &mut Disc) -> bool {
         let pc = cpu.pc;
-        if pc < TRAP_BASE || pc >= TRAP_BASE + 16 {
+        if pc < TRAP_BASE || pc >= TRAP_BASE + 20 {
             return false;
         }
         let vector = (pc - TRAP_BASE) / 4;
         let ret = cpu.pr;
+        // Una riga per chiamata: vettore, chiamante e registri, per confrontarla
+        // con la stessa copia PAL in Flycast.
+        self.note(format!(
+            "BIOS vettore {vector} da 0x{ret:08x} r4=0x{:08x} r5=0x{:08x} r6=0x{:08x} r7=0x{:08x}",
+            cpu.r[4], cpu.r[5], cpu.r[6], cpu.r[7]
+        ));
         match vector {
             0 => self.sysinfo(cpu),
             1 => self.romfont(cpu),
             2 => self.flashrom(cpu),
-            _ => self.misc(cpu, disc),
+            3 => self.misc(cpu, disc),
+            _ => {
+                // Vettore di sistema: il gioco chiede il riavvio al menu del
+                // BIOS (tipicamente dopo un errore del GD-ROM).
+                self.note(format!(
+                    "SYSTEM vettore: riavvio al menu da 0x{ret:08x} (r4=0x{:08x} r5=0x{:08x})",
+                    cpu.r[4], cpu.r[5]
+                ));
+                self.system_reset = true;
+                cpu.r[0] = 0;
+            }
         }
         cpu.pc = ret;
         true
@@ -265,12 +287,19 @@ impl Bios {
                 let id = cpu.r[4];
                 let out = cpu.r[5];
                 let mut result = 0u32;
-                if let Some(req) = self.requests.iter().find(|r| r.id == id) {
-                    result = if req.done { 2 } else { 1 };
+                if let Some(pos) = self.requests.iter().position(|r| r.id == id) {
+                    let done = self.requests[pos].done;
+                    result = if done { 2 } else { 1 };
                     for i in 0..4usize {
-                        cpu.mem.write32(out + (i as u32) * 4, req.status[i]);
+                        cpu.mem.write32(out + (i as u32) * 4, self.requests[pos].status[i]);
+                    }
+                    if done {
+                        // come il BIOS vero: la prima interrogazione dice
+                        // "completato", la successiva "nessuna richiesta".
+                        self.requests.remove(pos);
                     }
                 }
+                self.note(format!("GDROM_CHECK id={id} -> {result}"));
                 cpu.r[0] = result;
             }
             2 => {
@@ -302,16 +331,50 @@ impl Bios {
         }
     }
 
-    /// Esegue un comando del GD-ROM. Per ora registra e basta: i codici
-    /// effettivamente usati dal gioco si scoprono dai log.
-    fn run_gdrom_command(&mut self, cpu: &mut Cpu, _disc: &mut Disc, code: u32, params: u32) {
+    /// Esegue un comando del GD-ROM.
+    fn run_gdrom_command(&mut self, cpu: &mut Cpu, disc: &mut Disc, code: u32, params: u32) {
         let mut words = [0u32; 6];
         for (i, w) in words.iter_mut().enumerate() {
-            *w = cpu.mem.read32(params + (i as u32) * 4);
+            *w = cpu.mem.read32(params.wrapping_add((i as u32) * 4));
         }
         self.note(format!(
             "esecuzione comando GDROM 0x{code:02x}: [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
             words[0], words[1], words[2], words[3], words[4], words[5]
         ));
+        match code {
+            // Lettura di settori: FAD, quanti, destinazione.
+            0x11 => {
+                let fad = words[0];
+                let count = words[1].min(64);
+                let dest = words[2];
+                if fad < 150 {
+                    self.note(format!("GDROM READ: FAD non valido 0x{fad:08x}"));
+                    return;
+                }
+                let lba = fad - 150;
+                for i in 0..count {
+                    match disc.read_sector(lba + i) {
+                        Ok(sector) => {
+                            for (j, b) in sector.iter().enumerate() {
+                                cpu.mem.write8(dest.wrapping_add(i * 2048 + j as u32), *b);
+                            }
+                        }
+                        Err(e) => {
+                            self.note(format!("GDROM READ fallita a LBA {lba}: {e}"));
+                            return;
+                        }
+                    }
+                }
+                self.note(format!(
+                    "GDROM READ ok: FAD 0x{fad:08x} ({count} settori) -> 0x{dest:08x}"
+                ));
+            }
+            // TOC e informazioni sessione: il gioco li usa per trovare l'area
+            // ad alta densità; su questa copia la geometria è nota.
+            0x18 | 0x28 => {
+                self.note(format!("GDROM comando 0x{code:02x} accettato"));
+            }
+            _ => {}
+        }
     }
 }

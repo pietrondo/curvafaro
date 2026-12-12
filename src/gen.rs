@@ -7,7 +7,15 @@
 #[cfg(segagt_game_module)]
 include!("gen/generated.rs");
 
-/// Nessun modulo tradotto compilato: si usa l'interprete.
+/// Whether a generated game module was compiled into this executable.
+#[cfg(segagt_game_module)]
+pub const fn is_compiled() -> bool { true }
+
+/// No translated module is compiled; interpreter fallback is available only
+/// through the explicit interpreted runner, never through run_native.
+#[cfg(not(segagt_game_module))]
+pub const fn is_compiled() -> bool { false }
+
 #[cfg(not(segagt_game_module))]
 pub fn lookup(_addr: u32) -> Option<fn(&mut crate::dc::Cpu)> {
     None

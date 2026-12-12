@@ -11,6 +11,36 @@ use std::collections::HashMap;
 pub const RAM_SIZE: usize = 16 * 1024 * 1024;
 pub const VRAM_SIZE: usize = 8 * 1024 * 1024;
 pub const AICA_SIZE: usize = 2 * 1024 * 1024;
+/// P4 CPU-visible address of the SH-4 interrupt event register.
+pub const CCN_INTEVT_ADDRESS: u32 = 0xFF00_0028;
+const CCN_INTEVT_PHYSICAL: u32 = 0x1F00_0028;
+const CCN_INTEVT_MASK: u32 = 0x0000_0FFF;
+
+/// Controller Maple sul porto A. I bit dei tasti sono quelli della console
+/// (A=0x04, START=0x08, direzioni 0x10..0x80, Z=0x100, Y=0x200, X=0x400).
+#[derive(Clone, Copy)]
+pub struct Pad {
+    pub buttons: u16,
+    pub right_trigger: u8,
+    pub left_trigger: u8,
+    pub joy_x: u8,
+    pub joy_y: u8,
+    /// Il controller è inserito nel porto A.
+    pub connected: bool,
+}
+
+impl Pad {
+    pub fn new() -> Pad {
+        Pad {
+            buttons: 0,
+            right_trigger: 0,
+            left_trigger: 0,
+            joy_x: 128,
+            joy_y: 128,
+            connected: true,
+        }
+    }
+}
 
 pub struct Memory {
     pub ram: Vec<u8>,
@@ -29,40 +59,157 @@ pub struct Memory {
     pub holly_log: Vec<(u32, bool, u32)>,
     /// Per ogni registro Holly: (accessi, ultimo valore, è una scrittura).
     pub holly_stats: std::collections::BTreeMap<u32, (u64, u32, bool)>,
+    /// Controller sul bus Maple.
+    pub pad: Pad,
+    /// Comandi Maple eseguiti: "cmd=.. reci=.. len=..".
+    pub maple_log: Vec<String>,
+    /// DMA Maple completati.
+    pub maple_dma_count: u64,
+    /// Program counter dell'istruzione in corso, per la traccia hardware.
+    pub pc: u32,
+    /// Traccia compatta degli accessi hardware: (indirizzo, scrittura) ->
+    /// (quante volte, ultimo valore, ultimo PC).
+    pub hw_stats: std::collections::BTreeMap<(u32, bool), (u64, u32, u32)>,
+    pub hw_trace: bool,
+    /// Registri di stato degli interrupt Holly. I bit sono quelli di
+    /// holly_intc.h (bit 3 = V blank-in, 4 = V blank-out, 5 = H blank,
+    /// 12 = fine Maple DMA, 14 = fine GD-ROM DMA).
+    pub istnrm: u32,
+    pub istext: u32,
+    pub isterr: u32,
+    /// Maschere per livello: IML6 = IRL9, IML4 = IRL11, IML2 = IRL13.
+    pub iml6nrm: u32,
+    pub iml6ext: u32,
+    pub iml6err: u32,
+    pub iml4nrm: u32,
+    pub iml4ext: u32,
+    pub iml4err: u32,
+    pub iml2nrm: u32,
+    pub iml2ext: u32,
+    pub iml2err: u32,
+    /// Livello e bit pronti per la CPU (0 = nessuno).
+    pub irq_level: u8,
+    pub irq_bit: u8,
+    /// Bit consegnato al gestore, da cancellare quando torna con RTE.
+    pub irq_active: Option<u8>,
+    pub irq_count: u64,
+    pub irq_log: Vec<String>,
+    /// SH-4 TMU channel 0 counter (TCNT0, P4 0xFFD8000C). Sega GT reads it
+    /// while setting up the PVR/TA frame; a constant zero stalls that path.
+    pub tmu_tcnt0: u32,
+    pub spg_revision: u32,
+    pub startrender_write: Option<u32>,
+    pub render_done_pending: bool,
 }
 
 /// Timing video: un frame dura `steps_per_frame` istruzioni; il vertical blank
 /// occupa la prima parte del frame. Il gioco aspetta questo segnale per
-/// sincronizzarsi (registro SPG_STATUS, bit 0 e 3).
+/// sincronizzarsi (registro SPG_STATUS, bit 0 e 3) e per gli interrupt Holly
+/// (SB_ISTNRM bit 3 = V blank-in, bit 4 = V blank-out, bit 5 = H blank).
 pub struct Video {
     pub position: u64,
     pub frame: u64,
     pub steps_per_frame: u64,
+    pub steps_per_line: u64,
+    pub vblank: bool,
+    pub field: u32,
+    pub spg_load: u32,
+    pub spg_vblank_int: u32,
+    pub spg_vblank: u32,
+    pub spg_control: u32,
+    pub spg_revision: u32,
+}
+
+/// Cosa è successo avanzando il tempo video.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VideoEvent {
+    VBlankIn,
+    VBlankOut,
+    HBlank,
 }
 
 impl Video {
     pub fn new() -> Video {
-        Video { position: 0, frame: 0, steps_per_frame: 2_000_000 }
+        // Sega GT è la versione europea: 50 Hz PAL. Il timing vero viene dai
+        // registri SPG, come nello Spg di MSR/dreamcomp (GPL-2.0; Flycast
+        // spg.cpp, GPL-2.0): qui restano i valori di reset.
+        let steps = 4_000_000u64;
+        let load = 0x0106_0359u32;
+        Video {
+            position: 0,
+            frame: 0,
+            steps_per_frame: steps,
+            steps_per_line: steps / (((load >> 16) & 0x3FF) + 1) as u64,
+            vblank: true,
+            field: 0,
+            spg_load: load,
+            spg_vblank_int: 0x0015_0104,
+            spg_vblank: 0x0015_0104,
+            spg_control: 0,
+            spg_revision: 0,
+        }
     }
 
-    /// Avanza il tempo; restituisce true quando inizia un nuovo frame.
-    pub fn tick(&mut self, steps: u64) -> bool {
+    /// Applica SPG_LOAD/SPG_VBLANK_INT/SPG_VBLANK/SPG_CONTROL scritti dal gioco.
+    pub fn configure(&mut self, load: u32, vblank_int: u32, vblank: u32, control: u32) {
+        let lines = (((load >> 16) & 0x3FF) + 1) as u64;
+        self.spg_load = load;
+        self.spg_vblank_int = vblank_int;
+        self.spg_vblank = vblank;
+        self.spg_control = control;
+        self.steps_per_line = (self.steps_per_frame / lines.max(1)).max(1);
+    }
+
+    fn lines(&self) -> u64 {
+        (((self.spg_load >> 16) & 0x3FF) + 1) as u64
+    }
+
+    fn line(&self) -> u32 {
+        ((self.position / self.steps_per_line) % self.lines()) as u32
+    }
+
+    fn vsync(&self) -> bool {
+        let start = self.spg_vblank & 0x3FF;
+        let end = (self.spg_vblank >> 16) & 0x3FF;
+        let line = self.line();
+        line >= start || line < end
+    }
+
+    /// Avanza il tempo e restituisce il primo evento di sincronismo della linea.
+    pub fn tick(&mut self, steps: u64) -> Option<VideoEvent> {
+        let before = self.line();
         self.position += steps;
         if self.position >= self.steps_per_frame {
             self.position -= self.steps_per_frame;
             self.frame += 1;
-            return true;
+            self.field ^= 1;
         }
-        false
+        let after = self.line();
+        if after == before {
+            return None;
+        }
+        let in_line = self.spg_vblank_int & 0x3FF;
+        let out_line = (self.spg_vblank_int >> 16) & 0x3FF;
+        if after == in_line {
+            self.vblank = true;
+            Some(VideoEvent::VBlankIn)
+        } else if after == out_line {
+            self.vblank = false;
+            Some(VideoEvent::VBlankOut)
+        } else {
+            Some(VideoEvent::HBlank)
+        }
     }
 
     pub fn in_vblank(&self) -> bool {
-        self.position < self.steps_per_frame / 16
+        self.vblank || self.vsync()
     }
 
-    /// SPG_STATUS: bit 0 (VSYNC) e bit 3 (VBLANK) attivi nel vertical blank.
+    /// SPG_STATUS: scanline, field, blank e vsync come lo Spg di MSR/dreamcomp.
     pub fn status(&self) -> u32 {
-        if self.in_vblank() { 0x9 } else { 0x0 }
+        let line = self.line();
+        let blank = self.vsync();
+        line | ((self.field & 1) << 10) | ((blank as u32) << 11) | ((self.vsync() as u32) << 13)
     }
 }
 
@@ -79,6 +226,295 @@ impl Memory {
             video: Video::new(),
             holly_log: Vec::new(),
             holly_stats: std::collections::BTreeMap::new(),
+            pad: Pad::new(),
+            maple_log: Vec::new(),
+            maple_dma_count: 0,
+            pc: 0,
+            hw_stats: std::collections::BTreeMap::new(),
+            hw_trace: false,
+            istnrm: 0,
+            istext: 0,
+            isterr: 0,
+            iml6nrm: 0,
+            iml6ext: 0,
+            iml6err: 0,
+            iml4nrm: 0,
+            iml4ext: 0,
+            iml4err: 0,
+            iml2nrm: 0,
+            iml2ext: 0,
+            iml2err: 0,
+            irq_level: 0,
+            irq_bit: 0,
+            irq_active: None,
+            irq_count: 0,
+            irq_log: Vec::new(),
+            tmu_tcnt0: 0,
+            spg_revision: 0,
+            startrender_write: None,
+            render_done_pending: false,
+        }
+    }
+
+    /// Ricalcola il livello di interrupt pronto per la CPU: il bit più basso
+    /// fra quelli in attesa e non mascherati, con la priorità della console
+    /// (IML6 = IRL9 vale 6, IML4 = IRL11 vale 4, IML2 = IRL13 vale 2).
+    fn recalc_irq(&mut self) {
+        let nrm = self.istnrm;
+        let (lvl, mask) = if nrm & self.iml6nrm != 0 {
+            (6u8, nrm & self.iml6nrm)
+        } else if nrm & self.iml4nrm != 0 {
+            (4, nrm & self.iml4nrm)
+        } else if nrm & self.iml2nrm != 0 {
+            (2, nrm & self.iml2nrm)
+        } else {
+            (0, 0)
+        };
+        self.irq_level = lvl;
+        self.irq_bit = if mask != 0 { mask.trailing_zeros() as u8 } else { 0 };
+    }
+
+    /// Alza uno o più bit di SB_ISTNRM (come l'hardware Holly).
+    pub fn raise_ist(&mut self, bits: u32) {
+        self.istnrm |= bits;
+        self.recalc_irq();
+    }
+
+    /// Cancella i bit scritti in SB_ISTNRM (scrivere 1 cancella).
+    pub fn clear_ist(&mut self, bits: u32) {
+        self.istnrm &= !bits;
+        self.recalc_irq();
+    }
+
+    /// Indirizzo del gestore installato dal gioco per un bit di SB_ISTNRM.
+    /// La BIOS tiene la tabella dei gestori a 0x8C000200 (un puntatore per bit).
+    pub fn irq_handler(&self, bit: u8) -> u32 {
+        let at = 0x200 + (bit as usize) * 4;
+        if at + 4 <= self.ram.len() {
+            u32::from_le_bytes([self.ram[at], self.ram[at + 1], self.ram[at + 2], self.ram[at + 3]])
+        } else {
+            0
+        }
+    }
+
+    /// Ritorno da interrupt: cancella il bit che era stato consegnato.
+    pub fn on_rte(&mut self) {
+        // RTE restores CPU state; Holly interrupt status is cleared only by a
+        // device event or an explicit write-one-to-clear to SB_ISTNRM.
+        self.irq_active = None;
+    }
+
+    /// Avanza il tempo video; a ogni evento alza il bit corrispondente di
+    /// SB_ISTNRM, come fa Holly, e a ogni nuovo frame esegue il Maple DMA
+    /// sincronizzato col vertical blank.
+    pub fn tick_video(&mut self, steps: u64) {
+        self.tmu_tcnt0 = self.tmu_tcnt0.wrapping_add(steps as u32);
+        if self.render_done_pending {
+            self.render_done_pending = false;
+            self.raise_ist(0x7);
+        }
+        if self.spg_revision != self.video.spg_revision {
+            let load = self.pvr_reg(0x005F_80D8);
+            let vblank_int = self.pvr_reg(0x005F_80CC);
+            let vblank = self.pvr_reg(0x005F_80DC);
+            let control = self.pvr_reg(0x005F_80D0);
+            self.video.configure(
+                if load == 0 { 0x0106_0359 } else { load },
+                if vblank_int == 0 { 0x0015_0104 } else { vblank_int },
+                if vblank == 0 { 0x0015_0104 } else { vblank },
+                control,
+            );
+            self.video.spg_revision = self.spg_revision;
+        }
+        match self.video.tick(steps) {
+            Some(VideoEvent::VBlankIn) => {
+                self.raise_ist(1 << 3);
+                self.maple_vblank();
+            }
+            Some(VideoEvent::VBlankOut) => self.raise_ist(1 << 4),
+            Some(VideoEvent::HBlank) => self.raise_ist(1 << 5),
+            None => {}
+        }
+    }
+
+    fn pvr_reg(&self, phys: u32) -> u32 {
+        let p4 = phys | 0xA000_0000;
+        self.regs.get(&p4).or_else(|| self.regs.get(&phys)).copied().unwrap_or(0)
+    }
+
+    fn note_spg_write(&mut self, addr: u32) {
+        let phys = addr & 0x1FFF_FFFF;
+        if (0x005F_80C8..=0x005F_80E0).contains(&phys) {
+            self.spg_revision = self.spg_revision.wrapping_add(1);
+        }
+    }
+
+    /// Legge un registro di stato/maschera degli interrupt Holly, se
+    /// l'indirizzo è uno di quelli.
+    fn holly_int_read(&mut self, phys: u32) -> Option<u32> {
+        let v = match phys {
+            0x005F_6900 => (self.istnrm & 0x3FFF_FFFF)
+                | if self.istext != 0 { 0x4000_0000 } else { 0 }
+                | if self.isterr != 0 { 0x8000_0000 } else { 0 },
+            0x005F_6904 => self.istext,
+            0x005F_6908 => self.isterr,
+            0x005F_6910 => self.iml2nrm,
+            0x005F_6914 => self.iml2ext,
+            0x005F_6918 => self.iml2err,
+            0x005F_6920 => self.iml4nrm,
+            0x005F_6924 => self.iml4ext,
+            0x005F_6928 => self.iml4err,
+            0x005F_6930 => self.iml6nrm,
+            0x005F_6934 => self.iml6ext,
+            0x005F_6938 => self.iml6err,
+            _ => return None,
+        };
+        Some(v)
+    }
+
+    /// Scrive un registro di stato/maschera degli interrupt Holly.
+    fn holly_int_write(&mut self, phys: u32, v: u32) -> bool {
+        match phys {
+            // scrivere 1 cancella il bit di stato
+            0x005F_6900 => {
+                self.istnrm &= !v;
+                self.recalc_irq();
+            }
+            // ISTEXT non si cancella scrivendo (lo fa il dispositivo)
+            0x005F_6904 => {}
+            0x005F_6908 => {
+                self.isterr &= !v;
+                self.recalc_irq();
+            }
+            0x005F_6910 => self.iml2nrm = v,
+            0x005F_6914 => self.iml2ext = v,
+            0x005F_6918 => self.iml2err = v,
+            0x005F_6920 => self.iml4nrm = v,
+            0x005F_6924 => self.iml4ext = v,
+            0x005F_6928 => self.iml4err = v,
+            0x005F_6930 => self.iml6nrm = v,
+            0x005F_6934 => self.iml6ext = v,
+            0x005F_6938 => self.iml6err = v,
+            _ => return false,
+        }
+        self.recalc_irq();
+        true
+    }
+
+    /// Se il gioco ha abilitato il trigger di vblank, esegue il Maple DMA.
+    fn maple_vblank(&mut self) {
+        let reg = |m: &Memory, a: u32| m.regs.get(&a).copied().unwrap_or(0);
+        if reg(self, 0xA05F_6C14) & 1 != 0 && reg(self, 0xA05F_6C10) == 1 {
+            self.maple_dma();
+        }
+    }
+
+    /// Scrittura nella finestra dei registri Maple: il gioco avvia il DMA
+    /// scrivendo SB_MDST (0xA05F6C18).
+    fn maple_write(&mut self, addr: u32) {
+        let a = addr & 0x1FFF_FFFF;
+        if !(0x005F_6C00..=0x005F_6CFF).contains(&a) {
+            return;
+        }
+        if self.maple_log.len() < 40 {
+            let v = self.regs.get(&(addr & !3)).copied().unwrap_or(0);
+            self.maple_log.push(format!("w 0x{a:08x} = 0x{v:08x}"));
+        }
+        if a == 0x005F_6C18 {
+            let start = self.regs.get(&0xA05F_6C18).copied().unwrap_or(0);
+            let enable = self.regs.get(&0xA05F_6C14).copied().unwrap_or(0);
+            if start & 1 != 0 && enable & 1 != 0 {
+                self.maple_dma();
+            }
+        }
+    }
+
+    /// Esegue la tabella comandi puntata da SB_MDSTAR e scrive le risposte
+    /// dei dispositivi. Formato: header1, indirizzo risposta, frame comando.
+    fn maple_dma(&mut self) {
+        let mut addr = self.regs.get(&0xA05F_6C04).copied().unwrap_or(0) & 0x1FFF_FFE0;
+        if addr == 0 {
+            return;
+        }
+        loop {
+            let header = self.read32(addr);
+            let dest = self.read32(addr.wrapping_add(4)) & 0x1FFF_FFE0;
+            let last = header >> 31 != 0;
+            let plen = ((header & 0xFF) + 1) as u32;
+            let op = (header >> 8) & 7;
+            if op == 0 {
+                let frame = self.read32(addr.wrapping_add(8));
+                let command = frame & 0xFF;
+                let reci = (frame >> 8) & 0xFF;
+                let sender = (frame >> 16) & 0xFF;
+                let (code, payload) = self.maple_reply(command, reci);
+                self.maple_log.push(format!(
+                    "cmd=0x{command:02x} reci=0x{reci:02x} len={plen} reply=0x{code:02x} {} byte",
+                    payload.len()
+                ));
+                if dest != 0 {
+                    let words = (payload.len() / 4) as u32;
+                    self.write32(dest, (code as u32) | (sender << 8) | (reci << 16) | (words << 24));
+                    for (i, chunk) in payload.chunks(4).enumerate() {
+                        let mut w = [0u8; 4];
+                        w[..chunk.len()].copy_from_slice(chunk);
+                        self.write32(dest.wrapping_add(4 + i as u32 * 4), u32::from_le_bytes(w));
+                    }
+                }
+            }
+            addr = addr.wrapping_add((2 + plen) * 4);
+            if last || addr < 0x0C00_0000 || addr > 0x0CFF_FFFF {
+                break;
+            }
+        }
+        self.regs.insert(0xA05F_6C18, 0);
+        // SB_ISTNRM bit 12 = fine Maple DMA.
+        let ist = self.regs.get(&0xA05F_6900).copied().unwrap_or(0) | (1 << 12);
+        self.regs.insert(0xA05F_6900, ist);
+        self.maple_dma_count += 1;
+    }
+
+    /// Risposta del controller: stato del dispositivo (comando 1) o condizione
+    /// attuale (comando 9). Formato dal protocollo Maple della console.
+    fn maple_reply(&self, command: u32, _reci: u32) -> (u8, Vec<u8>) {
+        const MFID_INPUT: u32 = 0x0100_0000;
+        match command {
+            1 | 2 => {
+                let mut p = Vec::with_capacity(112);
+                p.extend_from_slice(&MFID_INPUT.to_le_bytes());
+                p.extend_from_slice(&0xFE06_0F00u32.to_le_bytes());
+                p.extend_from_slice(&0u32.to_le_bytes());
+                p.extend_from_slice(&0u32.to_le_bytes());
+                p.push(0xFF); // area code
+                p.push(0x00); // direction
+                let mut name = [b' '; 30];
+                let n = b"Dreamcast Controller";
+                name[..n.len()].copy_from_slice(n);
+                p.extend_from_slice(&name);
+                let mut brand = [b' '; 60];
+                let b = b"Produced By or Under License From SEGA ENTERPRISES,LTD.";
+                let len = b.len().min(60);
+                brand[..len].copy_from_slice(&b[..len]);
+                p.extend_from_slice(&brand);
+                p.extend_from_slice(&0x01AEu16.to_le_bytes());
+                p.extend_from_slice(&0x01F4u16.to_le_bytes());
+                (if command == 1 { 0x05 } else { 0x06 }, p)
+            }
+            9 => {
+                let mut p = Vec::with_capacity(12);
+                p.extend_from_slice(&MFID_INPUT.to_le_bytes());
+                let buttons = if self.pad.connected { self.pad.buttons } else { 0 };
+                p.extend_from_slice(&(buttons | 0xF901).to_le_bytes());
+                p.push(self.pad.right_trigger);
+                p.push(self.pad.left_trigger);
+                p.push(self.pad.joy_x);
+                p.push(self.pad.joy_y);
+                p.push(0x80);
+                p.push(0x80);
+                (0x08, p)
+            }
+            3 | 4 => (0x07, Vec::new()),
+            _ => (0xFD, Vec::new()),
         }
     }
 
@@ -101,6 +537,27 @@ impl Memory {
         if self.unmapped_log.len() < 60 {
             self.unmapped_log.push((addr, write, value));
         }
+        self.note_hw(addr, write, value);
+    }
+
+    /// Traccia compatta degli accessi hardware interessanti, con il PC che
+    /// li ha fatti: serve a confrontare il boot con la console.
+    fn note_hw(&mut self, addr: u32, write: bool, value: u32) {
+        if !self.hw_trace {
+            return;
+        }
+        let phys = addr & 0x1FFF_FFFF;
+        let interesting = (0x005F_0000..=0x005F_FFFF).contains(&phys)
+            || (0x1000_0000..=0x107F_FFFF).contains(&phys)
+            || (0x0071_0000..=0x0071_FFFF).contains(&phys);
+        if !interesting {
+            return;
+        }
+        let key = (phys, write);
+        let e = self.hw_stats.entry(key).or_insert((0, 0, 0));
+        e.0 += 1;
+        e.1 = value;
+        e.2 = self.pc;
     }
 
     /// Le zone hardware note ma non ancora emulate.
@@ -138,6 +595,37 @@ impl Memory {
         }
     }
 
+    /// Resolve the P4 virtual address and its physical alias to one CCN slot.
+    #[inline]
+    fn ccn_key(addr: u32) -> Option<u32> {
+        (((addr & !3) & 0x1FFF_FFFF) == CCN_INTEVT_PHYSICAL).then_some(CCN_INTEVT_PHYSICAL)
+    }
+
+    #[inline]
+    fn ccn_read(&self, addr: u32) -> Option<u32> {
+        let key = Self::ccn_key(addr)?;
+        Some(self.regs.get(&key).copied().unwrap_or(0))
+    }
+
+    /// Store INTEVT through its one physical register slot, applying the SH-4
+    /// register mask used by the CCN mapping.
+    #[inline]
+    fn ccn_write(&mut self, addr: u32, value: u32, mask: u32, shift: u32) -> bool {
+        let Some(key) = Self::ccn_key(addr) else {
+            return false;
+        };
+        let current = self.regs.get(&key).copied().unwrap_or(0);
+        let shifted_mask = mask << shift;
+        let next = (current & !shifted_mask) | ((value << shift) & shifted_mask);
+        self.regs.insert(key, next & CCN_INTEVT_MASK);
+        true
+    }
+
+    /// The bus-backed value used for CPU status and guest-visible P4 reads.
+    pub fn ccn_intevt(&self) -> u32 {
+        self.regs.get(&CCN_INTEVT_PHYSICAL).copied().unwrap_or(0)
+    }
+
     pub fn read8(&mut self, addr: u32) -> u8 {
         let a = addr & 0xFFFF_FFFF;
         if let Some(o) = Self::ram_offset(a) {
@@ -148,6 +636,9 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             return self.aica[o];
+        }
+        if let Some(value) = self.ccn_read(a) {
+            return (value >> ((a & 3) * 8)) as u8;
         }
         self.note_access(a, false, 0);
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 3) * 8)) as u8
@@ -163,6 +654,9 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             return u16::from_le_bytes([self.aica[o], self.aica[o + 1]]);
+        }
+        if let Some(value) = self.ccn_read(a) {
+            return (value >> ((a & 2) * 8)) as u16;
         }
         self.note_access(a, false, 0);
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 2) * 8)) as u16
@@ -180,8 +674,47 @@ impl Memory {
             return u32::from_le_bytes([self.aica[o], self.aica[o + 1], self.aica[o + 2], self.aica[o + 3]]);
         }
         let phys = a & 0x1FFF_FFFF;
+        if phys == 0x1FD8_000C {
+            let v = self.tmu_tcnt0;
+            self.note_hw(a, false, v);
+            return v;
+        }
+        if let Some(value) = self.ccn_read(a) {
+            return value;
+        }
+        // PowerVR2: identificativo e revisione del chip. Il gioco li legge
+        // all'avvio (0x8C1A8376) e considera valida solo una GPU con ID >= 17;
+        // senza, resta nello stato 5 e non arriva al menu. Valori come nel
+        // riferimento dcrecomp (include/hal/dc_hardware.c), non inventati.
+        if phys == 0x005F_8000 {
+            self.note_hw(a, false, 0x17FD_11DB);
+            return 0x17FD_11DB;
+        }
+        if phys == 0x005F_8004 {
+            self.note_hw(a, false, 0x11);
+            return 0x0000_0011;
+        }
         if phys == 0x005F_810C {
-            return self.video.status();
+            let s = self.video.status();
+            self.note_hw(a, false, s);
+            return s;
+        }
+        // SB_SBREV: revisione del system bus. La console su cui gira il gioco
+        // è una revisione recente (>= 10): la versione 11 fa saltare la
+        // ri-inizializzazione video per i bus vecchi.
+        if phys == 0x005F_689C {
+            self.note_hw(a, false, 0x0B);
+            return 0x0B;
+        }
+        if let Some(v) = self.holly_int_read(phys) {
+            self.note_hw(a, false, v);
+            return v;
+        }
+        // Spazio libero nella FIFO della TA (in byte); il gioco lo interroga
+        // prima di accodare comandi.
+        if phys == 0x005F_6880 {
+            self.note_hw(a, false, 0x2000);
+            return 0x2000;
         }
         if phys & 0x1FFF_0000 == 0x005F_0000 {
             self.note_holly(a, false, 0);
@@ -204,12 +737,17 @@ impl Memory {
             self.aica[o] = v;
             return;
         }
+        if self.ccn_write(a, v as u32, 0xFF, (a & 3) * 8) {
+            return;
+        }
         self.note_access(a, true, v as u32);
         let base = a & !3;
         let cur = self.regs.get(&base).copied().unwrap_or(0);
         let shift = (a & 3) * 8;
         let mask = !(0xFFu32 << shift);
         self.regs.insert(base, (cur & mask) | ((v as u32) << shift));
+        self.note_spg_write(a);
+        self.maple_write(base);
     }
 
     pub fn write16(&mut self, addr: u32, v: u16) {
@@ -226,12 +764,17 @@ impl Memory {
             self.aica[o..o + 2].copy_from_slice(&v.to_le_bytes());
             return;
         }
+        if self.ccn_write(a, v as u32, 0xFFFF, (a & 2) * 8) {
+            return;
+        }
         self.note_access(a, true, v as u32);
         let base = a & !3;
         let cur = self.regs.get(&base).copied().unwrap_or(0);
         let shift = (a & 2) * 8;
         let mask = !(0xFFFFu32 << shift);
         self.regs.insert(base, (cur & mask) | ((v as u32) << shift));
+        self.note_spg_write(a);
+        self.maple_write(base);
     }
 
     pub fn write32(&mut self, addr: u32, v: u32) {
@@ -249,10 +792,65 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if phys == 0x005F_8044 {
+            self.startrender_write = Some(v);
+            self.render_done_pending = true;
+        }
+        if self.ccn_write(a, v, u32::MAX, 0) {
+            return;
+        }
         if phys & 0x1FFF_0000 == 0x005F_0000 {
             self.note_holly(a, true, v);
         }
+        if self.holly_int_write(phys, v) {
+            self.note_hw(a, true, v);
+            return;
+        }
         self.note_access(a, true, v);
         self.regs.insert(a, v);
+        self.note_spg_write(a);
+        self.maple_write(a);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Memory, CCN_INTEVT_ADDRESS};
+
+    #[test]
+    fn p4_intevt_and_physical_alias_share_one_masked_register() {
+        let mut mem = Memory::new();
+        mem.write32(CCN_INTEVT_ADDRESS, 0xFFFF_F320);
+
+        assert_eq!(mem.read32(CCN_INTEVT_ADDRESS), 0x320);
+        assert_eq!(mem.read32(0x1F00_0028), 0x320);
+        assert_eq!(mem.read8(CCN_INTEVT_ADDRESS), 0x20);
+        assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn rte_does_not_acknowledge_holly_status() {
+        let mut mem = Memory::new();
+        mem.iml6nrm = 1 << 3;
+        mem.raise_ist(1 << 3);
+        mem.irq_active = Some(3);
+
+        mem.on_rte();
+
+        assert_eq!(mem.irq_active, None);
+        assert_eq!(mem.istnrm & (1 << 3), 1 << 3);
+        assert_eq!(mem.irq_level, 6);
+
+        mem.clear_ist(1 << 3);
+        assert_eq!(mem.irq_level, 0);
+    }
+
+    #[test]
+    fn tmu_tcnt0_advances_with_video_ticks() {
+        let mut mem = Memory::new();
+        let before = mem.read32(0xFFD8_000C);
+        mem.tick_video(4);
+
+        assert_eq!(mem.read32(0xFFD8_000C), before.wrapping_add(4));
     }
 }
