@@ -11,6 +11,13 @@ use std::collections::HashMap;
 pub const RAM_SIZE: usize = 16 * 1024 * 1024;
 pub const VRAM_SIZE: usize = 8 * 1024 * 1024;
 pub const AICA_SIZE: usize = 2 * 1024 * 1024;
+const SB_C2DSTAT: u32 = 0xA05F_6800;
+const SB_C2DLEN: u32 = 0xA05F_6804;
+const SB_C2DST: u32 = 0xA05F_6808;
+const DMAC_SAR2: u32 = 0xFFA0_0020;
+const DMAC_DMATCR2: u32 = 0xFFA0_0028;
+const DMAC_CHCR2: u32 = 0xFFA0_002C;
+const DMAC_DMAOR: u32 = 0xFFA0_0040;
 /// P4 CPU-visible address of the SH-4 interrupt event register.
 pub const CCN_INTEVT_ADDRESS: u32 = 0xFF00_0028;
 const CCN_INTEVT_PHYSICAL: u32 = 0x1F00_0028;
@@ -100,6 +107,9 @@ pub struct Memory {
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
+    /// TA packets accepted through SH-4 channel-2 DMA, in submission order.
+    pub ta_fifo: Vec<(u32, [u8; 32])>,
+    pub ta_dma_count: u64,
 }
 
 /// Timing video: un frame dura `steps_per_frame` istruzioni; il vertical blank
@@ -253,6 +263,8 @@ impl Memory {
             spg_revision: 0,
             startrender_write: None,
             render_done_pending: false,
+            ta_fifo: Vec::new(),
+            ta_dma_count: 0,
         }
     }
 
@@ -340,6 +352,58 @@ impl Memory {
     fn pvr_reg(&self, phys: u32) -> u32 {
         let p4 = phys | 0xA000_0000;
         self.regs.get(&p4).or_else(|| self.regs.get(&phys)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    fn register_value(&self, address: u32) -> u32 {
+        let address = address & !3;
+        let physical = address & 0x1FFF_FFFF;
+        let p4 = physical | 0xA000_0000;
+        self.regs
+            .get(&address)
+            .or_else(|| self.regs.get(&p4))
+            .or_else(|| self.regs.get(&physical))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Execute Holly's direct-list channel-2 DMA when SB_C2DST is started.
+    /// TA data is retained as 32-byte packets for the PVR path to consume.
+    fn start_ta_dma_ch2(&mut self) {
+        let dmaor = self.register_value(DMAC_DMAOR);
+        if dmaor & 0x0000_8201 != 0x0000_8201 {
+            return;
+        }
+
+        let source = self.register_value(DMAC_SAR2) & 0x1FFF_FFE0;
+        let destination_register = self.register_value(SB_C2DSTAT);
+        let destination = destination_register & 0x01FF_FFE0;
+        let length = self.register_value(SB_C2DLEN) as usize;
+
+        // Channel 2's direct-list path reads system RAM and routes destinations
+        // without bit 24 to the TA FIFO. Other channel-2 paths are not modeled here.
+        if source >> 26 != 3 || destination_register & 0x0100_0000 != 0 || length > RAM_SIZE {
+            return;
+        }
+
+        let source_offset = (source & 0x00FF_FFFF) as usize;
+        for packet_index in 0..(length / 32) {
+            let mut packet = [0; 32];
+            let packet_offset = (source_offset + packet_index * 32) & (RAM_SIZE - 1);
+            for (byte_index, byte) in packet.iter_mut().enumerate() {
+                *byte = self.ram[(packet_offset + byte_index) & (RAM_SIZE - 1)];
+            }
+            self.ta_fifo.push((destination, packet));
+        }
+
+        self.ta_dma_count += 1;
+        self.regs.insert(DMAC_SAR2, source.wrapping_add(length as u32));
+        self.regs.insert(DMAC_DMATCR2, 0);
+        let chcr = self.register_value(DMAC_CHCR2);
+        self.regs.insert(DMAC_CHCR2, chcr | 0x2); // TE: transfer complete
+        self.regs.insert(SB_C2DST, 0);
+        self.regs.insert(SB_C2DLEN, 0);
+        self.raise_ist(1 << 19); // Holly channel-2 DMA completion
     }
 
     fn note_spg_write(&mut self, addr: u32) {
@@ -792,9 +856,8 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
-        if phys == 0x005F_8044 {
+        if phys == 0x005F_8014 {
             self.startrender_write = Some(v);
-            self.render_done_pending = true;
         }
         if self.ccn_write(a, v, u32::MAX, 0) {
             return;
@@ -809,13 +872,19 @@ impl Memory {
         self.note_access(a, true, v);
         self.regs.insert(a, v);
         self.note_spg_write(a);
+        if phys == 0x005F_6808 && v & 1 != 0 {
+            self.start_ta_dma_ch2();
+        }
         self.maple_write(a);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Memory, CCN_INTEVT_ADDRESS};
+    use super::{
+        Memory, CCN_INTEVT_ADDRESS, DMAC_CHCR2, DMAC_DMAOR, DMAC_DMATCR2, DMAC_SAR2,
+        SB_C2DLEN, SB_C2DSTAT, SB_C2DST,
+    };
 
     #[test]
     fn p4_intevt_and_physical_alias_share_one_masked_register() {
@@ -852,5 +921,46 @@ mod tests {
         mem.tick_video(4);
 
         assert_eq!(mem.read32(0xFFD8_000C), before.wrapping_add(4));
+    }
+
+    #[test]
+    fn channel2_start_transfers_ram_packets_to_ta_and_completes_dma() {
+        let mut mem = Memory::new();
+        let source = 0xACC1_7EA0;
+        let source_offset = (source & 0x00FF_FFFF) as usize;
+        for index in 0..64 {
+            mem.ram[source_offset + index] = index as u8;
+        }
+        mem.regs.insert(DMAC_SAR2, source);
+        mem.regs.insert(DMAC_DMAOR, 0x8201);
+        mem.regs.insert(DMAC_CHCR2, 0);
+
+        mem.write32(SB_C2DSTAT, 0x1000_0000);
+        mem.write32(SB_C2DLEN, 0x40);
+        mem.write32(SB_C2DST, 1);
+
+        assert_eq!(mem.ta_dma_count, 1);
+        assert_eq!(mem.ta_fifo.len(), 2);
+        assert_eq!(mem.ta_fifo[0].0, 0);
+        assert_eq!(mem.ta_fifo[0].1, std::array::from_fn(|i| i as u8));
+        assert_eq!(mem.ta_fifo[1].1, std::array::from_fn(|i| (i + 32) as u8));
+        assert_eq!(mem.register_value(DMAC_SAR2), 0x0CC1_7EE0);
+        assert_eq!(mem.register_value(DMAC_DMATCR2), 0);
+        assert_eq!(mem.register_value(DMAC_CHCR2) & 0x2, 0x2);
+        assert_eq!(mem.register_value(SB_C2DST), 0);
+        assert_eq!(mem.register_value(SB_C2DLEN), 0);
+        assert_eq!(mem.istnrm & (1 << 19), 1 << 19);
+    }
+
+    #[test]
+    fn only_the_actual_start_render_register_is_classified_as_render_start() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_8044, 0x0080_0004);
+        assert_eq!(mem.startrender_write, None);
+        assert!(!mem.render_done_pending);
+
+        mem.write32(0xA05F_8014, 0xFFFF_FFFF);
+        assert_eq!(mem.startrender_write, Some(0xFFFF_FFFF));
+        assert!(!mem.render_done_pending);
     }
 }

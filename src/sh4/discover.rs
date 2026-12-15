@@ -105,6 +105,9 @@ fn preserves_literal_reg(insn: &Insn, reg: u8) -> bool {
         Op::MovLStoreRn | Op::MovLStoreDisp => true,
         Op::MovA => reg != 0,
         Op::MovReg | Op::MovImm | Op::AddImm | Op::Add => insn.n != reg,
+        // SH-4 AND #imm,R0 only updates R0; unrelated literal-backed
+        // registers remain valid across the operation.
+        Op::AndImm => reg != 0,
         // FPU operations leave GPRs unchanged except address-update forms.
         Op::FmovLoadInc => insn.m != reg,
         Op::FmovStoreDec => insn.n != reg,
@@ -229,6 +232,79 @@ fn nop() -> Insn {
     }
 }
 
+/// Recognizes the narrow SH-4 bounded switch shape used by a signed word table:
+/// `cmp/hs` + `bf`, `shll`, `mova`, indexed `mov.w`, then `braf @r0`.
+/// The bound is loaded from a PC-relative word; arbitrary BRAF values are not
+/// scanned or guessed.
+fn bounded_braf_table_targets(image: &[u8], base: u32, pc: u32, reg: u8) -> Vec<u32> {
+    if reg != 0 {
+        return Vec::new();
+    }
+    let insn_at = |delta: u32| {
+        let address = pc.checked_sub(delta)?;
+        Some(decode(word_at(image, address, base)?, address))
+    };
+
+    let Some(load_index) = insn_at(2) else { return Vec::new() };
+    let Some(load_table) = insn_at(4) else { return Vec::new() };
+    let Some(move_index) = insn_at(6) else { return Vec::new() };
+    let Some(scale_index) = insn_at(8) else { return Vec::new() };
+    let Some(guard) = insn_at(14) else { return Vec::new() };
+    let Some(compare) = insn_at(16) else { return Vec::new() };
+    let Some(load_bound) = insn_at(18) else { return Vec::new() };
+
+    if load_index.op != Op::MovWLoadR0
+        || load_index.n != 0
+        || load_table.op != Op::MovA
+        || move_index.op != Op::MovReg
+        || move_index.m != 0
+        || move_index.n != load_index.m
+        || scale_index.op != Op::Shll
+        || scale_index.n != 0
+        || guard.op != Op::Bf
+        || guard.d as u32 != pc.wrapping_sub(8)
+        || compare.op != Op::CmpHs
+        || compare.n != 0
+        || compare.m != load_bound.n
+        || load_bound.op != Op::MovWLoadPc
+    {
+        return Vec::new();
+    }
+
+    let Some(count) = word_at(image, load_bound.d as u32, base).map(|bound| bound as i16) else {
+        return Vec::new();
+    };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let count = count as usize;
+    if count > image.len() / 2 {
+        return Vec::new();
+    }
+    let table = load_table.d as u32;
+    let Some(table_offset) = table.checked_sub(base).map(|offset| offset as usize) else {
+        return Vec::new();
+    };
+    let Some(table_end) = count
+        .checked_mul(2)
+        .and_then(|byte_len| table_offset.checked_add(byte_len))
+    else {
+        return Vec::new();
+    };
+    if image.get(table_offset..table_end).is_none() {
+        return Vec::new();
+    }
+    let branch_base = pc.wrapping_add(4);
+    (0..count)
+        .filter_map(|index| {
+            let slot = table.checked_add((index as u32).checked_mul(2)?)?;
+            let offset = word_at(image, slot, base)? as i16 as i32;
+            let target = branch_base.wrapping_add(offset as u32);
+            code_address(image, base, target).then_some(target)
+        })
+        .collect()
+}
+
 /// Costruisce i blocchi di una funzione a partire dal suo ingresso.
 pub fn build_function(image: &[u8], base: u32, entry: u32, max_blocks: usize) -> Function {
     let mut blocks: Vec<Block> = Vec::new();
@@ -312,7 +388,12 @@ pub fn build_function(image: &[u8], base: u32, entry: u32, max_blocks: usize) ->
                     delay,
                 },
                 Op::Jmp => End::Indirect { reg: insn.n, delay },
-                Op::Braf => End::Braf { reg: insn.n, base: addr.wrapping_add(4), delay },
+                Op::Braf => {
+                    for target in bounded_braf_table_targets(image, base, addr, insn.n) {
+                        queue.push_back(target);
+                    }
+                    End::Braf { reg: insn.n, base: addr.wrapping_add(4), delay }
+                }
                 Op::Rts => End::Return {
                     delay,
                     from_exception: false,
@@ -454,6 +535,105 @@ mod tests {
     }
 
     #[test]
+    fn braf_discovery_adds_bounded_switch_targets_and_call_continuations() {
+        // A guarded two-entry switch: CMP/HS + BF bounds the index, then the
+        // code scales it, loads a signed word offset, and dispatches via BRAF.
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0; BF below is taken for index < bound
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC704; // MOVA BASE+0x20,R0
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 2; // table bound
+        words[16] = 0x001A; // BASE+0x16 -> BASE+0x30
+        words[17] = 0x002A; // BASE+0x16 -> BASE+0x40
+        words[24] = 0x420B; // first case: JSR @R2
+        words[25] = 0x0009; // delay slot
+        words[26] = 0x000B; // post-call continuation: RTS
+        words[27] = 0x0009; // delay slot
+        words[32] = 0x6333; // second case: MOV R3,R3
+        words[33] = 0x000B; // RTS
+        words[34] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        let has_block = |addr| function.blocks.iter().any(|block| block.addr == addr);
+        assert!(has_block(BASE + 0x30), "first table case must be discovered");
+        assert!(has_block(BASE + 0x34), "JSR continuation must be discovered");
+        assert!(has_block(BASE + 0x40), "second table case must be discovered");
+    }
+
+    #[test]
+    fn braf_discovery_rejects_non_positive_signed_switch_bound() {
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; signed bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC704; // MOVA BASE+0x20,R0
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 0xFFFF; // MOV.W sign-extends this to -1, not a 65535-entry table
+        words[16] = 0x001A; // Would target BASE+0x30 if misread as unsigned
+        words[24] = 0x000B; // RTS at the misleading table target
+        words[25] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x30),
+            "a non-positive signed bound must not enumerate table entries"
+        );
+    }
+
+    #[test]
+    fn braf_discovery_rejects_switch_table_truncated_after_valid_entry() {
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC711; // MOVA BASE+0x54,R0 (table has only two words left)
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 3; // declares three entries, but only two table words remain
+        words[24] = 0x000B; // first valid entry would target this case
+        words[25] = 0x0009; // delay slot
+        words[32] = 0x000B; // second valid entry would target this case
+        words[33] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+        words[42] = 0x001A; // first available table word -> BASE+0x30
+        words[43] = 0x002A; // second available table word -> BASE+0x40
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x30),
+            "a truncated table must not enqueue even its valid first entry"
+        );
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x40),
+            "a truncated table must not enqueue its available prefix"
+        );
+    }
+
+    #[test]
     fn aot_discovery_translates_call_continuations_after_delay_slots() {
         for call in [0xB002, 0x420B] {
             let data = image(&[call, 0x0009, 0x000B, 0x0009, 0x000B, 0x0009]);
@@ -544,6 +724,32 @@ mod tests {
             .map(|function| function.entry)
             .collect();
         assert_eq!(entries, [BASE]);
+    }
+
+    #[test]
+    fn aot_discovery_keeps_call_target_across_and_imm_on_r0() {
+        // The PAL caller loads its JSR target into R3, then updates R0 with
+        // MOV.L/ADD/AND before JSR @R3. AND #imm only writes R0.
+        let target = BASE + 0x40;
+        let mut words = vec![0x0009; 34];
+        words[0] = 0xD307; // MOV.L @(disp,PC),R3; literal at BASE+0x20
+        words[1] = 0x60E2; // MOV.L @R14,R0
+        words[2] = 0x7001; // ADD #1,R0
+        words[3] = 0xC901; // AND #1,R0
+        words[4] = 0x22D2; // MOV.L R2,@R13
+        words[5] = 0x430B; // JSR @R3
+        words[6] = 0x6403; // delay slot: MOV R0,R4
+        words[7] = 0x000B; // continuation: RTS
+        words[8] = 0x0009;
+        words[16] = target as u16;
+        words[17] = (target >> 16) as u16;
+        words[32] = 0x000B; // target entry: RTS
+        words[33] = 0x0009;
+
+        let data = image(&words);
+        let functions = discover_from(&data, BASE, &[BASE], 10);
+        let entries: Vec<_> = functions.iter().map(|function| function.entry).collect();
+        assert_eq!(entries, [BASE, target]);
     }
 
     #[test]
