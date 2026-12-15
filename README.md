@@ -12,21 +12,27 @@ verificata, e non va distribuito.
 > "Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non è affiliato
 > né approvato da SEGA. Vedi `NOTICE`.
 
-## Latest verified development run
+## Stato del boot nativo
 
-Sega GT is **not playable yet**. In the latest development test with the PAL copy
-(`sega-gt-eu-1.000`), a strict Rust build executed translated code past the
-previous stop at `0x8C149CB2` and returned to the caller. At about 44.05 million
-guest instructions, the game requested a restart to the Dreamcast BIOS menu.
-There is no verified original frame, game menu or race yet.
+**15 dicembre 2026: il gioco originale non è ancora giocabile.** Nell'ultima prova
+di sviluppo con la copia PAL (`sega-gt-eu-1.000`), la build Rust nativa ha superato
+il precedente arresto a `0x8C0B083E`. Il boot senza fallback all'interprete ha
+raggiunto il limite del test a 60.000.002 istruzioni SH-4, con PC a `0x8C19402C`.
 
-Only strict execution counts for the native boot milestone. A diagnostic
-interpreter, rendering signal or synthetic test does not establish that the
-original game is playable. RecompLauncher packaging remains a future step.
+La traccia registra quattro avvii del DMA sul canale 2. L'ultima destinazione
+registrata è `0x10000000`, l'ingresso del Tile Accelerator. Questo non prova che
+il chip grafico abbia ricevuto i dati o prodotto un'immagine. Non sono ancora
+verificati il primo fotogramma del gioco originale, il menu o una gara.
+Il prossimo passo è misurare i dati effettivamente ricevuti dal Tile Accelerator
+e verificare l'avvio del rendering e la presentazione del fotogramma.
 
-**Maintainers:** Update this README when a milestone is verified or when build
-and launch instructions change. Check staged changes and outgoing commits for
-personal data and game-derived material before pushing.
+I tick video e i test sintetici non contano come fotogrammi del gioco originale.
+Il pacchetto per RecompLauncher resta un passo successivo.
+
+**Per chi mantiene il progetto:** aggiornare questo README quando si verifica
+un traguardo o cambiano le istruzioni di compilazione e avvio. Prima del push,
+controllare che le modifiche e i commit in uscita non contengano dati personali
+o materiale derivato dal gioco.
 
 ## Compilare
 
