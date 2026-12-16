@@ -125,18 +125,15 @@ pub struct Video {
     pub field: u32,
     pub spg_load: u32,
     pub spg_vblank_int: u32,
+    pub spg_hblank_int: u32,
     pub spg_vblank: u32,
     pub spg_control: u32,
     pub spg_revision: u32,
 }
 
-/// Cosa è successo avanzando il tempo video.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum VideoEvent {
-    VBlankIn,
-    VBlankOut,
-    HBlank,
-}
+const VIDEO_VBLANK_IN: u32 = 1 << 3;
+const VIDEO_VBLANK_OUT: u32 = 1 << 4;
+const VIDEO_HBLANK: u32 = 1 << 5;
 
 impl Video {
     pub fn new() -> Video {
@@ -154,6 +151,7 @@ impl Video {
             field: 0,
             spg_load: load,
             spg_vblank_int: 0x0015_0104,
+            spg_hblank_int: 0,
             spg_vblank: 0x0015_0104,
             spg_control: 0,
             spg_revision: 0,
@@ -175,7 +173,7 @@ impl Video {
     }
 
     fn line(&self) -> u32 {
-        ((self.position / self.steps_per_line) % self.lines()) as u32
+        (self.position / self.steps_per_line).min(self.lines() - 1) as u32
     }
 
     fn vsync(&self) -> bool {
@@ -185,8 +183,8 @@ impl Video {
         line >= start || line < end
     }
 
-    /// Avanza il tempo e restituisce il primo evento di sincronismo della linea.
-    pub fn tick(&mut self, steps: u64) -> Option<VideoEvent> {
+    /// Avanza il tempo e restituisce i bit Holly della nuova linea.
+    pub fn tick(&mut self, steps: u64) -> u32 {
         let before = self.line();
         self.position += steps;
         if self.position >= self.steps_per_frame {
@@ -196,19 +194,26 @@ impl Video {
         }
         let after = self.line();
         if after == before {
-            return None;
+            return 0;
         }
         let in_line = self.spg_vblank_int & 0x3FF;
         let out_line = (self.spg_vblank_int >> 16) & 0x3FF;
+        let hblank_mode = (self.spg_hblank_int >> 12) & 3;
+        let hblank_line = self.spg_hblank_int & 0x3FF;
+        let mut events = 0;
         if after == in_line {
             self.vblank = true;
-            Some(VideoEvent::VBlankIn)
-        } else if after == out_line {
-            self.vblank = false;
-            Some(VideoEvent::VBlankOut)
-        } else {
-            Some(VideoEvent::HBlank)
+            events |= VIDEO_VBLANK_IN;
         }
+        if after == out_line {
+            self.vblank = false;
+            events |= VIDEO_VBLANK_OUT;
+        }
+        // Mode 0 matches one scanline; mode 2 interrupts every scanline.
+        if hblank_mode == 2 || (hblank_mode == 0 && after == hblank_line) {
+            events |= VIDEO_HBLANK;
+        }
+        events
     }
 
     pub fn in_vblank(&self) -> bool {
@@ -336,16 +341,15 @@ impl Memory {
                 if vblank == 0 { 0x0015_0104 } else { vblank },
                 control,
             );
+            self.video.spg_hblank_int = self.pvr_reg(0x005F_80C8);
             self.video.spg_revision = self.spg_revision;
         }
-        match self.video.tick(steps) {
-            Some(VideoEvent::VBlankIn) => {
-                self.raise_ist(1 << 3);
-                self.maple_vblank();
-            }
-            Some(VideoEvent::VBlankOut) => self.raise_ist(1 << 4),
-            Some(VideoEvent::HBlank) => self.raise_ist(1 << 5),
-            None => {}
+        let events = self.video.tick(steps);
+        if events != 0 {
+            self.raise_ist(events);
+        }
+        if events & VIDEO_VBLANK_IN != 0 {
+            self.maple_vblank();
         }
     }
 
@@ -962,5 +966,31 @@ mod tests {
         mem.write32(0xA05F_8014, 0xFFFF_FFFF);
         assert_eq!(mem.startrender_write, Some(0xFFFF_FFFF));
         assert!(!mem.render_done_pending);
+    }
+
+    #[test]
+    fn pal_hblank_mode_zero_only_interrupts_at_the_selected_line() {
+        let mut mem = Memory::new();
+        // Value written by the verified PAL boot, comparator line 0.
+        mem.write32(0xA05F_80C8, 0x0345_0000);
+        mem.tick_video(0);
+        let line = mem.video.steps_per_line;
+        mem.tick_video(line);
+        assert_eq!(mem.istnrm & (1 << 5), 0);
+        mem.video.position = mem.video.steps_per_frame - 1;
+        mem.tick_video(1);
+        assert_eq!(mem.istnrm & (1 << 5), 1 << 5);
+    }
+
+    #[test]
+    fn hblank_mode_two_and_vblank_can_interrupt_on_the_same_line() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_80C8, 2 << 12);
+        // Vertical blank-in on scanline 1.
+        mem.write32(0xA05F_80CC, 0x0015_0001);
+        mem.tick_video(0);
+        let line = mem.video.steps_per_line;
+        mem.tick_video(line);
+        assert_eq!(mem.istnrm & 0x28, 0x28);
     }
 }
