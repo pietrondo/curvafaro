@@ -14,17 +14,24 @@ verificata, e non va distribuito.
 
 ## Stato del boot nativo
 
-**15 dicembre 2026: il gioco originale non è ancora giocabile.** Nell'ultima prova
+**16 dicembre 2026: il gioco originale non è ancora giocabile.** Nell'ultima prova
 di sviluppo con la copia PAL (`sega-gt-eu-1.000`), la build Rust nativa ha superato
 il precedente arresto a `0x8C0B083E`. Il boot senza fallback all'interprete ha
 raggiunto il limite del test a 60.000.002 istruzioni SH-4, con PC a `0x8C19402C`.
 
-La traccia registra quattro avvii del DMA sul canale 2. L'ultima destinazione
-registrata è `0x10000000`, l'ingresso del Tile Accelerator. Questo non prova che
-il chip grafico abbia ricevuto i dati o prodotto un'immagine. Non sono ancora
-verificati il primo fotogramma del gioco originale, il menu o una gara.
-Il prossimo passo è misurare i dati effettivamente ricevuti dal Tile Accelerator
-e verificare l'avvio del rendering e la presentazione del fotogramma.
+Tre richieste DMA raggiungono il Tile Accelerator e accodano sei pacchetti.
+Le richieste corrispondono a Flycast per PC, indirizzi, lunghezza e DMAOR.
+La quarta richiesta vista in Flycast (PC `0x8C1A41AA`, SAR2 `0xACE0BF20`) non
+compare nel budget Rust; non è una richiesta osservata e respinta. Non sono
+stati verificati `STARTRENDER`, un fotogramma originale, il menu o una gara.
+
+La prova PAL scrive `SPG_HBLANK_INT=0x03450000`: modo 0, comparatore sulla
+riga 0. Il runtime generava HBlank anche su righe non richieste. Sul ramo
+`fix/pal-hblank` due regressioni coprono il comparatore e la coincidenza
+HBlank/VBlank; `rustc --edition 2021 --test src/dc/mem.rs` passa 7 test.
+L'effetto sul boot PAL va ancora verificato: l'errore del timer non è
+dimostrato come causa del quarto DMA assente.
+
 
 I tick video e i test sintetici non contano come fotogrammi del gioco originale.
 Il pacchetto per RecompLauncher resta un passo successivo.
