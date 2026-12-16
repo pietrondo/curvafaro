@@ -34,7 +34,7 @@ dimostrato come causa del quarto DMA assente.
 
 
 I tick video e i test sintetici non contano come fotogrammi del gioco originale.
-Il pacchetto per RecompLauncher resta un passo successivo.
+Il profilo Easy Setup qui sotto è per lo sviluppo; nessuna release giocabile è pubblicata.
 
 **Per chi mantiene il progetto:** aggiornare questo README quando si verifica
 un traguardo o cambiano le istruzioni di compilazione e avvio. Prima del push,
@@ -85,6 +85,29 @@ progetto: viene letto a runtime.
 Su Linux la finestra non è ancora disegnata (backend grafico mancante): tutti gli altri
 comandi, `--screenshot` compreso, funzionano. Su Windows la finestra usa solo Win32/GDI e
 non prende il focus quando è un controllo automatico.
+
+## RecompLauncher Easy Setup (anteprima Windows)
+
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk).
+Per la prova locale su Windows x64, prepara uno ZIP portatile da un checkout
+senza moduli di gioco generati, usando `tools/package-recomplauncher.ps1 -Out <nuovo-zip>`.
+Estrai lo ZIP, poi in RecompLauncher usa **Developer tools → Add a build**
+sulla cartella estratta. Scegli la tua immagine Dreamcast europea `.nrg`.
+Il setup verifica `1ST_READ.BIN`, traduce e compila con il toolchain Rust
+stabile già installato, incluso il linker Windows. Non installa Rust
+automaticamente e non richiede privilegi da amministratore.
+
+I file della build rimangono nel `cache/native-build` della cartella dati di
+RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
+la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
+del codice originale in modalità nativa**, non la gara di pratica. Il
+menu e la prima gara non sono ancora verificati. CHD, GDI e una finestra
+Linux restano da implementare e non sono pubblicizzati come supportati.
+
+Verifica il manifest con `tools/check-recomplauncher.py --schema <schema-sdk>`
+e aggiungi `--zip <archivio>` per verificare il contenuto del pacchetto.
 
 ## Pubblicazione
 

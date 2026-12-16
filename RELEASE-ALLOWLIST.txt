@@ -11,6 +11,8 @@ README.md
 RELEASE-ALLOWLIST.txt
 build.rs
 mechanics.json
+functions.extra
+recomplauncher.json
 src/boot.rs
 src/canvas.rs
 src/canvas_sw.rs
@@ -19,10 +21,12 @@ src/dc/cpu.rs
 src/dc/fpu.rs
 src/dc/mem.rs
 src/dc/mod.rs
+src/drive.rs
 src/disc.rs
 src/game.rs
 src/gen.rs
 src/main.rs
+src/launcher.rs
 src/png.rs
 src/sh4/decode.rs
 src/sh4/discover.rs
@@ -30,7 +34,10 @@ src/sh4/emit.rs
 src/sh4/mod.rs
 src/sha256.rs
 src/verify.rs
+src/view.rs
 src/win.rs
 src/win_stub.rs
 tools/audit-archive.ps1
 tools/audit-archive.sh
+tools/check-recomplauncher.py
+tools/package-recomplauncher.ps1

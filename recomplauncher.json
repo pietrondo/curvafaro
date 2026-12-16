@@ -1,0 +1,52 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Sega GT Recomp (development preview)",
+  "repo": "pietrondo/recomp-gt",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your own European Sega GT Dreamcast .nrg disc image",
+      "help": "Easy Setup verifies 1ST_READ.BIN. Keep your image after setup; no game files are included.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nrg"
+          ]
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "segagt.exe"
+    ],
+    "args": [
+      "--launcher-prepare",
+      "--disc={input:game}"
+    ],
+    "label": "Verifying the disc and compiling Sega GT locally",
+    "done": [
+      "{data}/cache/native-build/prepare.done",
+      "{data}/cache/native-build/target/release/segagt.exe"
+    ]
+  },
+  "start": {
+    "program": [
+      "segagt.exe"
+    ],
+    "args": [
+      "--launcher-start",
+      "--disc={input:game}"
+    ]
+  },
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/cache/native-build"
+      }
+    ]
+  }
+}

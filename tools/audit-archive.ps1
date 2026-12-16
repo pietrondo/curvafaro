@@ -1,7 +1,7 @@
 # Controlla un archivio di release: ogni file deve essere nell'elenco
 # esplicito RELEASE-ALLOWLIST.txt e nessuno deve essere un dump, un asset o
 # codice generato dal gioco. Esce con 1 se qualcosa non va.
-param([Parameter(Mandatory = $true)][string]$Archive)
+param([Parameter(Mandatory = $true)][string]$Archive, [switch]$AllowBootstrap)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,6 +32,7 @@ try {
     foreach ($entry in $zip.Entries) {
         if ($entry.FullName.EndsWith('/')) { continue }
         $name = $entry.FullName.Replace('\', '/')
+        if ($AllowBootstrap -and $name -ceq 'segagt.exe') { continue }
         $why = Test-Forbidden $name
         if ($why) {
             Write-Host "VIETATO ($why): $name"

@@ -17,6 +17,7 @@ mod font;
 mod game;
 mod boot;
 mod gen;
+mod launcher;
 mod mechanics;
 mod png;
 mod sh4;
@@ -89,7 +90,9 @@ fn data_dir() -> std::path::PathBuf {
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
+    let prefix = format!("{name}=");
+    args.iter().find_map(|arg| arg.strip_prefix(&prefix).map(str::to_owned))
+        .or_else(|| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone()))
 }
 
 fn self_test_failure_json(detail: &str) -> String {
@@ -1001,7 +1004,7 @@ fn run_play(_disc_path: &str) {
 /// Esegue il binario originale: stato vivo a schermo, screenshot e self-test.
 /// La vecchia gara ricostruita è stata rimossa: non è avvio, self-test,
 /// screenshot né output di release.
-fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
+fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>, native_window: bool) {
     // Un controllo automatico passa solo --self-test: nessuna finestra.
     if shot.is_none() {
         if let Some(path) = &self_test {
@@ -1086,7 +1089,8 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>) {
     for _frame in 0..total_frames {
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
-        g.run(if shot.is_some() { 500_000 } else { 2_000_000 });
+        let steps = if shot.is_some() { 500_000 } else { 2_000_000 };
+        if native_window { g.run_native(steps); } else { g.run(steps); }
         if let Some(c) = &canvas {
             view::draw(c, &g, disc_path);
             if let Some(w) = &window {
@@ -1270,6 +1274,18 @@ fn main() {
     let disc = arg_value(&args, "--disc").unwrap_or_else(default_disc);
     let started = Instant::now();
 
+    if let Some(action) = args.get(1).map(String::as_str).filter(|a| matches!(*a, "--launcher-prepare" | "--launcher-start")) {
+        let result = match arg_value(&args, "--disc") {
+            Some(path) if action == "--launcher-prepare" => launcher::prepare(&path),
+            Some(path) => launcher::start(&path),
+            None => Err("wrong-input game Choose your own European Sega GT .nrg disc image.".to_owned()),
+        };
+        if let Err(message) = result {
+            println!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--probe-disc") {
         probe_disc(&disc);
         return;
@@ -1361,6 +1377,6 @@ fn main() {
         return;
     }
 
-    run_app(&disc, arg_value(&args, "--screenshot"), arg_value(&args, "--self-test"));
+    run_app(&disc, arg_value(&args, "--screenshot"), arg_value(&args, "--self-test"), args.iter().any(|a| a == "--native-window"));
     println!("tempo totale: {:?}", started.elapsed());
 }
