@@ -1,4 +1,18 @@
-# Sega GT — ricompilazione statica (Rust, Windows e Linux)
+# Curvafaro
+
+<p align="center"><img src="assets/branding/curvafaro.png" alt="Curvafaro: una curva costiera e il fascio di un faro" width="280"></p>
+
+<p align="center">
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+<p align="center">
+<img alt="Windows x64: anteprima" src="https://img.shields.io/badge/Windows-x64%20preview-FBC433?labelColor=152C39">
+<img alt="Linux x86-64: solo terminale" src="https://img.shields.io/badge/Linux-x86--64%20CLI-FBC433?labelColor=152C39&logo=linux&logoColor=white">
+<a href="LICENSE"><img alt="Licenza MIT" src="https://img.shields.io/badge/license-MIT-FBC433?labelColor=152C39"></a>
+<img alt="Serve una copia originale" src="https://img.shields.io/badge/disc-own%20copy-FBC433?labelColor=152C39">
+</p>
+
+Progetto non ufficiale per ricompilare *Sega GT* (Dreamcast) in Rust.
 
 Ricompilazione **statica** del programma Dreamcast, non un remake e non un emulatore nel
 percorso di gioco: il codice SH‑4 del disco viene tradotto in Rust, compilato in codice
@@ -87,8 +101,6 @@ comandi, `--screenshot` compreso, funzionano. Su Windows la finestra usa solo Wi
 non prende il focus quando è un controllo automatico.
 
 ## RecompLauncher Easy Setup (anteprima Windows)
-
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk).
 Per la prova locale su Windows x64, prepara uno ZIP portatile da un checkout

@@ -1,8 +1,8 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Sega GT Recomp (development preview)",
-  "repo": "pietrondo/recomp-gt",
+  "name": "Curvafaro (development preview)",
+  "repo": "pietrondo/curvafaro",
   "inputs": [
     {
       "id": "game",

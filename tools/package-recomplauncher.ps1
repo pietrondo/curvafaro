@@ -19,7 +19,7 @@ $env:CARGO_TARGET_DIR = $target
 if ($LASTEXITCODE -ne 0) { throw 'The clean bootstrap build failed.' }
 $allow = Get-Content -LiteralPath (Join-Path $root 'RELEASE-ALLOWLIST.txt')
 foreach ($rel in $allow) {
-    if ($rel -notmatch '^(src/[A-Za-z0-9_/.]+\.rs|Cargo\.toml|Cargo\.lock|build\.rs|functions\.extra|README\.md|LICENSE|NOTICE|RELEASE-ALLOWLIST\.txt|recomplauncher\.json)$' -or
+    if ($rel -notmatch '^(src/[A-Za-z0-9_/.]+\.rs|Cargo\.toml|Cargo\.lock|build\.rs|functions\.extra|README\.md|LICENSE|NOTICE|RELEASE-ALLOWLIST\.txt|recomplauncher\.json|assets/branding/curvafaro\.png)$' -or
         $rel -match '^src/gen/|\.\.') {
         continue
     }

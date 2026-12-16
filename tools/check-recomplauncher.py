@@ -14,7 +14,7 @@ args = parser.parse_args()
 schema = json.loads(args.schema.read_text(encoding="utf-8"))
 manifest = json.loads((root / "recomplauncher.json").read_text(encoding="utf-8"))
 validator_for(schema)(schema).validate(manifest)
-assert manifest["repo"] == "pietrondo/recomp-gt"
+assert manifest["repo"] == "pietrondo/curvafaro"
 assert manifest["inputs"][0]["formats"] == [{"type": "file", "extensions": ["nrg"]}]
 assert manifest["prepare"]["args"] == ["--launcher-prepare", "--disc={input:game}"]
 assert manifest["start"]["args"] == ["--launcher-start", "--disc={input:game}"]
@@ -28,6 +28,6 @@ if args.zip:
         assert set(members) <= allowed | {"segagt.exe"}
         assert all(not name.startswith("src/gen/") for name in members)
         assert {"segagt.exe", "recomplauncher.json", "Cargo.toml", "Cargo.lock",
-                "src/main.rs", "src/gen.rs", "functions.extra"} <= set(members)
+                "src/main.rs", "src/gen.rs", "functions.extra", "assets/branding/curvafaro.png"} <= set(members)
         assert json.loads(package.read("recomplauncher.json")) == manifest
 print("Sega GT Easy Setup contract checks passed")

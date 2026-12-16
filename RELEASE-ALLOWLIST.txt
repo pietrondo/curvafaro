@@ -1,4 +1,4 @@
-# Elenco esplicito dei file pubblicabili nel repository recomp-gt.
+# Elenco esplicito dei file pubblicabili nel repository Curvafaro.
 # Ogni altro file e' vietato: dump, BIOS, asset SEGA, remake Godot e codice
 # generato dal gioco (src/gen/) non devono mai comparire qui ne' nella storia.
 .gitignore
@@ -8,6 +8,7 @@ LICENSE
 MECHANICS.md
 NOTICE
 README.md
+assets/branding/curvafaro.png
 RELEASE-ALLOWLIST.txt
 build.rs
 mechanics.json
