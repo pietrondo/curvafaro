@@ -1,13 +1,150 @@
 //! Stages an SDK build locally without shipping any translated game code.
 
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
+    thread,
+    time::{Duration, Instant},
 };
 
 const RELEASE_FILES: &str = include_str!("../RELEASE-ALLOWLIST.txt");
 const MAX_FUNCTIONS: usize = 4000;
+const CARGO_POLL: Duration = Duration::from_millis(250);
+const STATUS_HEARTBEAT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy)]
+enum Language {
+    English,
+    Italian,
+}
+
+impl Language {
+    fn from_env() -> Self {
+        ["SEGAGT_SETUP_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|key| env::var(key).ok().filter(|value| !value.trim().is_empty()))
+            .map_or(Self::English, |value| Self::from_locale(&value))
+    }
+
+    fn from_locale(value: &str) -> Self {
+        let language = value.trim().split(['-', '_', '.', '@']).next();
+        if language.is_some_and(|lang| lang.eq_ignore_ascii_case("it")) {
+            Self::Italian
+        } else {
+            Self::English
+        }
+    }
+
+    fn text(self, en: &'static str, it: &'static str) -> &'static str {
+        match self {
+            Self::English => en,
+            Self::Italian => it,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SetupStage {
+    Verify,
+    Stage,
+    Translate,
+    Compile,
+    Finalize,
+    AlreadyBuilt,
+    Ready,
+}
+
+impl SetupStage {
+    fn line(self, lang: Language, elapsed: Option<Duration>) -> String {
+        let (step, en, it) = match self {
+            Self::Verify => (1, "Checking your copy", "Controllo della copia"),
+            Self::Stage => (
+                2,
+                "Preparing the local build",
+                "Preparazione della build locale",
+            ),
+            Self::Translate => (
+                3,
+                "Translating the disc locally",
+                "Traduzione locale del disco",
+            ),
+            Self::Compile => (
+                4,
+                "Build with Rust in progress",
+                "Compilazione con Rust in corso",
+            ),
+            Self::Finalize => (
+                5,
+                "Verifying the executable and saving setup",
+                "Verifica dell'eseguibile e salvataggio",
+            ),
+            // Preserve the SDK's documented cached-build completion line.
+            Self::AlreadyBuilt => return "progress 1 Already built".to_owned(),
+            Self::Ready => return format!("progress 1 {}", lang.text("Ready", "Pronto")),
+        };
+        // RecompLauncher displays a moving indicator at zero and hides the
+        // percentage. The stage number is not a percentage or an estimate.
+        let mut line = format!("progress 0 {step}/5 {}", lang.text(en, it));
+        if let (Self::Compile, Some(elapsed)) = (self, elapsed) {
+            let secs = elapsed.as_secs();
+            line.push_str(&format!(
+                " ({lang} {}:{:02})",
+                secs / 60,
+                secs % 60,
+                lang = lang.text("elapsed:", "trascorsi:")
+            ));
+        }
+        line
+    }
+}
+
+fn report(stage: SetupStage, lang: Language, elapsed: Option<Duration>) {
+    println!("{}", stage.line(lang, elapsed));
+    let _ = io::stdout().flush();
+}
+
+fn run_cargo(root: &Path, lang: Language) -> Result<ExitStatus, String> {
+    let mut child = Command::new("cargo")
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .args(["build", "--release", "--locked", "--offline"])
+        .spawn()
+        .map_err(|error| {
+            let reason = lang.text(
+                "Could not start Cargo. Install stable Rust and the Windows linker, then run Easy Setup again.",
+                "Impossibile avviare Cargo. Installa Rust stabile e il linker Windows, poi riprova Easy Setup.",
+            );
+            format!("{reason} ({error})")
+        })?;
+    let start = Instant::now();
+    let mut next = STATUS_HEARTBEAT;
+    report(SetupStage::Compile, lang, None);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{} ({error})",
+                    lang.text(
+                        "Could not check the Rust build.",
+                        "Impossibile verificare lo stato della compilazione Rust."
+                    )
+                ));
+            }
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= next {
+            report(SetupStage::Compile, lang, Some(elapsed));
+            next = elapsed + STATUS_HEARTBEAT;
+        }
+        thread::sleep(CARGO_POLL);
+    }
+}
 
 fn source_files() -> impl Iterator<Item = &'static str> {
     RELEASE_FILES.lines().filter(|name| {
@@ -69,7 +206,8 @@ fn check_copy(disc: &str) -> Result<crate::verify::Program, String> {
 }
 
 pub fn prepare(disc: &str) -> Result<(), String> {
-    println!("progress 0.1 Checking your copy");
+    let lang = Language::from_env();
+    report(SetupStage::Verify, lang, None);
     let program = check_copy(disc)?;
     let package = package_root().map_err(|e| e.to_string())?;
     let sources = source_contents(&package)
@@ -78,11 +216,11 @@ pub fn prepare(disc: &str) -> Result<(), String> {
     let root = workspace();
     let done = root.join("prepare.done");
     if binary(&root).is_file() && fs::read_to_string(&done).is_ok_and(|stamp| stamp == expected) {
-        println!("progress 1 Already built");
+        report(SetupStage::AlreadyBuilt, lang, None);
         return Ok(());
     }
 
-    println!("progress 0.2 Preparing the local build");
+    report(SetupStage::Stage, lang, None);
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     remove_if_present(&done)?;
     for (name, bytes) in sources {
@@ -94,7 +232,7 @@ pub fn prepare(disc: &str) -> Result<(), String> {
         fs::write(path, bytes).map_err(|e| e.to_string())?;
     }
 
-    println!("progress 0.3 Translating the disc locally");
+    report(SetupStage::Translate, lang, None);
     let src = root.join("src");
     let stamp = src.join("gen").join("stamp.txt");
     remove_if_present(&stamp)?;
@@ -112,19 +250,24 @@ pub fn prepare(disc: &str) -> Result<(), String> {
         );
     }
 
-    println!("progress 0.6 Building the native game with Rust");
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let status = Command::new("cargo")
-        .current_dir(&root)
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .args(["build", "--release", "--locked", "--offline"])
-        .status()
-        .map_err(|e| format!("Could not start Cargo: {e}. Install stable Rust and the Windows linker, then run Easy Setup again."))?;
-    if !status.success() || !binary(&root).is_file() {
-        return Err("The local Rust build failed. Check the setup log for details.".to_owned());
+    let status = run_cargo(&root, lang)?;
+    if !status.success() {
+        let reason = lang.text(
+            "The local Rust build failed. Check the setup log for details.",
+            "La compilazione Rust non è riuscita. Controlla il registro di Easy Setup.",
+        );
+        return Err(format!("{reason} ({status})"));
+    }
+    report(SetupStage::Finalize, lang, None);
+    if !binary(&root).is_file() {
+        return Err(lang.text(
+            "Cargo finished, but the game executable is missing. Check the setup log.",
+            "Cargo ha terminato, ma manca l'eseguibile del gioco. Controlla il registro di Easy Setup.",
+        ).to_owned());
     }
     fs::write(done, expected).map_err(|e| e.to_string())?;
-    println!("progress 1 Ready");
+    report(SetupStage::Ready, lang, None);
     Ok(())
 }
 
@@ -164,6 +307,62 @@ fn remove_if_present(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_active_setup_stage_is_indeterminate() {
+        let stages = [
+            SetupStage::Verify,
+            SetupStage::Stage,
+            SetupStage::Translate,
+            SetupStage::Compile,
+            SetupStage::Finalize,
+        ];
+        for (i, stage) in stages.into_iter().enumerate() {
+            for lang in [Language::English, Language::Italian] {
+                assert!(stage
+                    .line(lang, None)
+                    .starts_with(&format!("progress 0 {}/5 ", i + 1)));
+            }
+        }
+    }
+
+    #[test]
+    fn cargo_reports_only_elapsed_time_not_percent_or_remaining_time() {
+        assert_eq!(
+            SetupStage::Compile.line(Language::English, Some(Duration::from_secs(125))),
+            "progress 0 4/5 Build with Rust in progress (elapsed: 2:05)"
+        );
+        assert_eq!(
+            SetupStage::Compile.line(Language::Italian, Some(Duration::from_secs(7))),
+            "progress 0 4/5 Compilazione con Rust in corso (trascorsi: 0:07)"
+        );
+    }
+
+    #[test]
+    fn setup_reports_done_only_at_verified_success_or_cache_hit() {
+        assert_eq!(
+            SetupStage::AlreadyBuilt.line(Language::Italian, None),
+            "progress 1 Already built"
+        );
+        assert_eq!(
+            SetupStage::Ready.line(Language::English, None),
+            "progress 1 Ready"
+        );
+        assert_eq!(
+            SetupStage::Ready.line(Language::Italian, None),
+            "progress 1 Pronto"
+        );
+    }
+
+    #[test]
+    fn locale_uses_italian_when_requested_and_falls_back_to_english() {
+        for value in ["it", "it_IT.UTF-8", "IT-it"] {
+            assert_eq!(Language::from_locale(value).text("en", "it"), "it");
+        }
+        for value in ["", "C", "en_US.UTF-8", "itinerary"] {
+            assert_eq!(Language::from_locale(value).text("en", "it"), "en");
+        }
+    }
 
     #[test]
     fn sdk_accepts_no_unverified_or_alternate_disc() {

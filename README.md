@@ -111,6 +111,16 @@ Il setup verifica `1ST_READ.BIN`, traduce e compila con il toolchain Rust
 stabile già installato, incluso il linker Windows. Non installa Rust
 automaticamente e non richiede privilegi da amministratore.
 
+Easy Setup mostra cinque fasi effettive: controllo copia, preparazione dei
+sorgenti, traduzione, compilazione Rust e verifica dell'eseguibile. Durante
+Cargo la barra del lavoro in corso resta indeterminata, senza percentuali o
+stime inventate. Ogni 20 secondi la fase di compilazione riporta il tempo
+trascorso. Il setup risulta pronto soltanto dopo compilazione, presenza
+dell'eseguibile e salvataggio dello stato. In caso di errore consulta il
+registro di Easy Setup. I messaggi di fase usano la lingua di processo
+(italiano o inglese); per una prova esplicita, imposta `SEGAGT_SETUP_LANG=it`
+oppure `SEGAGT_SETUP_LANG=en`.
+
 I file della build rimangono nel `cache/native-build` della cartella dati di
 RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
 la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
