@@ -26,34 +26,11 @@ verificata, e non va distribuito.
 > "Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non è affiliato
 > né approvato da SEGA. Vedi `NOTICE`.
 
-## Stato del boot nativo
+## Stato della ricompilazione
 
-**16 dicembre 2026: il gioco originale non è ancora giocabile.** Nell'ultima prova
-di sviluppo con la copia PAL (`sega-gt-eu-1.000`), la build Rust nativa ha superato
-il precedente arresto a `0x8C0B083E`. Il boot senza fallback all'interprete ha
-raggiunto il limite del test a 60.000.002 istruzioni SH-4, con PC a `0x8C19402C`.
+![Curvafaro: 3.995 Routine Rust in tabella, 49.000 Indirizzi SH-4 unici in tabella, 6 Trasferimenti DMA al TA](assets/progress.svg)
 
-Tre richieste DMA raggiungono il Tile Accelerator e accodano sei pacchetti.
-Le richieste corrispondono a Flycast per PC, indirizzi, lunghezza e DMAOR.
-La quarta richiesta vista in Flycast (PC `0x8C1A41AA`, SAR2 `0xACE0BF20`) non
-compare nel budget Rust; non è una richiesta osservata e respinta. Non sono
-stati verificati `STARTRENDER`, un fotogramma originale, il menu o una gara.
-
-La prova PAL scrive `SPG_HBLANK_INT=0x03450000`: modo 0, comparatore sulla
-riga 0. Il runtime generava HBlank anche su righe non richieste. Sul ramo
-`fix/pal-hblank` due regressioni coprono il comparatore e la coincidenza
-HBlank/VBlank; `rustc --edition 2021 --test src/dc/mem.rs` passa 7 test.
-L'effetto sul boot PAL va ancora verificato: l'errore del timer non è
-dimostrato come causa del quarto DMA assente.
-
-
-I tick video e i test sintetici non contano come fotogrammi del gioco originale.
-Il profilo Easy Setup qui sotto è per lo sviluppo; nessuna release giocabile è pubblicata.
-
-**Per chi mantiene il progetto:** aggiornare questo README quando si verifica
-un traguardo o cambiano le istruzioni di compilazione e avvio. Prima del push,
-controllare che le modifiche e i commit in uscita non contengano dati personali
-o materiale derivato dal gioco.
+La build diagnostica PAL contiene **3.995 routine Rust** referenziate da **49.000 indirizzi SH‑4 unici** nelle tabelle generate. La prova in modalità nativa stretta ha eseguito **68.520.483 istruzioni**, con **6 trasferimenti DMA al Tile Accelerator** e una scrittura `STARTRENDER`, prima di fermarsi sul blocco AOT mancante `0x8C1AA85C`. Non è stata verificata la presentazione di un fotogramma, né il menu. I conteggi non misurano la percentuale del gioco tradotta.
 
 ## Compilare
 
