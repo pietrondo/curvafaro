@@ -32,6 +32,14 @@ verificata, e non va distribuito.
 
 La build diagnostica PAL contiene **3.995 routine Rust** referenziate da **49.000 indirizzi SH‑4 unici** nelle tabelle generate. La prova in modalità nativa stretta ha eseguito **68.520.483 istruzioni**, con **6 trasferimenti DMA al Tile Accelerator** e una scrittura `STARTRENDER`, prima di fermarsi sul blocco AOT mancante `0x8C1AA85C`. Non è stata verificata la presentazione di un fotogramma, né il menu. I conteggi non misurano la percentuale del gioco tradotta.
 
+**Cosa manca al rilascio**
+
+1. Presentare il primo fotogramma originale e rendere utilizzabile il menu.
+2. Completare una gara e verificare grafica, audio e comandi rispetto all'originale.
+3. Verificare la progressione, i salvataggi e l'installazione da zero su Windows e Linux.
+
+Una data di rilascio non è ancora stimabile: il boot non ha raggiunto il menu.
+
 ## Compilare
 
 Serve Rust stabile (testato con 1.95). Nessuna dipendenza esterna.
