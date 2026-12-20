@@ -73,12 +73,12 @@ progetto: viene letto a runtime.
 | `--disc <file>` | usa quella copia del gioco |
 | `--verify-disc` | elenca il disco e identifica `1ST_READ.BIN` con SHA‑256 |
 | `--prepare [--max N]` | traduce il codice SH‑4 in `src/gen/` (poi compila con `cargo build --release`) |
-| `--boot <N> [--native]` | esegue N istruzioni e stampa lo stato del boot |
+| `--boot <N> [--native]` | avvio diagnostico fino a N istruzioni: contatori TA e richiesta render, senza presentare il video |
 | `--trace <N> --every M --trace-out f` | traccia di regressione (PC, registri, RAM, frame) |
 | `--check-trace f` | confronta con un riferimento della stessa copia |
 | `--audit-release [dir]` | controllo di pubblicazione: elenco file ammessi e storia git |
-| `--screenshot <png>` | avvia, disegna ~120 frame, salva il PNG ed esce senza prendere il focus |
-| `--self-test <json>` | avvia come un giocatore, misura movimento/azione/HUD, scrive l'esito |
+| `--screenshot <png>` | salva il pannello diagnostico, non un fotogramma originale del gioco |
+| `--self-test <json>` | controlla avvio e gara di pratica separata; non verifica il video originale |
 | `--disasm <0xaddr>`, `--scan-thunks`, `--diff-test` | strumenti di analisi del codice SH‑4 |
 
 Su Linux la finestra non è ancora disegnata (backend grafico mancante): tutti gli altri
