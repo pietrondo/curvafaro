@@ -111,3 +111,4 @@
 8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c0b082e	Confirmed slot zero target of the PAL BRAF table.
 8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c181e10	Observed PAL callback from the indirect call at 0x8c1836fc.
 8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1482ca	Observed PAL callback from the indirect call at 0x8c14aab6.
+8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33	P1	0x8c1aa85c	Indirect call target at 0x8c1aa9fc observed in the PAL boot.
