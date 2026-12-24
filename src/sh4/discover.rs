@@ -93,19 +93,58 @@ fn empty_literal_facts() -> LiteralFacts {
     std::array::from_fn(|_| BTreeSet::new())
 }
 
+/// True when the instruction leaves `reg` untouched, so a literal target
+/// held in it is still valid afterwards. Every opcode is classified by the
+/// general-purpose registers it really writes: an opcode missing from this
+/// list would drop every pending literal target.
 fn preserves_literal_reg(insn: &Insn, reg: u8) -> bool {
     match insn.op {
-        Op::MovLLoadPc | Op::MovWLoadPc => insn.n != reg,
-        Op::MovLLoadDisp
-        | Op::MovLStoreDec
-        | Op::MovBLoadRn
-        | Op::MovWLoadRn
-        | Op::MovLLoadRn => insn.n != reg,
-        // These memory operations do not update a GPR.
-        Op::MovLStoreRn | Op::MovLStoreDisp => true,
-        Op::MovA => reg != 0,
+        // Writes one destination register.
         Op::MovReg | Op::MovImm | Op::AddImm | Op::Add => insn.n != reg,
-        // FPU operations leave GPRs unchanged except address-update forms.
+        Op::MovLLoadPc | Op::MovWLoadPc | Op::MovLLoadDisp | Op::MovBLoadRn
+        | Op::MovWLoadRn | Op::MovLLoadRn => insn.n != reg,
+        Op::MovBLoadInc | Op::MovWLoadInc | Op::MovLLoadInc => insn.n != reg && insn.m != reg,
+        Op::MovBLoadR0 | Op::MovWLoadR0 | Op::MovLLoadR0 => insn.n != reg,
+        Op::MovBLoadDispR0 | Op::MovWLoadDispR0 => reg != 0,
+        Op::MovBLoadGbr | Op::MovWLoadGbr | Op::MovLLoadGbr => reg != 0,
+        Op::MovBStoreDec | Op::MovWStoreDec | Op::MovLStoreDec => insn.n != reg,
+        Op::MovA => reg != 0,
+        // Writes R0 only.
+        Op::And | Op::AndB | Op::Or | Op::OrB | Op::Xor | Op::XorB | Op::Tas => reg != 0,
+        Op::AndImm | Op::OrImm | Op::XorImm => reg != 0,
+        // Writes R0 and R1.
+        Op::Addc | Op::Addv | Op::Sub | Op::Subc | Op::Subv | Op::Neg | Op::Negc
+        | Op::Not | Op::Extsb | Op::Extsw | Op::Extub | Op::Extuw | Op::SwapB
+        | Op::SwapW | Op::MulL | Op::MulsW | Op::MuluW | Op::DmulsL | Op::DmuluL
+        | Op::MacL | Op::MacW | Op::Div0s | Op::Div0u | Op::Div1 | Op::Shll
+        | Op::Shlr | Op::Shll2 | Op::Shlr2 | Op::Shll8 | Op::Shlr8 | Op::Shll16
+        | Op::Shlr16 | Op::Shal | Op::Shar | Op::Rotl | Op::Rotr | Op::Rotcl
+        | Op::Rotcr | Op::Shad | Op::Shld => reg != 0 && reg != 1,
+        Op::Xtrct => reg != 1 && reg != 2,
+        // Stores, tests, comparisons, branches and system instructions write
+        // no general-purpose register.
+        Op::MovLStoreRn | Op::MovLStoreDisp | Op::MovBStoreRn | Op::MovWStoreRn
+        | Op::MovBStoreDispR0 | Op::MovWStoreDispR0 | Op::MovBStoreGbr
+        | Op::MovWStoreGbr | Op::MovLStoreGbr | Op::MovBStoreR0 | Op::MovWStoreR0
+        | Op::MovLStoreR0 | Op::Tst | Op::TstImm | Op::TstB | Op::CmpEq
+        | Op::CmpGe | Op::CmpGt | Op::CmpHi | Op::CmpHs | Op::CmpStr | Op::CmpEqImm
+        | Op::CmpPl | Op::CmpPz | Op::Dt | Op::Bra | Op::Bsr | Op::Bt | Op::Bf
+        | Op::BtS | Op::BfS | Op::Jmp | Op::Jsr | Op::Braf | Op::Bsrf | Op::Rts
+        | Op::Rte | Op::LdcSr | Op::LdcGbr | Op::LdcVbr | Op::LdcSsr | Op::LdcSpc
+        | Op::LdcDbr | Op::LdcBank | Op::LdcLSr | Op::LdcLGbr | Op::LdcLVbr
+        | Op::LdcLSsr | Op::LdcLSpc | Op::LdcLSgr | Op::LdcLDbr | Op::LdcLBank
+        | Op::StcSr | Op::StcGbr | Op::StcVbr | Op::StcSsr | Op::StcSpc
+        | Op::StcSgr | Op::StcDbr | Op::StcBank | Op::StcLSr | Op::StcLGbr
+        | Op::StcLVbr | Op::StcLSsr | Op::StcLSpc | Op::StcLSgr
+        | Op::StcLBank | Op::StsLDbr | Op::LdsLDbr | Op::LdsMach | Op::LdsMacl
+        | Op::LdsPr | Op::LdsFpul | Op::LdsFpscr | Op::LdsLMach | Op::LdsLMacl
+        | Op::LdsLPr | Op::LdsLFpul | Op::LdsLFpscr | Op::StsMach | Op::StsMacl
+        | Op::StsPr | Op::StsFpul | Op::StsFpscr | Op::StsLMach | Op::StsLMacl
+        | Op::StsLPr | Op::StsLFpul | Op::StsLFpscr | Op::Clrt | Op::Sett
+        | Op::Clrs | Op::Sets | Op::Clrmac | Op::Nop | Op::Sleep | Op::Ldtlb
+        | Op::Synco | Op::Pref | Op::Ocbi | Op::Ocbp | Op::Ocbwb | Op::Icbi
+        | Op::Movca | Op::Movua | Op::Trapa | Op::Movt => true,
+        // FPU operations leave GPRs unchanged except the address-update forms.
         Op::FmovLoadInc => insn.m != reg,
         Op::FmovStoreDec => insn.n != reg,
         Op::Fadd | Op::Fsub | Op::Fmul | Op::Fdiv | Op::FcmpEq | Op::FcmpGt
@@ -113,8 +152,7 @@ fn preserves_literal_reg(insn: &Insn, reg: u8) -> bool {
         | Op::FmovReg | Op::Fldi0 | Op::Fldi1 | Op::Flds | Op::Fsts | Op::Float
         | Op::Ftrc | Op::Fneg | Op::Fabs | Op::Fsqrt | Op::Fsrra | Op::Fmac
         | Op::Fipr | Op::Ftrv | Op::Fsca | Op::Fcnvds | Op::Fcnvsd | Op::Frchg
-        | Op::Fschg | Op::Fpchg | Op::Tst | Op::CmpEq | Op::CmpHs | Op::CmpHi
-        | Op::CmpGe | Op::CmpGt | Op::CmpPz | Op::CmpPl | Op::Nop => true,
+        | Op::Fschg | Op::Fpchg => true,
         // Do not infer preservation across unmodelled GPR writes.
         _ => false,
     }
@@ -188,9 +226,14 @@ fn block_literal_facts(image: &[u8], base: u32, function: &Function) -> Vec<Opti
                 }
             }
             End::Call { ret, .. } | End::CallReg { ret, .. } => {
-                // A callee may clobber any GPR; preserve no literal fact past it.
+                // SH-4 ABI: R8-R14 are callee-saved, so a literal target held in
+                // one of them still holds after the call. R0-R7 are
+                // caller-saved and do not survive it.
+                for reg in 0..8 {
+                    out[reg].clear();
+                }
+                out[15].clear();
                 edges.push(*ret);
-                out = empty_literal_facts();
             }
             End::Fallthrough { next } => edges.push(*next),
             End::Indirect { .. }
@@ -227,6 +270,79 @@ fn nop() -> Insn {
         d: 0,
         raw: 0x0009,
     }
+}
+
+/// Recognizes the narrow SH-4 bounded switch shape used by a signed word table:
+/// `cmp/hs` + `bf`, `shll`, `mova`, indexed `mov.w`, then `braf @r0`.
+/// The bound is loaded from a PC-relative word; arbitrary BRAF values are not
+/// scanned or guessed.
+fn bounded_braf_table_targets(image: &[u8], base: u32, pc: u32, reg: u8) -> Vec<u32> {
+    if reg != 0 {
+        return Vec::new();
+    }
+    let insn_at = |delta: u32| {
+        let address = pc.checked_sub(delta)?;
+        Some(decode(word_at(image, address, base)?, address))
+    };
+
+    let Some(load_index) = insn_at(2) else { return Vec::new() };
+    let Some(load_table) = insn_at(4) else { return Vec::new() };
+    let Some(move_index) = insn_at(6) else { return Vec::new() };
+    let Some(scale_index) = insn_at(8) else { return Vec::new() };
+    let Some(guard) = insn_at(14) else { return Vec::new() };
+    let Some(compare) = insn_at(16) else { return Vec::new() };
+    let Some(load_bound) = insn_at(18) else { return Vec::new() };
+
+    if load_index.op != Op::MovWLoadR0
+        || load_index.n != 0
+        || load_table.op != Op::MovA
+        || move_index.op != Op::MovReg
+        || move_index.m != 0
+        || move_index.n != load_index.m
+        || scale_index.op != Op::Shll
+        || scale_index.n != 0
+        || guard.op != Op::Bf
+        || guard.d as u32 != pc.wrapping_sub(8)
+        || compare.op != Op::CmpHs
+        || compare.n != 0
+        || compare.m != load_bound.n
+        || load_bound.op != Op::MovWLoadPc
+    {
+        return Vec::new();
+    }
+
+    let Some(count) = word_at(image, load_bound.d as u32, base).map(|bound| bound as i16) else {
+        return Vec::new();
+    };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let count = count as usize;
+    if count > image.len() / 2 {
+        return Vec::new();
+    }
+    let table = load_table.d as u32;
+    let Some(table_offset) = table.checked_sub(base).map(|offset| offset as usize) else {
+        return Vec::new();
+    };
+    let Some(table_end) = count
+        .checked_mul(2)
+        .and_then(|byte_len| table_offset.checked_add(byte_len))
+    else {
+        return Vec::new();
+    };
+    if image.get(table_offset..table_end).is_none() {
+        return Vec::new();
+    }
+    let branch_base = pc.wrapping_add(4);
+    (0..count)
+        .filter_map(|index| {
+            let slot = table.checked_add((index as u32).checked_mul(2)?)?;
+            let offset = word_at(image, slot, base)? as i16 as i32;
+            let target = branch_base.wrapping_add(offset as u32);
+            code_address(image, base, target).then_some(target)
+        })
+        .collect()
 }
 
 /// Costruisce i blocchi di una funzione a partire dal suo ingresso.
@@ -312,7 +428,12 @@ pub fn build_function(image: &[u8], base: u32, entry: u32, max_blocks: usize) ->
                     delay,
                 },
                 Op::Jmp => End::Indirect { reg: insn.n, delay },
-                Op::Braf => End::Braf { reg: insn.n, base: addr.wrapping_add(4), delay },
+                Op::Braf => {
+                    for target in bounded_braf_table_targets(image, base, addr, insn.n) {
+                        queue.push_back(target);
+                    }
+                    End::Braf { reg: insn.n, base: addr.wrapping_add(4), delay }
+                }
                 Op::Rts => End::Return {
                     delay,
                     from_exception: false,
@@ -454,6 +575,105 @@ mod tests {
     }
 
     #[test]
+    fn braf_discovery_adds_bounded_switch_targets_and_call_continuations() {
+        // A guarded two-entry switch: CMP/HS + BF bounds the index, then the
+        // code scales it, loads a signed word offset, and dispatches via BRAF.
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0; BF below is taken for index < bound
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC704; // MOVA BASE+0x20,R0
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 2; // table bound
+        words[16] = 0x001A; // BASE+0x16 -> BASE+0x30
+        words[17] = 0x002A; // BASE+0x16 -> BASE+0x40
+        words[24] = 0x420B; // first case: JSR @R2
+        words[25] = 0x0009; // delay slot
+        words[26] = 0x000B; // post-call continuation: RTS
+        words[27] = 0x0009; // delay slot
+        words[32] = 0x6333; // second case: MOV R3,R3
+        words[33] = 0x000B; // RTS
+        words[34] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        let has_block = |addr| function.blocks.iter().any(|block| block.addr == addr);
+        assert!(has_block(BASE + 0x30), "first table case must be discovered");
+        assert!(has_block(BASE + 0x34), "JSR continuation must be discovered");
+        assert!(has_block(BASE + 0x40), "second table case must be discovered");
+    }
+
+    #[test]
+    fn braf_discovery_rejects_non_positive_signed_switch_bound() {
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; signed bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC704; // MOVA BASE+0x20,R0
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 0xFFFF; // MOV.W sign-extends this to -1, not a 65535-entry table
+        words[16] = 0x001A; // Would target BASE+0x30 if misread as unsigned
+        words[24] = 0x000B; // RTS at the misleading table target
+        words[25] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x30),
+            "a non-positive signed bound must not enumerate table entries"
+        );
+    }
+
+    #[test]
+    fn braf_discovery_rejects_switch_table_truncated_after_valid_entry() {
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0x910A; // MOV.W @(PC,disp),R1; bound literal at BASE+0x18
+        words[1] = 0x3012; // CMP/HS R1,R0
+        words[2] = 0x8B01; // BF BASE+0x0A (switch dispatch)
+        words[3] = 0xA023; // BRA BASE+0x50 (out-of-range path)
+        words[4] = 0x0009; // BRA delay slot
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0,R1
+        words[7] = 0xC711; // MOVA BASE+0x54,R0 (table has only two words left)
+        words[8] = 0x001D; // MOV.W @(R0,R1),R0
+        words[9] = 0x0023; // BRAF @R0; target base = BASE+0x16
+        words[10] = 0x0009; // delay slot
+        words[12] = 3; // declares three entries, but only two table words remain
+        words[24] = 0x000B; // first valid entry would target this case
+        words[25] = 0x0009; // delay slot
+        words[32] = 0x000B; // second valid entry would target this case
+        words[33] = 0x0009; // delay slot
+        words[40] = 0x000B; // out-of-range path RTS
+        words[41] = 0x0009; // delay slot
+        words[42] = 0x001A; // first available table word -> BASE+0x30
+        words[43] = 0x002A; // second available table word -> BASE+0x40
+
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x30),
+            "a truncated table must not enqueue even its valid first entry"
+        );
+        assert!(
+            !function.blocks.iter().any(|block| block.addr == BASE + 0x40),
+            "a truncated table must not enqueue its available prefix"
+        );
+    }
+
+    #[test]
     fn aot_discovery_translates_call_continuations_after_delay_slots() {
         for call in [0xB002, 0x420B] {
             let data = image(&[call, 0x0009, 0x000B, 0x0009, 0x000B, 0x0009]);
@@ -547,6 +767,32 @@ mod tests {
     }
 
     #[test]
+    fn aot_discovery_keeps_call_target_across_and_imm_on_r0() {
+        // The PAL caller loads its JSR target into R3, then updates R0 with
+        // MOV.L/ADD/AND before JSR @R3. AND #imm only writes R0.
+        let target = BASE + 0x40;
+        let mut words = vec![0x0009; 34];
+        words[0] = 0xD307; // MOV.L @(disp,PC),R3; literal at BASE+0x20
+        words[1] = 0x60E2; // MOV.L @R14,R0
+        words[2] = 0x7001; // ADD #1,R0
+        words[3] = 0xC901; // AND #1,R0
+        words[4] = 0x22D2; // MOV.L R2,@R13
+        words[5] = 0x430B; // JSR @R3
+        words[6] = 0x6403; // delay slot: MOV R0,R4
+        words[7] = 0x000B; // continuation: RTS
+        words[8] = 0x0009;
+        words[16] = target as u16;
+        words[17] = (target >> 16) as u16;
+        words[32] = 0x000B; // target entry: RTS
+        words[33] = 0x0009;
+
+        let data = image(&words);
+        let functions = discover_from(&data, BASE, &[BASE], 10);
+        let entries: Vec<_> = functions.iter().map(|function| function.entry).collect();
+        assert_eq!(entries, [BASE, target]);
+    }
+
+    #[test]
     fn aot_discovery_follows_literal_call_past_unrelated_register_add() {
         // Sega GT loads the JSR target into R3, then adjusts other registers
         // before the call (including ADD R12,R2 at 0x8C16B372).
@@ -579,6 +825,70 @@ mod tests {
             .map(|function| function.entry)
             .collect();
         assert_eq!(entries, [BASE]);
+    }
+    #[test]
+    fn aot_discovery_keeps_literal_target_across_an_immediate_compare() {
+        // Sega GT at 0x8C16B56C loads a callback into R11, compares R8 with an
+        // immediate and branches; the comparison must not drop the pending
+        // target, or JSR @R11 at 0x8C16B596 stays untranslated.
+        const CALLER: u32 = 0x8C16_B560;
+        const TARGET: u32 = 0x8C16_B64C;
+
+        let mut words = vec![0x0009u16; 10];
+        words[0] = 0xDB3E; // MOV.L @(disp,PC),R11 -> literal slot at CALLER + 0xFC
+        words[2] = 0x8801; // CMP/EQ #1,R8
+        words[3] = 0x8902; // BT to the JSR block at CALLER + 0x0E
+        words[4] = 0xE700; // delay slot: MOV #0,R7
+        words[5] = 0x000B; // fallthrough path: RTS
+        words[7] = 0x4B0B; // JSR @R11
+        words[9] = 0x000B; // RTS
+        words.resize(0x76, 0x0009);
+        words.extend([0x000B, 0x0009]); // valid code at the target
+        words.resize(0x7E, 0x0009);
+        words.extend([0xB64C, 0x8C16]); // literal target
+        words.resize(0x82, 0x0009);
+
+        let entries: Vec<_> = discover(&image(&words), CALLER, CALLER, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert!(entries.contains(&TARGET), "{entries:?}");
+    }
+
+    #[test]
+    fn aot_discovery_keeps_callee_saved_literal_target_across_a_call() {
+        // Sega GT at 0x8C16B56C loads a callback into R11, calls another
+        // function, then uses JSR @R11. R11 is callee-saved in the SH-4 ABI,
+        // so the target survives the call; a caller-saved register does not.
+        const CALLER: u32 = 0x8C19_4200;
+        const TARGET: u32 = 0x8C19_42EC;
+
+        fn caller_image(load: u16, call: u16) -> Vec<u8> {
+            let mut words = vec![0x0009u16; 8];
+            words[0] = load; // MOV.L @(disp,PC),Rn -> literal slot at CALLER + 0xFC
+            words[2] = 0x4C0B; // JSR @R12; the callee may clobber R0-R7 only
+            words[4] = call; // JSR @Rn
+            words[6] = 0x000B; // RTS
+            words.resize(0x76, 0x0009);
+            words.extend([0x000B, 0x0009]); // valid code at the target
+            words.resize(0x7E, 0x0009);
+            words.extend([0x42EC, 0x8C19]); // literal target
+            words.resize(0x82, 0x0009);
+            image(&words)
+        }
+
+        let entries: Vec<_> = discover(&caller_image(0xDB3E, 0x4B0B), CALLER, CALLER, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert!(entries.contains(&TARGET), "{entries:?}");
+
+        // R0 is caller-saved: the same shape must not keep the target.
+        let entries: Vec<_> = discover(&caller_image(0xD03E, 0x400B), CALLER, CALLER, 10)
+            .into_iter()
+            .map(|function| function.entry)
+            .collect();
+        assert!(!entries.contains(&TARGET), "{entries:?}");
     }
 
     #[test]

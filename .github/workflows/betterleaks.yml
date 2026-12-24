@@ -1,0 +1,23 @@
+name: Betterleaks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Scan git history for secrets
+        run: |
+          go install github.com/betterleaks/betterleaks/v2@latest
+          "$(go env GOPATH)/bin/betterleaks" git . --config .betterleaks.toml --redact --no-banner

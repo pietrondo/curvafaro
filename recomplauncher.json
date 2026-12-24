@@ -1,0 +1,22 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "pietrondo/recomp-gt",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own Sega GT disc image for the Dreamcast (.nrg tested, .iso untested). The verified copy is revision sega-gt-eu-1.000.",
+      "formats": [{ "type": "file", "extensions": ["nrg", "iso"] }],
+      "check": { "iso9660": "1ST_READ.BIN" }
+    }
+  ],
+  "prepare": {
+    "program": ["segagt.exe", "usr/bin/segagt"],
+    "args": ["--setup", "--disc", "{input:game}"],
+    "label": "Checking your copy"
+  },
+  "start": {
+    "program": ["segagt.exe", "usr/bin/segagt"],
+    "args": ["--disc", "{input:game}"]
+  }
+}

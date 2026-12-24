@@ -2,6 +2,7 @@
 # Ogni altro file e' vietato: dump, BIOS, asset SEGA, remake Godot e codice
 # generato dal gioco (src/gen/) non devono mai comparire qui ne' nella storia.
 .gitignore
+CREDITS.md
 Cargo.lock
 Cargo.toml
 LICENSE
@@ -11,6 +12,7 @@ README.md
 RELEASE-ALLOWLIST.txt
 build.rs
 mechanics.json
+recomplauncher.json
 src/boot.rs
 src/canvas.rs
 src/canvas_sw.rs
@@ -20,9 +22,11 @@ src/dc/fpu.rs
 src/dc/mem.rs
 src/dc/mod.rs
 src/disc.rs
+src/font.rs
 src/game.rs
 src/gen.rs
 src/main.rs
+src/mechanics.rs
 src/png.rs
 src/sh4/decode.rs
 src/sh4/discover.rs
@@ -30,7 +34,12 @@ src/sh4/emit.rs
 src/sh4/mod.rs
 src/sha256.rs
 src/verify.rs
+src/view.rs
 src/win.rs
 src/win_stub.rs
 tools/audit-archive.ps1
 tools/audit-archive.sh
+tools/icon.png
+tools/package-release.ps1
+tools/package-release.sh
+tools/segagt.desktop

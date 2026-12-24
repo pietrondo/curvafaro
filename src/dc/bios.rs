@@ -24,6 +24,7 @@ pub struct GdromRequest {
     pub id: u32,
     pub code: u32,
     pub params: u32,
+    pub parameter_words: [u32; 6],
     pub done: bool,
     pub status: [u32; 4],
 }
@@ -279,7 +280,14 @@ impl Bios {
                     "GDROM_SEND_COMMAND id={id} codice=0x{code:02x} parametri=0x{params:08x} [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
                     words[0], words[1], words[2], words[3], words[4], words[5]
                 ));
-                self.requests.push(GdromRequest { id, code, params, done: false, status: [0; 4] });
+                self.requests.push(GdromRequest {
+                    id,
+                    code,
+                    params,
+                    parameter_words: words[..6].try_into().expect("six GD-ROM words"),
+                    done: false,
+                    status: [0; 4],
+                });
                 cpu.r[0] = id;
             }
             1 => {
@@ -312,8 +320,8 @@ impl Bios {
                     .map(|(i, _)| i)
                     .collect();
                 for i in pending {
-                    let (code, params) = (self.requests[i].code, self.requests[i].params);
-                    self.run_gdrom_command(cpu, disc, code, params);
+                    let request = &self.requests[i];
+                    self.run_gdrom_command(cpu, disc, request.code, request.parameter_words);
                     self.requests[i].done = true;
                 }
             }
@@ -332,11 +340,13 @@ impl Bios {
     }
 
     /// Esegue un comando del GD-ROM.
-    fn run_gdrom_command(&mut self, cpu: &mut Cpu, disc: &mut Disc, code: u32, params: u32) {
-        let mut words = [0u32; 6];
-        for (i, w) in words.iter_mut().enumerate() {
-            *w = cpu.mem.read32(params.wrapping_add((i as u32) * 4));
-        }
+    fn run_gdrom_command(
+        &mut self,
+        cpu: &mut Cpu,
+        disc: &mut Disc,
+        code: u32,
+        words: [u32; 6],
+    ) {
         self.note(format!(
             "esecuzione comando GDROM 0x{code:02x}: [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
             words[0], words[1], words[2], words[3], words[4], words[5]
@@ -369,12 +379,45 @@ impl Bios {
                     "GDROM READ ok: FAD 0x{fad:08x} ({count} settori) -> 0x{dest:08x}"
                 ));
             }
-            // TOC e informazioni sessione: il gioco li usa per trovare l'area
-            // ad alta densità; su questa copia la geometria è nota.
-            0x18 | 0x28 => {
+            // TOC and session information: this copy's geometry is known.
+            0x18 => {
                 self.note(format!("GDROM comando 0x{code:02x} accettato"));
             }
+            0x28 => self.note("GDROM 0x28 payload unsupported; destination left untouched".into()),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gdrom_get_version_uses_parameters_captured_at_send_time_and_leaves_unknown_payload_untouched() {
+        let disc_path = std::env::temp_dir().join(format!("segagt-empty-{}.nrg", std::process::id()));
+        std::fs::write(&disc_path, []).unwrap();
+        let mut disc = Disc::open(disc_path.to_str().unwrap()).unwrap();
+        let mut cpu = Cpu::new();
+        let mut bios = Bios::new();
+        let params = 0x8C00_F000;
+        let destination = 0x8C00_F100;
+        cpu.mem.write32(params, destination);
+        cpu.mem.write32(params + 4, 0x1122_3344);
+        cpu.mem.write32(params + 8, 0x5566_7788);
+        cpu.mem.write32(destination, 0xA5A5_5A5A);
+
+        cpu.r[4] = 0x28;
+        cpu.r[5] = params;
+        bios.gdrom(&mut cpu, &mut disc, 0);
+        for offset in (0..24).step_by(4) {
+            cpu.mem.write32(params + offset, 0xDEAD_BEEF);
+        }
+        bios.gdrom(&mut cpu, &mut disc, 2);
+
+        assert_eq!(cpu.mem.read32(destination), 0xA5A5_5A5A);
+        assert_eq!(cpu.mem.read32(params), 0xDEAD_BEEF);
+        assert!(bios.log.iter().any(|entry| entry.contains("GDROM 0x28 payload unsupported")));
+        assert_eq!(bios.requests[0].status, [0; 4]);
     }
 }

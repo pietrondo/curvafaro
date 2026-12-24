@@ -80,7 +80,7 @@ impl Game {
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
     /// dalla RAM o se resta bloccato in un ciclo stretto.
     pub fn run(&mut self, max_steps: u64) {
-        self.run_mode(max_steps, false, false)
+        self.run_mode(max_steps, false)
     }
 
     /// Esecuzione con blocchi tradotti. Refuse to call this native execution
@@ -106,10 +106,10 @@ impl Game {
             }
         }
         self.cpu.aot_fault = None;
-        self.run_mode(max_steps, true, true)
+        self.run_mode(max_steps, true)
     }
 
-    fn run_mode(&mut self, max_steps: u64, native: bool, fallback: bool) {
+    fn run_mode(&mut self, max_steps: u64, native: bool) {
         let start_steps = self.cpu.steps;
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
@@ -154,6 +154,32 @@ impl Game {
                 }
             }
             let pc = self.cpu.pc;
+            if std::env::var_os("SEGAGT_IRQ_PROBE").is_some() {
+                match pc {
+                    0x8C14_6E0C => println!(
+                        "IRQ_RETURN pc=0x{pc:08x} sr=0x{:08x} ssr=0x{:08x} rb={} r0=0x{:08x} r15=0x{:08x}",
+                        self.cpu.sr, self.cpu.ssr, self.cpu.rb, self.cpu.r[0], self.cpu.r[15]
+                    ),
+                    0x8C01_259E => println!(
+                        "IRQ_SAVE pc=0x{pc:08x} r0=0x{:08x} sp=0x{:08x}",
+                        self.cpu.r[0], self.cpu.r[15]
+                    ),
+                    0x8C01_25AE => {
+                        let sp = self.cpu.r[15];
+                        let sp4 = self.cpu.mem.read32(sp.wrapping_add(4));
+                        println!(
+                            "IRQ_DISPATCH pc=0x{pc:08x} r0=0x{:08x} [sp+4]=0x{sp4:08x}",
+                            self.cpu.r[0]
+                        );
+                    }
+                    0x8C01_261C => println!(
+                        "IRQ_MINUS102 pc=0x{pc:08x} sr=0x{:08x} rb={} r0=0x{:08x}",
+                        self.cpu.sr, self.cpu.rb, self.cpu.r[0]
+                    ),
+                    0x8C14_9AA4 => println!("IRQ_RESET pc=0x{pc:08x}"),
+                    _ => {}
+                }
+            }
             if let Some(bp) = self.break_at {
                 if pc == bp {
                     self.stopped = Some(format!("punto di rottura a 0x{bp:08x}"));
@@ -189,11 +215,9 @@ impl Game {
                     }
                 }
                 None => {
-                    if native && !fallback {
-                        if let Some(reason) = untranslated_native_reason(native, pc) {
-                            self.stopped = Some(reason);
-                            return;
-                        }
+                    if let Some(reason) = untranslated_native_reason(native, pc) {
+                        self.stopped = Some(reason);
+                        return;
                     }
                     self.cpu.step();
                     self.cpu.mem.tick_video(1);
@@ -263,6 +287,28 @@ impl Game {
 #[cfg(test)]
 mod native_mode_tests {
     use super::untranslated_native_reason;
+
+    #[cfg(segagt_game_module)]
+    #[test]
+    fn native_dispatch_miss_does_not_execute_guest_nop() {
+        let pc = 0x8cff_fff0;
+        assert!(crate::gen::lookup(pc).is_none());
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.pc = pc;
+        cpu.mem.write16(pc, 0x0009);
+        let mut game = super::Game {
+            cpu, bios: crate::dc::bios::Bios::new(),
+            disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
+            entry: pc, program_sha256: env!("SEGAGT_GAME_STAMP").into(),
+            stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0,
+            events: Vec::new(), recent: Default::default(), bad_pr: None, sp_low: None,
+            hotspots: Default::default(), hotspot: false, break_at: None,
+        };
+        game.run_native(1);
+        assert_eq!(game.cpu.steps, 0);
+        assert_eq!(game.cpu.pc, pc);
+        assert_eq!(game.stopped, untranslated_native_reason(true, pc));
+    }
 
     #[test]
     fn native_runner_stops_instead_of_interpreting_untranslated_pc() {

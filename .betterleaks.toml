@@ -1,0 +1,18 @@
+title = "Sega GT recompiler"
+
+# Keep the upstream rules, but skip generated build output, generated SH-4
+# translation tables, captures and binary game assets.
+prefilter = '''
+matchesAny(attributes["path"], [
+  `(^|/)target/`,
+  `(^|/)src/gen/`,
+  `(^|/)shots/`,
+  `(^|/)graphify-out/`,
+  `(^|/)\.git/`,
+  `(^|/)--help$`,
+  `(?i)\.(?:png|jpe?g|gif|webp|ico|nrg|bin|iso|log|exe|dll|pdb|rlib|rmeta|o|obj|a|lib|zip|7z|gz|bz2|xz|mp4|mkv|wav|mp3)$`
+])
+'''
+
+[extend]
+useDefault = true

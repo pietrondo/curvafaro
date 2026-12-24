@@ -175,6 +175,10 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         Op::Extsw => format!("cpu.r[{n}] = cpu.r[{m}] as u16 as i16 as i32 as u32;"),
         Op::Extub => format!("cpu.r[{n}] = cpu.r[{m}] & 0xFF;"),
         Op::Extuw => format!("cpu.r[{n}] = cpu.r[{m}] & 0xFFFF;"),
+        Op::SwapB => format!(
+            "cpu.r[{n}] = ((cpu.r[{m}] & 0x00FF_00FF) << 8) | ((cpu.r[{m}] & 0xFF00_FF00) >> 8);"
+        ),
+        Op::SwapW => format!("cpu.r[{n}] = cpu.r[{m}].rotate_left(16);"),
         Op::StsLPr => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(4); cpu.mem.write32(cpu.r[{n}], cpu.pr);"
         ),
@@ -333,9 +337,10 @@ fn emit_block(b: &super::discover::Block, context_ops: bool, out: &mut String) {
         }
         End::Return { delay: d, from_exception: true } => {
             emit_control_begin(next_insn_pc, out);
+            out.push_str("cpu.sr = cpu.ssr;\ncpu.sync_bank();\n");
             delay(out, d);
             emit_control_end(out);
-            out.push_str("cpu.sr = cpu.ssr;\ncpu.mem.on_rte();\ncpu.pc = cpu.spc;\nreturn;\n");
+            out.push_str("cpu.mem.on_rte();\ncpu.pc = cpu.spc;\nreturn;\n");
         }
         End::Indirect { reg, delay: d } => {
             emit_control_begin(next_insn_pc, out);
@@ -413,9 +418,79 @@ mod tests {
     use crate::sh4::decode::{Insn, Op};
 
     #[test]
+    fn rte_restores_active_register_bank_before_returning_to_interrupted_code() {
+        let function = Function {
+            entry: 0x8C00_0600,
+            blocks: vec![Block {
+                addr: 0x8C00_0600,
+                insns: vec![],
+                // R0 is banked; R8 is not. This slot distinguishes whether
+                // the saved SR bank is active before the delay-slot executes.
+                end: End::Return {
+                    delay: Some(crate::sh4::decode::decode(0x6803, 0x8C00_0602)),
+                    from_exception: true,
+                },
+            }],
+        };
+        let generated = emit_function(&function);
+        let restore_sr = generated.find("cpu.sr = cpu.ssr;").unwrap();
+        let restore_bank = generated.find("cpu.sync_bank();").unwrap();
+        let delay_slot = generated.find("cpu.r[8] = cpu.r[0];").unwrap();
+        let return_to_guest = generated.find("cpu.pc = cpu.spc;").unwrap();
+        assert!(
+            restore_sr < restore_bank && restore_bank < delay_slot && delay_slot < return_to_guest,
+            "RTE must restore SR and the selected register bank before its delay slot, then resume guest code: {generated}"
+        );
+    }
+
+    #[test]
     fn lookup_maps_each_basic_block_to_its_owning_function() {
         let generated = lookup(&[(0x1000, 0x1000), (0x1004, 0x1000)]);
         assert!(generated.contains("0x1004 => Some(f_00001000)"));
+    }
+
+    #[test]
+    fn swapb_swaps_bytes_for_distinct_and_same_registers() {
+        let mut distinct = String::new();
+        let insn = crate::sh4::decode::decode(0x6318, 0x8C0C_AB46);
+        assert_eq!(insn.op, Op::SwapB);
+        emit_insn(&insn, 0x8C0C_AB46, true, &mut distinct);
+        assert!(
+            distinct.contains(
+                "cpu.r[3] = ((cpu.r[1] & 0x00FF_00FF) << 8) | ((cpu.r[1] & 0xFF00_FF00) >> 8);"
+            ),
+            "{distinct}"
+        );
+        assert!(!distinct.contains("aot_fault"), "{distinct}");
+
+        let mut same = String::new();
+        let insn = crate::sh4::decode::decode(0x6338, 0x8C0C_AB46);
+        assert_eq!(insn.op, Op::SwapB);
+        emit_insn(&insn, 0x8C0C_AB46, true, &mut same);
+        assert!(
+            same.contains(
+                "cpu.r[3] = ((cpu.r[3] & 0x00FF_00FF) << 8) | ((cpu.r[3] & 0xFF00_FF00) >> 8);"
+            ),
+            "{same}"
+        );
+        assert!(!same.contains("aot_fault"), "{same}");
+    }
+
+    #[test]
+    fn swapw_rotates_by_16_for_distinct_and_same_registers() {
+        let mut distinct = String::new();
+        let insn = crate::sh4::decode::decode(0x6319, 0x8C0C_AB46);
+        assert_eq!(insn.op, Op::SwapW);
+        emit_insn(&insn, 0x8C0C_AB46, true, &mut distinct);
+        assert!(distinct.contains("cpu.r[3] = cpu.r[1].rotate_left(16);"), "{distinct}");
+        assert!(!distinct.contains("aot_fault"), "{distinct}");
+
+        let mut same = String::new();
+        let insn = crate::sh4::decode::decode(0x6339, 0x8C0C_AB46);
+        assert_eq!(insn.op, Op::SwapW);
+        emit_insn(&insn, 0x8C0C_AB46, true, &mut same);
+        assert!(same.contains("cpu.r[3] = cpu.r[3].rotate_left(16);"), "{same}");
+        assert!(!same.contains("aot_fault"), "{same}");
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub fn diagnostic(
     for line in g.status_lines() {
         println!("{line}");
     }
+    println!("TA DMA transfers: {}, queued packets: {}, STARTRENDER: {:?}; presentation not tracked", g.cpu.mem.ta_dma_count, g.cpu.mem.ta_fifo.len(), g.cpu.mem.startrender_write);
     if let Some(a) = watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
         for (pc, value) in &g.watch_hits {

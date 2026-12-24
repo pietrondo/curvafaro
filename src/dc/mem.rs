@@ -11,10 +11,31 @@ use std::collections::HashMap;
 pub const RAM_SIZE: usize = 16 * 1024 * 1024;
 pub const VRAM_SIZE: usize = 8 * 1024 * 1024;
 pub const AICA_SIZE: usize = 2 * 1024 * 1024;
+const SB_C2DSTAT: u32 = 0xA05F_6800;
+const SB_C2DLEN: u32 = 0xA05F_6804;
+const SB_C2DST: u32 = 0xA05F_6808;
+const DMAC_SAR2: u32 = 0xFFA0_0020;
+const DMAC_DMATCR2: u32 = 0xFFA0_0028;
+const DMAC_CHCR2: u32 = 0xFFA0_002C;
+const DMAC_DMAOR: u32 = 0xFFA0_0040;
 /// P4 CPU-visible address of the SH-4 interrupt event register.
 pub const CCN_INTEVT_ADDRESS: u32 = 0xFF00_0028;
 const CCN_INTEVT_PHYSICAL: u32 = 0x1F00_0028;
 const CCN_INTEVT_MASK: u32 = 0x0000_0FFF;
+// SB_ISTNRM bits for opaque, opaque modifier, translucent,
+// translucent modifier, and punch-through completion, respectively.
+const TA_LIST_END_BITS: [u8; 5] = [7, 8, 9, 10, 21];
+
+/// TA command recognition sufficient for Sega GT's flat, untextured boot lists.
+/// Do not infer completion of unrecognized formats: words of the second half
+/// of a 64-byte parameter are payload, not a new PCW.
+#[derive(Clone, Copy)]
+enum BootTaState {
+    Disabled,
+    Idle,
+    List { list: u8, skip_vertex_tail: bool },
+    Unknown,
+}
 
 /// Controller Maple sul porto A. I bit dei tasti sono quelli della console
 /// (A=0x04, START=0x08, direzioni 0x10..0x80, Z=0x100, Y=0x200, X=0x400).
@@ -100,6 +121,13 @@ pub struct Memory {
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
+    /// TA packets accepted through SH-4 channel-2 DMA, in submission order.
+    pub ta_fifo: Vec<(u32, [u8; 32])>,
+    boot_ta: BootTaState,
+    pub ta_dma_count: u64,
+    pub dma_trace: bool,
+    /// Optional bounded trace of guest writes preceding channel-2 starts.
+    dma_setup_trace_remaining: usize,
 }
 
 /// Timing video: un frame dura `steps_per_frame` istruzioni; il vertical blank
@@ -115,18 +143,15 @@ pub struct Video {
     pub field: u32,
     pub spg_load: u32,
     pub spg_vblank_int: u32,
+    pub spg_hblank_int: u32,
     pub spg_vblank: u32,
     pub spg_control: u32,
     pub spg_revision: u32,
 }
 
-/// Cosa è successo avanzando il tempo video.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum VideoEvent {
-    VBlankIn,
-    VBlankOut,
-    HBlank,
-}
+const VIDEO_VBLANK_IN: u32 = 1 << 3;
+const VIDEO_VBLANK_OUT: u32 = 1 << 4;
+const VIDEO_HBLANK: u32 = 1 << 5;
 
 impl Video {
     pub fn new() -> Video {
@@ -144,6 +169,7 @@ impl Video {
             field: 0,
             spg_load: load,
             spg_vblank_int: 0x0015_0104,
+            spg_hblank_int: 0,
             spg_vblank: 0x0015_0104,
             spg_control: 0,
             spg_revision: 0,
@@ -165,7 +191,7 @@ impl Video {
     }
 
     fn line(&self) -> u32 {
-        ((self.position / self.steps_per_line) % self.lines()) as u32
+        (self.position / self.steps_per_line).min(self.lines() - 1) as u32
     }
 
     fn vsync(&self) -> bool {
@@ -175,8 +201,8 @@ impl Video {
         line >= start || line < end
     }
 
-    /// Avanza il tempo e restituisce il primo evento di sincronismo della linea.
-    pub fn tick(&mut self, steps: u64) -> Option<VideoEvent> {
+    /// Avanza il tempo e restituisce i bit Holly della nuova linea.
+    pub fn tick(&mut self, steps: u64) -> u32 {
         let before = self.line();
         self.position += steps;
         if self.position >= self.steps_per_frame {
@@ -186,19 +212,26 @@ impl Video {
         }
         let after = self.line();
         if after == before {
-            return None;
+            return 0;
         }
         let in_line = self.spg_vblank_int & 0x3FF;
         let out_line = (self.spg_vblank_int >> 16) & 0x3FF;
+        let hblank_mode = (self.spg_hblank_int >> 12) & 3;
+        let hblank_line = self.spg_hblank_int & 0x3FF;
+        let mut events = 0;
         if after == in_line {
             self.vblank = true;
-            Some(VideoEvent::VBlankIn)
-        } else if after == out_line {
-            self.vblank = false;
-            Some(VideoEvent::VBlankOut)
-        } else {
-            Some(VideoEvent::HBlank)
+            events |= VIDEO_VBLANK_IN;
         }
+        if after == out_line {
+            self.vblank = false;
+            events |= VIDEO_VBLANK_OUT;
+        }
+        // Mode 0 matches one scanline; mode 2 interrupts every scanline.
+        if hblank_mode == 2 || (hblank_mode == 0 && after == hblank_line) {
+            events |= VIDEO_HBLANK;
+        }
+        events
     }
 
     pub fn in_vblank(&self) -> bool {
@@ -253,6 +286,11 @@ impl Memory {
             spg_revision: 0,
             startrender_write: None,
             render_done_pending: false,
+            ta_fifo: Vec::new(),
+            boot_ta: BootTaState::Disabled,
+            ta_dma_count: 0,
+            dma_trace: std::env::var_os("SEGAGT_DMA_TRACE").is_some(),
+            dma_setup_trace_remaining: if std::env::var_os("SEGAGT_DMA_SETUP_TRACE").is_some() { 128 } else { 0 },
         }
     }
 
@@ -324,22 +362,133 @@ impl Memory {
                 if vblank == 0 { 0x0015_0104 } else { vblank },
                 control,
             );
+            self.video.spg_hblank_int = self.pvr_reg(0x005F_80C8);
             self.video.spg_revision = self.spg_revision;
         }
-        match self.video.tick(steps) {
-            Some(VideoEvent::VBlankIn) => {
-                self.raise_ist(1 << 3);
-                self.maple_vblank();
-            }
-            Some(VideoEvent::VBlankOut) => self.raise_ist(1 << 4),
-            Some(VideoEvent::HBlank) => self.raise_ist(1 << 5),
-            None => {}
+        let events = self.video.tick(steps);
+        if events != 0 {
+            self.raise_ist(events);
+        }
+        if events & VIDEO_VBLANK_IN != 0 {
+            self.maple_vblank();
         }
     }
 
     fn pvr_reg(&self, phys: u32) -> u32 {
         let p4 = phys | 0xA000_0000;
         self.regs.get(&p4).or_else(|| self.regs.get(&phys)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    fn register_value(&self, address: u32) -> u32 {
+        let address = address & !3;
+        let physical = address & 0x1FFF_FFFF;
+        let p4 = physical | 0xA000_0000;
+        self.regs
+            .get(&address)
+            .or_else(|| self.regs.get(&p4))
+            .or_else(|| self.regs.get(&physical))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn accept_boot_ta_packet(&mut self, packet: &[u8; 32]) {
+        use BootTaState::*;
+        let pcw = u32::from_le_bytes(packet[..4].try_into().unwrap());
+        let parameter = pcw >> 29;
+        let packet_list = ((pcw >> 24) & 7) as u8;
+        let previous_list = match self.boot_ta {
+            Disabled | Unknown => return,
+            Idle => None,
+            List { list, skip_vertex_tail: true } => {
+                self.boot_ta = List { list, skip_vertex_tail: false };
+                return;
+            }
+            List { list, skip_vertex_tail: false } => Some(list),
+        };
+        match parameter {
+            // The PCW of an EOL following a header is allowed to be zero:
+            // the active list, not the EOL packet's list bits, determines its IRQ.
+            0 => {
+                let list = previous_list.or_else(|| {
+                    (pcw == (packet_list as u32) << 24
+                        && packet[4..].iter().all(|&b| b == 0)).then_some(packet_list)
+                });
+                if let Some((list, &bit)) = list.and_then(|list| {
+                    TA_LIST_END_BITS.get(list as usize).map(|bit| (list, bit))
+                }) {
+                    self.raise_ist(1 << bit);
+                    if self.dma_trace {
+                        eprintln!("TA EOL pc={:08x} list={list} irq_bit={bit} status={:08x}", self.pc, self.istnrm);
+                    }
+                }
+                self.boot_ta = Idle;
+            }
+            1 | 2 => {} // 32-byte tile-clip and object-list-set controls
+            4 if pcw & 0x7F == 0 && (packet_list as usize) < TA_LIST_END_BITS.len() => {
+                self.boot_ta = List { list: previous_list.unwrap_or(packet_list), skip_vertex_tail: false };
+            }
+            7 => {
+                if let Some(list) = previous_list {
+                    self.boot_ta = List { list, skip_vertex_tail: list == 1 || list == 3 };
+                } else {
+                    self.boot_ta = Unknown;
+                }
+            }
+            _ => self.boot_ta = Unknown,
+        }
+    }
+
+    /// Execute Holly's direct-list channel-2 DMA when SB_C2DST is started.
+    /// TA data is retained as 32-byte packets for the PVR path to consume.
+    fn start_ta_dma_ch2(&mut self) {
+        let dmaor = self.register_value(DMAC_DMAOR);
+        if self.dma_trace {
+            eprintln!("C2 start pc={:08x} dmaor={dmaor:08x} sar2={:08x} dst={:08x} len={:08x}", self.pc, self.register_value(DMAC_SAR2), self.register_value(SB_C2DSTAT), self.register_value(SB_C2DLEN));
+        }
+        if dmaor & 0x0000_8201 != 0x0000_8201 {
+            if self.dma_trace { eprintln!("C2 rejected: DMAOR"); }
+            return;
+        }
+
+        let source = self.register_value(DMAC_SAR2) & 0x1FFF_FFE0;
+        let destination_register = self.register_value(SB_C2DSTAT);
+        let destination = destination_register & 0x01FF_FFE0;
+        let length = self.register_value(SB_C2DLEN) as usize;
+
+        // Channel 2's direct-list path reads system RAM and routes destinations
+        // without bit 24 to the TA FIFO. Other channel-2 paths are not modeled here.
+        if source >> 26 != 3 || destination_register & 0x0100_0000 != 0 || length > RAM_SIZE {
+            if self.dma_trace { eprintln!("C2 not handled: ram={} texture={} oversized={}", source >> 26 == 3, destination_register & 0x0100_0000 != 0, length > RAM_SIZE); }
+            return;
+        }
+
+        let source_offset = (source & 0x00FF_FFFF) as usize;
+        for packet_index in 0..(length / 32) {
+            let mut packet = [0; 32];
+            let packet_offset = (source_offset + packet_index * 32) & (RAM_SIZE - 1);
+            for (byte_index, byte) in packet.iter_mut().enumerate() {
+                *byte = self.ram[(packet_offset + byte_index) & (RAM_SIZE - 1)];
+            }
+            if self.dma_trace {
+                let words: [u32; 8] = std::array::from_fn(|i| {
+                    u32::from_le_bytes(packet[i * 4..i * 4 + 4].try_into().unwrap())
+                });
+                eprintln!("TA packet pc={:08x} index={} src={:08x} dst={destination:08x} words={words:08x?}", self.pc, packet_index, source.wrapping_add((packet_index * 32) as u32));
+            }
+            self.ta_fifo.push((destination, packet));
+            self.accept_boot_ta_packet(&packet);
+        }
+
+        self.ta_dma_count += 1;
+        self.regs.insert(DMAC_SAR2, source.wrapping_add(length as u32));
+        self.regs.insert(DMAC_DMATCR2, 0);
+        let chcr = self.register_value(DMAC_CHCR2);
+        self.regs.insert(DMAC_CHCR2, chcr | 0x2); // TE: transfer complete
+        self.regs.insert(SB_C2DST, 0);
+        self.regs.insert(SB_C2DLEN, 0);
+        self.raise_ist(1 << 19); // Holly channel-2 DMA completion
+        if self.dma_trace { eprintln!("C2 completed route=TA packets={} completion_status={:08x}", length / 32, self.istnrm); }
     }
 
     fn note_spg_write(&mut self, addr: u32) {
@@ -792,9 +941,25 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
-        if phys == 0x005F_8044 {
+        if self.dma_setup_trace_remaining != 0
+            && self.ta_dma_count >= 3
+            && (matches!(a, DMAC_SAR2 | DMAC_DMATCR2 | DMAC_CHCR2 | DMAC_DMAOR)
+                || matches!(phys, 0x005F_6800 | 0x005F_6804 | 0x005F_6808))
+        {
+            eprintln!("C2 setup pc={:08x} addr={a:08x} value={v:08x}", self.pc);
+            self.dma_setup_trace_remaining -= 1;
+        }
+        // TA_LIST_INIT and TA_LIST_CONT start a fresh registration context.
+        // SOFTRESET clears it without acknowledging pending Holly interrupts.
+        match phys {
+            0x005F_8144 if v & 0x8000_0000 != 0 => self.boot_ta = BootTaState::Idle,
+            0x005F_8160 => self.boot_ta = BootTaState::Idle,
+            0x005F_8008 if v & 1 != 0 => self.boot_ta = BootTaState::Disabled,
+            _ => {}
+        }
+        if phys == 0x005F_8014 {
+            if self.dma_trace { eprintln!("STARTRENDER pc={:08x} value={v:08x}", self.pc); }
             self.startrender_write = Some(v);
-            self.render_done_pending = true;
         }
         if self.ccn_write(a, v, u32::MAX, 0) {
             return;
@@ -809,13 +974,23 @@ impl Memory {
         self.note_access(a, true, v);
         self.regs.insert(a, v);
         self.note_spg_write(a);
+        if phys == 0x005F_6808 {
+            if v & 1 != 0 {
+                self.start_ta_dma_ch2();
+            } else if self.dma_trace {
+                eprintln!("C2 non-start pc={:08x} value={v:08x}", self.pc);
+            }
+        }
         self.maple_write(a);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Memory, CCN_INTEVT_ADDRESS};
+    use super::{
+        Memory, CCN_INTEVT_ADDRESS, DMAC_CHCR2, DMAC_DMAOR, DMAC_DMATCR2, DMAC_SAR2,
+        SB_C2DLEN, SB_C2DSTAT, SB_C2DST,
+    };
 
     #[test]
     fn p4_intevt_and_physical_alias_share_one_masked_register() {
@@ -852,5 +1027,153 @@ mod tests {
         mem.tick_video(4);
 
         assert_eq!(mem.read32(0xFFD8_000C), before.wrapping_add(4));
+    }
+
+    #[test]
+    fn channel2_start_transfers_ram_packets_to_ta_and_completes_dma() {
+        let mut mem = Memory::new();
+        let source = 0xACC1_7EA0;
+        let source_offset = (source & 0x00FF_FFFF) as usize;
+        for index in 0..64 {
+            mem.ram[source_offset + index] = index as u8;
+        }
+        mem.regs.insert(DMAC_SAR2, source);
+        mem.regs.insert(DMAC_DMAOR, 0x8201);
+        mem.regs.insert(DMAC_CHCR2, 0);
+
+        mem.write32(SB_C2DSTAT, 0x1000_0000);
+        mem.write32(SB_C2DLEN, 0x40);
+        mem.write32(SB_C2DST, 1);
+
+        assert_eq!(mem.ta_dma_count, 1);
+        assert_eq!(mem.ta_fifo.len(), 2);
+        assert_eq!(mem.ta_fifo[0].0, 0);
+        assert_eq!(mem.ta_fifo[0].1, std::array::from_fn(|i| i as u8));
+        assert_eq!(mem.ta_fifo[1].1, std::array::from_fn(|i| (i + 32) as u8));
+        assert_eq!(mem.register_value(DMAC_SAR2), 0x0CC1_7EE0);
+        assert_eq!(mem.register_value(DMAC_DMATCR2), 0);
+        assert_eq!(mem.register_value(DMAC_CHCR2) & 0x2, 0x2);
+        assert_eq!(mem.register_value(SB_C2DST), 0);
+        assert_eq!(mem.register_value(SB_C2DLEN), 0);
+        assert_eq!(mem.istnrm & (1 << 19), 1 << 19);
+    }
+
+    fn submit_ta_fixture(mem: &mut Memory, packets: &[[u32; 8]]) {
+        let source = 0xACC1_7EA0;
+        let mut offset = (source & 0x00FF_FFFF) as usize;
+        for packet in packets {
+            for word in packet {
+                mem.ram[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+                offset += 4;
+            }
+        }
+        mem.write32(DMAC_SAR2, source);
+        mem.write32(DMAC_DMAOR, 0x8201);
+        mem.write32(SB_C2DSTAT, 0x1000_0000);
+        mem.write32(SB_C2DLEN, (32 * packets.len()) as u32);
+        mem.write32(SB_C2DST, 1);
+    }
+
+    #[test]
+    fn pal_ta_fixtures_signal_list_end_separately_from_channel2_completion() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+        // Exact register-observed parameter headers, followed by a zero EOL packet.
+        for (pcw, eol_bit) in [(0x8000_0000, 7), (0x8100_0000, 8), (0x8200_0000, 9)] {
+            mem.write32(0xA05F_8144, 0x8000_0000);
+            let eol = 1 << eol_bit;
+            mem.write32(0xA05F_6930, eol);
+            submit_ta_fixture(&mut mem, &[
+                [pcw, 0, 0x0080_0400, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX],
+                [0; 8],
+            ]);
+            assert_eq!(mem.read32(istnrm), ch2 | eol);
+            assert_eq!((mem.irq_level, mem.irq_bit), (6, eol_bit));
+            mem.write32(istnrm, eol);
+            assert_eq!(mem.read32(istnrm), ch2);
+            assert_eq!(mem.irq_level, 0);
+            mem.write32(istnrm, ch2);
+        }
+    }
+
+    #[test]
+    fn ta_end_uses_active_header_across_dma_boundaries() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        submit_ta_fixture(&mut mem, &[[0x8200_0000; 8]]);
+        assert_eq!(mem.read32(istnrm), ch2);
+        mem.write32(istnrm, ch2);
+        submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm), ch2 | (1 << 9));
+    }
+
+    #[test]
+    fn ta_modifier_vertex_tail_cannot_be_mistaken_for_end_of_list() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        submit_ta_fixture(&mut mem, &[
+            [0x8100_0000; 8],
+            [0xE000_0000; 8],
+            [0; 8],
+        ]);
+        assert_eq!(mem.read32(istnrm), ch2);
+        submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm), ch2 | (1 << 8));
+    }
+
+    #[test]
+    fn ta_unmodeled_vertex_format_does_not_invent_list_end() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        submit_ta_fixture(&mut mem, &[[0x8000_005C; 8], [0; 8]]);
+        assert_eq!(mem.read32(istnrm), ch2);
+        mem.write32(0xA05F_8160, 0);
+        submit_ta_fixture(&mut mem, &[[0x8000_0000; 8], [0; 8]]);
+        assert_eq!(mem.read32(istnrm), ch2 | (1 << 7));
+    }
+
+    #[test]
+    fn only_the_actual_start_render_register_is_classified_as_render_start() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_8044, 0x0080_0004);
+        assert_eq!(mem.startrender_write, None);
+        assert!(!mem.render_done_pending);
+
+        mem.write32(0xA05F_8014, 0xFFFF_FFFF);
+        assert_eq!(mem.startrender_write, Some(0xFFFF_FFFF));
+        assert!(!mem.render_done_pending);
+    }
+
+    #[test]
+    fn pal_hblank_mode_zero_only_interrupts_at_the_selected_line() {
+        let mut mem = Memory::new();
+        // Value written by the verified PAL boot, comparator line 0.
+        mem.write32(0xA05F_80C8, 0x0345_0000);
+        mem.tick_video(0);
+        let line = mem.video.steps_per_line;
+        mem.tick_video(line);
+        assert_eq!(mem.istnrm & (1 << 5), 0);
+        mem.video.position = mem.video.steps_per_frame - 1;
+        mem.tick_video(1);
+        assert_eq!(mem.istnrm & (1 << 5), 1 << 5);
+    }
+
+    #[test]
+    fn hblank_mode_two_and_vblank_can_interrupt_on_the_same_line() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_80C8, 2 << 12);
+        // Vertical blank-in on scanline 1.
+        mem.write32(0xA05F_80CC, 0x0015_0001);
+        mem.tick_video(0);
+        let line = mem.video.steps_per_line;
+        mem.tick_video(line);
+        assert_eq!(mem.istnrm & 0x28, 0x28);
     }
 }

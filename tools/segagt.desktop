@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Sega GT
+Exec=segagt
+Icon=segagt
+Categories=Game;
+Terminal=false

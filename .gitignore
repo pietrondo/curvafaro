@@ -1,12 +1,12 @@
 /target
 
 # Modulo del gioco: generato sul PC di chi possiede il gioco, mai distribuito.
-/src/gen/part_*.rs
-/src/gen/generated.rs
-/src/gen/stamp.txt
+/src/gen/
+/src/gen-*/
 
 # Immagini e risultati dei controlli locali.
 /shots
+/dist
 
 # Mai dischi, dump, BIOS o asset del gioco.
 *.nrg
@@ -23,3 +23,31 @@
 *.mds
 dc_boot.bin
 dc_flash.bin
+
+# Estrazioni del disco, output locali e copie di prova.
+/--help/
+/graphify-out/
+/.task-reports/
+/tools/work/
+*.log
+*.dmp
+*.raw
+*.pvr
+*.sfd
+*.vmu
+*.vms
+*.vmi
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.exe
+*.dll
+
+# Configurazioni e credenziali locali.
+.env
+.env.*
+!.env.example
+*.pem
+*.key

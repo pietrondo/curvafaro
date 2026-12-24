@@ -403,6 +403,25 @@ mod function_seed_tests {
     const P2_NEXT_ENTRY: u32 = 0xAC16_A86C;
 
     #[test]
+    fn pal_render_callback_starts_after_previous_return_slot() {
+        let sha = "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33";
+        let base = 0x8c14_9cae;
+        let entry = base + 4;
+        // Two independent routines: RTS + slot, then a callback with a stack save.
+        let image: Vec<u8> = [0x000bu16, 0x0009, 0x2fe6, 0x6ef6, 0x000b, 0x0009]
+            .into_iter().flat_map(u16::to_le_bytes).collect();
+        let mut seeds = vec![base];
+        seeds.extend(manifest_seeds(super::EXTRA_FUNCTIONS, sha, "P1"));
+        let functions = crate::sh4::discover::discover_from(&image, base, &seeds, 2);
+        assert_eq!(functions.len(), 2);
+        assert_eq!(functions[0].entry, base);
+        assert_eq!(functions[1].entry, entry);
+        assert_eq!(functions[1].blocks[0].addr, entry);
+        assert_eq!(functions[1].blocks[0].insns[0].raw, 0x2fe6);
+        assert!(!manifest_seeds(super::EXTRA_FUNCTIONS, "other", "P1").contains(&entry));
+    }
+
+    #[test]
     fn aot_discovery_keeps_boot_and_bootstrap_before_tsv_seeds() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -427,12 +446,30 @@ mod function_seed_tests {
     }
 
     #[test]
+    fn translation_prioritizes_verified_pal_targets_over_low_address_candidates() {
+        let base = 0x8c01_0000;
+        let sha = "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33";
+        let path = std::env::temp_dir().join(format!("pal-priority-{}.tsv", std::process::id()));
+        std::fs::write(&path, "20\tlow candidate\n").unwrap();
+        let seeds = super::translation_seeds(path.to_str(), base, &[], sha);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(seeds[0], base);
+        let rank = |pc| seeds.iter().position(|&addr| addr == pc).unwrap();
+        assert!(rank(0x8c16_a840) < rank(base + 0x20));
+    }
+
+    #[test]
     fn extra_function_manifest_is_bound_to_exact_pal_hash_and_address_space() {
         const PAL: &str = "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33";
-        assert_eq!(
-            manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P1"),
-            [0x8c18_657c, 0x8c18_6582, 0x8c18_664a, 0x8c18_6668, 0x8c19_5e1c]
-        );
+        let p1 = manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P1");
+        for entry in [0x8c18_657c, 0x8c18_6582, 0x8c18_664a, 0x8c18_6668, 0x8c19_5e1c, 0x8c16_a840] {
+            assert!(p1.contains(&entry), "missing PAL entry {entry:#x}");
+        }
+        assert!(p1.iter().all(|&pc| (0x8c01_0000..0x8d00_0000).contains(&pc) && pc & 1 == 0));
+        let active = super::EXTRA_FUNCTIONS.lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .count();
+        assert_eq!(p1.len() + manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P2").len(), active);
         assert_eq!(
             manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P2"),
             [0xac16_a090, 0xac16_a86c]
@@ -590,6 +627,22 @@ mod function_seed_tests {
     }
 }
 
+fn translation_seeds(seeds: Option<&str>, base: u32, data: &[u8], sha: &str) -> Vec<u32> {
+    let candidates = function_seeds(seeds, base, data);
+    // Keep boot and bootstrap first, then verified entries. Sorting by PC
+    // lets low-address scan candidates consume the entire function budget.
+    let mut p1_seeds = candidates[..2].to_vec();
+    p1_seeds.extend(manifest_seeds(EXTRA_FUNCTIONS, sha, "P1"));
+    // The interrupt vector jumps here through its relocated literal. Seed the
+    // handler explicitly so its body is translated even though the edge is
+    // only present in the copied runtime vector.
+    p1_seeds.push(PAL_VECTOR_RELOCATED_LITERAL);
+    p1_seeds.extend_from_slice(&candidates[2..]);
+    let mut seen = std::collections::BTreeSet::new();
+    p1_seeds.retain(|pc| seen.insert(*pc));
+    p1_seeds
+}
+
 /// Traduce il codice SH-4 del disco in moduli Rust, uno per gruppo di
 /// funzioni, dentro `src_dir`. Il modulo prodotto è la copia locale del gioco:
 /// non va distribuito, si rigenera con `--prepare`.
@@ -607,14 +660,7 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     }
     let data = &program.data;
     let base = 0x8C01_0000u32;
-    let mut p1_seeds = function_seeds(seeds, base, data);
-    p1_seeds.extend(manifest_seeds(EXTRA_FUNCTIONS, &program.sha256, "P1"));
-    // The interrupt vector jumps here through its relocated literal. Seed the
-    // handler explicitly so its body is translated even though the edge is
-    // only present in the copied runtime vector.
-    p1_seeds.push(PAL_VECTOR_RELOCATED_LITERAL);
-    p1_seeds.sort_unstable();
-    p1_seeds.dedup();
+    let p1_seeds = translation_seeds(seeds, base, data, &program.sha256);
     let p1_functions = sh4::discover::discover_from(data, base, &p1_seeds, max_functions);
     let p2_functions = p2_seed_functions(data, max_functions, &program.sha256);
     let vector_function = runtime_vector_function(data);
