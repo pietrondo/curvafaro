@@ -20,6 +20,14 @@ fn dump_ram(g: &mut game::Game, addr: u32, len: u32) {
     }
 }
 
+/// Questo percorso è senza finestra: una richiesta di rendering non è un fotogramma.
+fn video_evidence(ta_dma: u64, ta_packets: usize, start_render_written: bool) -> String {
+    format!(
+        "boot video: ta_dma={ta_dma} ta_packets={ta_packets} \
+         start_render_written={start_render_written} original_frame=not_presented"
+    )
+}
+
 /// Avvio diagnostico: esegue e stampa tutto quello che serve sapere.
 pub fn diagnostic(
     disc_path: &str,
@@ -60,7 +68,14 @@ pub fn diagnostic(
     for line in g.status_lines() {
         println!("{line}");
     }
-    println!("TA DMA transfers: {}, queued packets: {}, STARTRENDER: {:?}; presentation not tracked", g.cpu.mem.ta_dma_count, g.cpu.mem.ta_fifo.len(), g.cpu.mem.startrender_write);
+    println!(
+        "{}",
+        video_evidence(
+            g.cpu.mem.ta_dma_count,
+            g.cpu.mem.ta_fifo.len(),
+            g.cpu.mem.startrender_write.is_some(),
+        )
+    );
     if let Some(a) = watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
         for (pc, value) in &g.watch_hits {
@@ -147,5 +162,20 @@ pub fn diagnostic(
         for (addr, count) in v.iter().take(30) {
             println!("  0x{addr:08x}  {count}");
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::video_evidence;
+
+    #[test]
+    fn boot_video_keeps_render_requests_separate_from_presentation() {
+        assert_eq!(
+            video_evidence(6, 32, true),
+            "boot video: ta_dma=6 ta_packets=32 start_render_written=true original_frame=not_presented"
+        );
+        assert!(video_evidence(0, 0, false).contains("start_render_written=false"));
     }
 }

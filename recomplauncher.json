@@ -1,22 +1,52 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "repo": "pietrondo/recomp-gt",
+  "name": "Curvafaro (development preview)",
+  "repo": "pietrondo/curvafaro",
   "inputs": [
     {
       "id": "game",
-      "label": "Your own Sega GT disc image for the Dreamcast (.nrg tested, .iso untested). The verified copy is revision sega-gt-eu-1.000.",
-      "formats": [{ "type": "file", "extensions": ["nrg", "iso"] }],
-      "check": { "iso9660": "1ST_READ.BIN" }
+      "role": "game",
+      "label": "Your own European Sega GT Dreamcast .nrg disc image",
+      "help": "Easy Setup verifies 1ST_READ.BIN. Keep your image after setup; no game files are included.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nrg"
+          ]
+        }
+      ]
     }
   ],
   "prepare": {
-    "program": ["segagt.exe", "usr/bin/segagt"],
-    "args": ["--setup", "--disc", "{input:game}"],
-    "label": "Checking your copy"
+    "program": [
+      "segagt.exe"
+    ],
+    "args": [
+      "--launcher-prepare",
+      "--disc={input:game}"
+    ],
+    "label": "Verifying the disc and compiling Sega GT locally",
+    "done": [
+      "{data}/cache/native-build/prepare.done",
+      "{data}/cache/native-build/target/release/segagt.exe"
+    ]
   },
   "start": {
-    "program": ["segagt.exe", "usr/bin/segagt"],
-    "args": ["--disc", "{input:game}"]
+    "program": [
+      "segagt.exe"
+    ],
+    "args": [
+      "--launcher-start",
+      "--disc={input:game}"
+    ]
+  },
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/cache/native-build"
+      }
+    ]
   }
 }

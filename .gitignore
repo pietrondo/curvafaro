@@ -6,7 +6,7 @@
 
 # Immagini e risultati dei controlli locali.
 /shots
-/dist
+/dist/
 
 # Mai dischi, dump, BIOS o asset del gioco.
 *.nrg
@@ -24,13 +24,20 @@
 dc_boot.bin
 dc_flash.bin
 
-# Estrazioni del disco, output locali e copie di prova.
-/--help/
-/graphify-out/
+# Local diagnostics, generated code and private tooling
+/.codegraph/
+/.claude/
+/.codex/
+/.agents/
 /.task-reports/
+/graphify-out/
 /tools/work/
+/logs/
+/saves/
+/--help/
 *.log
 *.dmp
+*.dump
 *.raw
 *.pvr
 *.sfd
@@ -44,6 +51,7 @@ dc_flash.bin
 *.tar.gz
 *.exe
 *.dll
+*.pdb
 
 # Configurazioni e credenziali locali.
 .env
@@ -51,3 +59,5 @@ dc_flash.bin
 !.env.example
 *.pem
 *.key
+credentials.json
+secrets.json

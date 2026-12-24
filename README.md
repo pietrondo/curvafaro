@@ -1,4 +1,18 @@
-# Sega GT — static recompilation (Rust)
+# Curvafaro
+
+<p align="center"><img src="assets/branding/curvafaro.png" alt="Curvafaro: una curva costiera e il fascio di un faro" width="280"></p>
+
+<p align="center">
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+</p>
+<p align="center">
+<img alt="Windows x64: anteprima" src="https://img.shields.io/badge/Windows-x64%20preview-FBC433?labelColor=152C39">
+<img alt="Linux x86-64: solo terminale" src="https://img.shields.io/badge/Linux-x86--64%20CLI-FBC433?labelColor=152C39&logo=linux&logoColor=white">
+<a href="LICENSE"><img alt="Licenza MIT" src="https://img.shields.io/badge/license-MIT-FBC433?labelColor=152C39"></a>
+<img alt="Serve una copia originale" src="https://img.shields.io/badge/disc-own%20copy-FBC433?labelColor=152C39">
+</p>
+
+Progetto non ufficiale per ricompilare *Sega GT* (Dreamcast) in Rust.
 
 Sega GT for the Dreamcast, with its SH-4 program translated to native code and run by a
 Rust runtime. Not a remake and not an emulator in the play path: the compiled game runs on
@@ -12,6 +26,8 @@ produces is distributed.
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
 ## Status: the original binary runs, but its picture and input are not there yet
+
+![Curvafaro: 3.995 Routine Rust in tabella, 49.000 Indirizzi SH-4 unici in tabella, 6 Trasferimenti DMA al TA](assets/progress.svg)
 
 **The original game does not reach its menu or a race yet.** The latest verified strict native
 boot runs a 120M-instruction ceiling with no AOT-missing stop. The channel-2 TA handler is now
@@ -62,6 +78,14 @@ for data that never arrives. Build output and traces stay local and are not part
 repository.
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
+
+**Cosa manca al rilascio**
+
+1. Presentare il primo fotogramma originale e rendere utilizzabile il menu.
+2. Completare una gara e verificare grafica, audio e comandi rispetto all'originale.
+3. Verificare la progressione, i salvataggi e l'installazione da zero su Windows e Linux.
+
+Una data di rilascio non è ancora stimabile: il boot non ha raggiunto il menu.
 
 ## Your copy
 
@@ -131,12 +155,12 @@ and no game file is ever copied into the project.
 | `--mechanics` | read the game's options, tables and constants off the disc |
 | `--prepare [--max N]` | translate the SH-4 code into `src/gen/` (then `cargo build --release`) |
 | `--setup` | headless preparation for RecompLauncher: verify the copy, record it under `RECOMPLAUNCHER_DATA`, compile nothing |
-| `--boot <N> [--native]` | run N instructions and print the boot state |
+| `--boot <N> [--native]` | diagnostic boot up to N instructions: TA counters and render request, without presenting video |
 | `--trace <N> --every M --trace-out f` | regression trace (PC, registers, RAM, frames) |
 | `--check-trace f` | compare against a reference from the same copy |
 | `--audit-release [dir]` | pre-publication check: allowed files and git history |
-| `--screenshot <png>` | draw the live original-boot state to a PNG |
-| `--self-test <json>` | boot the original, then drive the practice race with scripted input and measure move / act / HUD from the car state |
+| `--screenshot <png>` | draw the live original-boot state / diagnostic panel to a PNG, not an original game frame |
+| `--self-test <json>` | boot the original, then drive the practice race with scripted input and measure move / act / HUD from the car state; does not verify the original video |
 | `--play` | open the practice race with keyboard driving (arrows, Esc to quit) |
 | `--disasm`, `--scan-thunks`, `--diff-test` | SH-4 analysis tools |
 
@@ -144,7 +168,41 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
+## RecompLauncher Easy Setup (anteprima Windows)
+
+Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk).
+Per la prova locale su Windows x64, prepara uno ZIP portatile da un checkout
+senza moduli di gioco generati, usando `tools/package-recomplauncher.ps1 -Out <nuovo-zip>`.
+Estrai lo ZIP, poi in RecompLauncher usa **Developer tools → Add a build**
+sulla cartella estratta. Scegli la tua immagine Dreamcast europea `.nrg`.
+Il setup verifica `1ST_READ.BIN`, traduce e compila con il toolchain Rust
+stabile già installato, incluso il linker Windows. Non installa Rust
+automaticamente e non richiede privilegi da amministratore.
+
+Easy Setup mostra cinque fasi effettive: controllo copia, preparazione dei
+sorgenti, traduzione, compilazione Rust e verifica dell'eseguibile. Durante
+Cargo la barra del lavoro in corso resta indeterminata, senza percentuali o
+stime inventate. Ogni 20 secondi la fase di compilazione riporta il tempo
+trascorso. Il setup risulta pronto soltanto dopo compilazione, presenza
+dell'eseguibile e salvataggio dello stato. In caso di errore consulta il
+registro di Easy Setup. I messaggi di fase usano la lingua di processo
+(italiano o inglese); per una prova esplicita, imposta `SEGAGT_SETUP_LANG=it`
+oppure `SEGAGT_SETUP_LANG=en`.
+
+I file della build rimangono nel `cache/native-build` della cartella dati di
+RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
+la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
+del codice originale in modalità nativa**, non la gara di pratica. Il
+menu e la prima gara non sono ancora verificati. CHD, GDI e una finestra
+Linux restano da implementare e non sono pubblicizzati come supportati.
+
+Verifica il manifest con `tools/check-recomplauncher.py --schema <schema-sdk>`
+e aggiungi `--zip <archivio>` per verificare il contenuto del pacchetto.
+
 ## RecompLauncher packaging
+
+This section describes the planned public-release package; the current Windows
+development preview uses the Easy Setup flow above.
 
 The release is built from the official RecompLauncher SDK
 (<https://recomplauncher.com/sdk>, guide <https://recomplauncher.com/sdk-files/guide.md>).
@@ -228,10 +286,20 @@ flow is adapted, not assumed.
 - Audio and saves are not implemented or not verified.
 - The launcher integration is prepared but unproven until the checklist above passes.
 
+## Pubblicazione
+
+`RELEASE-ALLOWLIST.txt` è l'elenco **esplicito** dei file pubblicabili. Prima di pubblicare:
+
+1. `segagt --audit-release .` — nessun file fuori elenco, nessun dump, nessun modulo generato.
+2. `tools/audit-archive.ps1 <zip>` (o `tools/audit-archive.sh <tar.gz>`) — stesso controllo
+   sull'archivio di release.
+3. `git log --all --name-only` nel clone di release — nessun file vietato nella storia.
+
+Stato attuale: **pubblicazione bloccata**. Il test di fedeltà (arrivo al menu e a una gara)
+non passa, e senza quel test la release non va pubblicata.
+
 ## Licence
 
 The code in this repository is MIT (see `LICENSE`). It contains no SEGA code, assets or
 trademarks beyond nominative references; see `NOTICE` and `CREDITS.md`. You need your own
 legally obtained copy of the game.
-
-\n
