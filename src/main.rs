@@ -942,6 +942,9 @@ fn diff_test(disc_path: &str, samples: usize, seeds: Option<&str>) {
                 continue;
             }
             a.cpu.step();
+            // Come nel runtime, ogni passo avanza il tempo video: senza questo
+            // il contatore TMU letto dal guest diverge da quello del codice AOT.
+            a.cpu.mem.tick_video(1);
             steps += 1;
         }
         // il codice tradotto non passa ancora dalle chiamate al BIOS
@@ -949,8 +952,27 @@ fn diff_test(disc_path: &str, samples: usize, seeds: Option<&str>) {
             skipped += 1;
             continue;
         }
-        // B: codice tradotto
-        b.cpu.call_target(f.entry, SENTINEL);
+        // B: solo codice tradotto, con lo stesso dispatcher del runtime: ogni
+        // blocco AOT richiama il codice chiamato, che resta AOT.
+        let mut native_ok = true;
+        while b.cpu.pc != SENTINEL && b.cpu.steps < 2_000_000 {
+            let pc = b.cpu.pc;
+            let Some(f) = gen::lookup(pc) else {
+                native_ok = false;
+                break;
+            };
+            b.cpu.pc = pc;
+            b.cpu.mem.pc = pc;
+            f(&mut b.cpu);
+            if b.cpu.aot_fault.take().is_some() {
+                native_ok = false;
+                break;
+            }
+        }
+        if !native_ok || b.cpu.pc != SENTINEL {
+            skipped += 1;
+            continue;
+        }
         tested += 1;
         let same = a.cpu.r == b.cpu.r
             && a.cpu.mach == b.cpu.mach
@@ -961,6 +983,29 @@ fn diff_test(disc_path: &str, samples: usize, seeds: Option<&str>) {
             equal += 1;
         } else {
             println!("  differenza nella funzione 0x{:08x}", f.entry);
+            // Il punto esatto: i registri che non coincidono, i due PC finali
+            // e la prima parola di RAM diversa.
+            for i in 0..16 {
+                if a.cpu.r[i] != b.cpu.r[i] {
+                    println!(
+                        "    r{i}: interprete 0x{:08x} nativo 0x{:08x}",
+                        a.cpu.r[i], b.cpu.r[i]
+                    );
+                }
+            }
+            println!(
+                "    pc: interprete 0x{:08x} nativo 0x{:08x} (istruzioni {} e {})",
+                a.cpu.pc, b.cpu.pc, a.cpu.steps, b.cpu.steps
+            );
+            for (i, (x, y)) in a.cpu.mem.ram.iter().zip(b.cpu.mem.ram.iter()).enumerate() {
+                if x != y {
+                    println!(
+                        "    RAM 0x{:08x}: interprete 0x{:02x} nativo 0x{:02x}",
+                        i, x, y
+                    );
+                    break;
+                }
+            }
         }
     }
     println!(
