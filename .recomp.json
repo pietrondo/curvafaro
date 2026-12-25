@@ -5,8 +5,7 @@
   "type": "recomp",
   "original": {
     "region": "Europe",
-    "revision": "1.0",
-    "sha1": "7a56de44fdac8a9ac035827e319e080530ccda53"
+    "revision": "1.0"
   },
   "project": "Curvafaro",
   "status": "in-progress",
@@ -14,7 +13,7 @@
     "Windows",
     "Linux"
   ],
-  "approach": "Static recompilation: the original SH-4 program is translated to Rust modules at build time and executed by a Rust Dreamcast runtime (SH-4 CPU, BIOS calls, GD-ROM, Maple, PowerVR2 in progress).",
+  "approach": "Static recompilation: the original SH-4 program is translated to Rust modules on the player's machine and executed by a Rust Dreamcast runtime (SH-4 CPU, BIOS calls, GD-ROM, Maple, PowerVR2 in progress).",
   "maintainers": [
     {
       "name": "pietrondo",
@@ -36,5 +35,5 @@
     "SH-4",
     "GD-ROM"
   ],
-  "notes": "The original 1ST_READ.BIN boots natively: a strict 120M-instruction run ends with no AOT-missing stop, the channel-2 tile-accelerator transfer is dispatched and the guest writes STARTRENDER, but no original framebuffer, menu or race is verified yet. Next blocker: GD-ROM sector read command 0x28 is refused, so the guest waits on the drive registers. A declared practice race (--play, --self-test) works as a fallback and is not the original code path. RecompLauncher Easy Setup preview for Windows x64; the release package is not published yet. The sha1 above is the SHA-1 of 1ST_READ.BIN, the file the project identifies the disc by."
+  "notes": "The player brings their own disc image; the program translates the original code it finds there into Rust and runs it natively, so the repository ships no game data. The original game binary boots natively: a strict 120M-instruction run ends with no AOT-missing stop, the channel-2 tile-accelerator transfer is dispatched and the guest writes STARTRENDER, but no original framebuffer, menu or race is verified yet. Next blocker: the GD-ROM sector-read command is refused, so the guest waits on the drive registers. A declared practice race (--play, --self-test) works as a fallback and is not the original code path. RecompLauncher Easy Setup preview for Windows x64; the release package is not published yet."
 }
