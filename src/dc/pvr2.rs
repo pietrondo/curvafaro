@@ -20,11 +20,16 @@ const FB_DISPLAY_CFG: u32 = 0xA05F_8044;
 const FB_DISPLAY_ADDR1: u32 = 0xA05F_8050;
 const FB_DISPLAY_SIZE: u32 = 0xA05F_805C;
 
-/// FB_DISPLAY_CFG bit 23: display attivo.
-const DISPLAY_ENABLE: u32 = 1 << 23;
+/// FB_R_CTRL: il bit 0 abilita la lettura del frame buffer, i bit 3-2
+/// indicano il formato del pixel (Sega PCW 8.4.2, FB_R_CTRL).
+const DISPLAY_ENABLE: u32 = 1;
+const DEPTH_SHIFT: u32 = 2;
 
-/// L'indirizzo del framebuffer e' espresso in parole da 32 bit.
-const FB_UNIT: usize = 4;
+/// L'indirizzo del framebuffer e' espresso in byte: i bit 1-0 del registro
+/// FB_R_SOF1 sono riservati, quindi l'indirizzo e' allineato a 32 bit.
+/// Il gioco scrive 0x200000 e 0x600000: i due buffer a 4 MB di distanza
+/// nelle 8 MB di VRAM (Sega PCW 8.4.2, FB_R_SOF1/FB_W_SOF1).
+const FB_UNIT: usize = 1;
 
 fn reg(mem: &Memory, addr: u32) -> u32 {
     mem.regs.get(&addr).copied().unwrap_or(0)
@@ -69,8 +74,8 @@ pub fn display_frame(mem: &Memory) -> Option<Frame> {
     let size = reg(mem, FB_DISPLAY_SIZE);
     let words = ((size & 0x3FF) + 1) as usize;
     let height = (((size >> 10) & 0x3FF) + 1) as usize;
-    let base = reg(mem, FB_DISPLAY_ADDR1) as usize * FB_UNIT;
-    let format = cfg & 3;
+    let base = (reg(mem, FB_DISPLAY_ADDR1) & 0xFFFF_FFFC) as usize * FB_UNIT;
+    let format = (cfg >> DEPTH_SHIFT) & 3;
     let sixteen = format < 2;
     let width = if sixteen { words * 2 } else { words };
     let mut pixels = Vec::with_capacity(width * height);
@@ -101,3 +106,27 @@ pub fn display_frame(mem: &Memory) -> Option<Frame> {
         pixels,
     })
 }
+#[cfg(test)]
+mod tests {
+    use super::display_frame;
+    use crate::dc::mem::Memory;
+
+    /// L'indirizzo del framebuffer e' in byte e allineato a 32 bit: il gioco
+    /// scrive 0x200000 e 0x600000 (i due buffer a 4 MB di distanza nelle 8 MB
+    /// di VRAM). Leggendo l'indirizzo come parole da 32 bit si punterebbe
+    /// fuori dalla VRAM e il frame risulterebbe nero.
+    #[test]
+    fn il_framebuffer_si_lette_all_indirizzo_del_guest() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_8044, 0x0000_0005); // enable + RGB565
+        mem.write32(0xA05F_8050, 0x0020_0000); // indirizzo in byte
+        mem.write32(0xA05F_805C, 0x0007_7D3F); // 640x480
+        mem.write32(0xA500_0000 + 0x0020_0000, 0xF800_001F);
+
+        let frame = display_frame(&mem).expect("framebuffer attivo");
+        assert_eq!((frame.width, frame.height), (640, 480));
+        assert_eq!(frame.pixels[0], 0x0000_00FF);
+        assert_eq!(frame.pixels[1], 0x00FF_0000);
+    }
+}
+

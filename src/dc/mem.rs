@@ -132,6 +132,9 @@ pub struct Memory {
     pub render_done_pending: bool,
     /// TA packets accepted through SH-4 channel-2 DMA, in submission order.
     pub ta_fifo: Vec<(u32, [u8; 32])>,
+    /// Registri PVR2 che il guest ha scritto, per capire la configurazione
+    /// del display e del render: (indirizzo, valore).
+    pub pvr_writes: Vec<(u32, u32)>,
     /// Contatori dei cicli interni: servono a capire dove va il tempo
     /// quando il boot rallenta (iterazioni del clock video, della DMA Maple,
     /// pacchetti TA elaborati, accessi hardware).
@@ -341,6 +344,7 @@ impl Memory {
             startrender_write: None,
             render_done_pending: false,
             ta_fifo: Vec::new(),
+            pvr_writes: Vec::new(),
             stat_video_iters: 0,
             stat_maple_iters: 0,
             stat_ta_pkgs: 0,
@@ -1055,6 +1059,9 @@ impl Memory {
         let shift = (a & 2) * 8;
         let mask = !(0xFFFFu32 << shift);
         self.regs.insert(base, (cur & mask) | ((v as u32) << shift));
+        if (a & 0x1FFF_0000) == 0x005F_0000 && self.pvr_writes.len() < 200 {
+            self.pvr_writes.push((a, v as u32));
+        }
         self.note_spg_write(a);
         self.maple_write(base);
     }
@@ -1111,6 +1118,9 @@ impl Memory {
         }
         self.note_access(a, true, v);
         self.regs.insert(a, v);
+        if phys & 0x1FFF_0000 == 0x005F_0000 && self.pvr_writes.len() < 200 {
+            self.pvr_writes.push((a, v));
+        }
         self.note_spg_write(a);
         if phys == 0x005F_6808 {
             if v & 1 != 0 {

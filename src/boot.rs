@@ -86,6 +86,37 @@ pub fn diagnostic(
             g.frame.as_ref().map(|f| (f.width, f.height)),
         )
     );
+    // Configurazione del display e del render scritta dal guest: serve a
+    // capire se l'indirizzo del framebuffer e' letto con l'unita' giusta.
+    for (addr, value) in g.cpu.mem.pvr_writes.iter().filter(|(a, _)| {
+        (0x005F_8040..=0x005F_8070).contains(a)
+    }) {
+        println!("  PVR 0x{addr:08x} = 0x{value:08x}");
+    }
+    // Dove il guest ha scritto davvero in VRAM: l'unita' dell'indirizzo del
+    // framebuffer e' quella che mette queste scritture dentro l'immagine.
+    // Un blocco da 64 KB con molti byte non nulli e' un'immagine, non una
+    // tabella: il framebuffer del guest e' il blocco piu' denso.
+    let block = 64 * 1024usize;
+    let mut best = (0usize, 0usize);
+    for (index, chunk) in g.cpu.mem.vram.chunks(block).enumerate() {
+        let filled = chunk.iter().filter(|b| **b != 0).count();
+        if filled > best.1 {
+            best = (index * block, filled);
+        }
+        if filled > 1000 {
+            println!(
+                "  VRAM 0x{:06x}: {} byte non nulli su {}",
+                index * block,
+                filled,
+                chunk.len()
+            );
+        }
+    }
+    println!(
+        "  VRAM piu' denso: 0x{:06x} ({} byte non nulli)",
+        best.0, best.1
+    );
     if let Some(a) = watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
         for (pc, value) in &g.watch_hits {
