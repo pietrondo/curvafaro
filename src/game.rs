@@ -118,6 +118,10 @@ impl Game {
         // La variabile d'ambiente si legge una volta: chiedere al sistema a
         // ogni blocco eseguito costa piu' del blocco stesso.
         let irq_probe = std::env::var_os("SEGAGT_IRQ_PROBE").is_some();
+        // Con SEGAGT_PROGRESS il boot stampa i contatori ogni milione di
+        // istruzioni: serve a capire dove va il tempo quando il gioco rallenta.
+        let progress = std::env::var_os("SEGAGT_PROGRESS").is_some();
+        let mut last_million = 0u64;
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
         while self.cpu.steps.saturating_sub(start_steps) < max_steps {
@@ -161,6 +165,18 @@ impl Game {
                 }
             }
             let pc = self.cpu.pc;
+            if progress {
+                let done = self.cpu.steps.saturating_sub(start_steps) / 1_000_000;
+                if done != last_million {
+                    last_million = done;
+                    let m = &self.cpu.mem;
+                    eprintln!(
+                        "[prog] istruzioni={} video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={} irq={} blocchi={}",
+                        self.cpu.steps, m.stat_video_iters, m.stat_maple_iters, m.stat_ta_pkgs,
+                        m.stat_hw_reads, m.stat_hw_writes, m.irq_count, self.native_blocks
+                    );
+                }
+            }
             if irq_probe {
                 match pc {
                     0x8C14_6E0C => println!(

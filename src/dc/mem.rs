@@ -132,6 +132,14 @@ pub struct Memory {
     pub render_done_pending: bool,
     /// TA packets accepted through SH-4 channel-2 DMA, in submission order.
     pub ta_fifo: Vec<(u32, [u8; 32])>,
+    /// Contatori dei cicli interni: servono a capire dove va il tempo
+    /// quando il boot rallenta (iterazioni del clock video, della DMA Maple,
+    /// pacchetti TA elaborati, accessi hardware).
+    pub stat_video_iters: u64,
+    pub stat_maple_iters: u64,
+    pub stat_ta_pkgs: u64,
+    pub stat_hw_reads: u64,
+    pub stat_hw_writes: u64,
     boot_ta: BootTaState,
     pub ta_dma_count: u64,
     pub dma_trace: bool,
@@ -160,6 +168,9 @@ pub struct Video {
     pub spg_vblank: u32,
     pub spg_control: u32,
     pub spg_revision: u32,
+    /// Iterazioni dell'avanzamento a riga nell'ultimo tick: se il numero
+    /// explode, il clock video e' il collo di bottiglia.
+    pub iters: u64,
 }
 
 const VIDEO_VBLANK_IN: u32 = 1 << 3;
@@ -189,6 +200,7 @@ impl Video {
             spg_vblank: 0x0015_0104,
             spg_control: 0,
             spg_revision: 0,
+            iters: 0,
         }
     }
 
@@ -221,6 +233,7 @@ impl Video {
 
     /// Avanza il tempo e restituisce i bit Holly della nuova linea.
     pub fn tick(&mut self, steps: u64) -> u32 {
+        self.iters = 0;
         let before = self.scanline;
         self.position += steps;
         if self.position >= self.steps_per_frame {
@@ -231,6 +244,7 @@ impl Video {
             self.next_line_at = self.steps_per_line;
         }
         while self.position >= self.next_line_at {
+            self.iters += 1;
             self.scanline += 1;
             self.next_line_at += self.steps_per_line;
             if self.scanline as u64 >= self.lines() {
@@ -319,6 +333,11 @@ impl Memory {
             startrender_write: None,
             render_done_pending: false,
             ta_fifo: Vec::new(),
+            stat_video_iters: 0,
+            stat_maple_iters: 0,
+            stat_ta_pkgs: 0,
+            stat_hw_reads: 0,
+            stat_hw_writes: 0,
             boot_ta: BootTaState::Disabled,
             ta_dma_count: 0,
             dma_trace: std::env::var_os("SEGAGT_DMA_TRACE").is_some(),
@@ -415,6 +434,7 @@ impl Memory {
             self.video.spg_revision = self.spg_revision;
         }
         let events = self.video.tick(steps);
+        self.stat_video_iters += self.video.iters;
         if events != 0 {
             self.raise_ist(events);
         }
@@ -513,6 +533,7 @@ impl Memory {
         }
 
         let source_offset = (source & 0x00FF_FFFF) as usize;
+        self.stat_ta_pkgs += (length / 32) as u64;
         for packet_index in 0..(length / 32) {
             let mut packet = [0; 32];
             let packet_offset = (source_offset + packet_index * 32) & (RAM_SIZE - 1);
@@ -636,6 +657,7 @@ impl Memory {
             return;
         }
         loop {
+            self.stat_maple_iters += 1;
             let header = self.read32(addr);
             let dest = self.read32(addr.wrapping_add(4)) & 0x1FFF_FFE0;
             let last = header >> 31 != 0;
@@ -720,6 +742,11 @@ impl Memory {
     /// Registra un accesso ai registri Holly, per capire come il gioco
     /// configura l'hardware.
     fn note_holly(&mut self, a: u32, write: bool, value: u32) {
+        if write {
+            self.stat_hw_writes += 1;
+        } else {
+            self.stat_hw_reads += 1;
+        }
         let e = self.holly_stats.entry(a).or_insert((0, 0, false));
         e.0 += 1;
         e.1 = value;

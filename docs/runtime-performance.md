@@ -4,8 +4,13 @@
 
 | Avvio | Istruzioni | Tempo | Istruzioni/s |
 |---|---|---|---|
-| 12M native (prima della cache) | 12.000.000 | > 15 min | ~13.000/s |
-| 12M native (dopo la cache) | da misurare | da misurare | da misurare |
+| 12M native, prima della cache | 12.000.000 | interrotto a 15 min, mai finito | non misurato |
+| 2M native, dopo la cache | 2.000.000 | 2 s | ~1.000.000/s |
+| 3M native, dopo la cache | 3.000.000 | 2 s | ~1.500.000/s |
+| 4M native, dopo la cache | 4.000.000 | oltre 5 min | non misurato |
+
+La fase lenta comincia fra 3M e 4M istruzioni ed e' comune all'interprete:
+non e' nel codice tradotto, ma nel percorso di emulazione condiviso.
 
 ## Causa trovata
 

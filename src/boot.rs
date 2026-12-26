@@ -112,6 +112,14 @@ pub fn diagnostic(
             addr = addr.wrapping_add(2);
         }
     }
+    println!(
+        "contatori: video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={}",
+        g.cpu.mem.stat_video_iters,
+        g.cpu.mem.stat_maple_iters,
+        g.cpu.mem.stat_ta_pkgs,
+        g.cpu.mem.stat_hw_reads,
+        g.cpu.mem.stat_hw_writes
+    );
     print!("registri:");
     for i in 0..16 {
         print!(" r{i}=0x{:08x}", g.cpu.r[i]);
@@ -198,6 +206,6 @@ mod tests {
             video_evidence(6, 32, true, None),
             "boot video: ta_dma=6 ta_packets=32 start_render_written=true original_frame=not_presented"
         );
-        assert!(video_evidence(0, 0, false).contains("start_render_written=false"));
+        assert!(video_evidence(0, 0, false, None).contains("start_render_written=false"));
     }
 }
