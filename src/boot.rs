@@ -162,6 +162,7 @@ pub fn diagnostic(
         "istruzioni non decodificate: {}  campioni: {:?}",
         g.cpu.unknown_insns, g.cpu.unknown_samples
     );
+    println!("halfword FPU (SH-4): {}", g.cpu.fpu_half_insns);
     println!(
         "contatori: video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={}",
         g.cpu.mem.stat_video_iters,
