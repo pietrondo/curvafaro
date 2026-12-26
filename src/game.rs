@@ -37,6 +37,8 @@ pub struct Game {
     pub bad_pr: Option<(u32, u32, u32)>,
     /// Prima volta che la pila è scesa sotto l'area di guardia: (istruzione, R15).
     pub sp_low: Option<(u32, u32)>,
+    /// Frame mostrato dal PVR2, se il guest ha abilitato il display.
+    pub frame: Option<dc::pvr2::Frame>,
     /// Campioni di PC per capire dove passa il tempo (diagnostica).
     pub hotspots: std::collections::BTreeMap<u32, u32>,
     pub hotspot: bool,
@@ -74,13 +76,14 @@ impl Game {
         let mut bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
+        Ok(Game { cpu, bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
     /// dalla RAM o se resta bloccato in un ciclo stretto.
     pub fn run(&mut self, max_steps: u64) {
-        self.run_mode(max_steps, false)
+        self.run_mode(max_steps, false);
+        self.frame = dc::pvr2::display_frame(&self.cpu.mem);
     }
 
     /// Esecuzione con blocchi tradotti. Refuse to call this native execution
@@ -106,11 +109,15 @@ impl Game {
             }
         }
         self.cpu.aot_fault = None;
-        self.run_mode(max_steps, true)
+        self.run_mode(max_steps, true);
+        self.frame = dc::pvr2::display_frame(&self.cpu.mem);
     }
 
     fn run_mode(&mut self, max_steps: u64, native: bool) {
         let start_steps = self.cpu.steps;
+        // La variabile d'ambiente si legge una volta: chiedere al sistema a
+        // ogni blocco eseguito costa piu' del blocco stesso.
+        let irq_probe = std::env::var_os("SEGAGT_IRQ_PROBE").is_some();
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
         while self.cpu.steps.saturating_sub(start_steps) < max_steps {
@@ -154,7 +161,7 @@ impl Game {
                 }
             }
             let pc = self.cpu.pc;
-            if std::env::var_os("SEGAGT_IRQ_PROBE").is_some() {
+            if irq_probe {
                 match pc {
                     0x8C14_6E0C => println!(
                         "IRQ_RETURN pc=0x{pc:08x} sr=0x{:08x} ssr=0x{:08x} rb={} r0=0x{:08x} r15=0x{:08x}",
@@ -201,7 +208,7 @@ impl Game {
                 self.recent.pop_front();
             }
             self.recent.push_back(pc);
-            match if native { crate::gen::lookup(pc) } else { None } {
+            match if native { self.cpu.aot_block(pc) } else { None } {
                 Some(f) => {
                     // The lookup key may be a P1 alias; guest PC stays P2.
                     self.cpu.pc = pc;

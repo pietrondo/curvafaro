@@ -1,7 +1,9 @@
 pub mod bios;
 pub mod cpu;
 pub mod fpu;
+pub mod gdrom_ata;
 pub mod mem;
+pub mod pvr2;
 
 #[allow(unused_imports)]
 pub use cpu::{Cpu, Flow};

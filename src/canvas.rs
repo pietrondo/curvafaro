@@ -125,6 +125,28 @@ impl Canvas {
         }
     }
 
+
+    /// Copia un framebuffer 0x00RRGGBB nel bitmap, riga per riga.
+    pub fn blit(&self, pixels: &[u32], width: i32, height: i32, x: i32, y: i32) {
+        for row in 0..height {
+            let dst_y = y + row;
+            if dst_y < 0 || dst_y >= self.height {
+                continue;
+            }
+            for col in 0..width {
+                let dst_x = x + col;
+                let src = (row as usize) * (width as usize) + col as usize;
+                if dst_x < 0 || dst_x >= self.width || src >= pixels.len() {
+                    continue;
+                }
+                let offset = (dst_y as usize * self.width as usize + dst_x as usize) * 4;
+                unsafe {
+                    std::ptr::write_unaligned(self.bits.add(offset), pixels[src] & 0x00FF_FFFF);
+                }
+            }
+        }
+    }
+
     /// I pixel del bitmap, in formato 0x00RRGGBB, riga per riga dall'alto.
     pub fn pixels(&self) -> Vec<u32> {
         let n = (self.width * self.height) as usize;

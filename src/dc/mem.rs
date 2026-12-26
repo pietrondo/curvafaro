@@ -69,6 +69,8 @@ pub struct Memory {
     pub aica: Vec<u8>,
     /// Registri hardware: scritture e letture tornano indietro.
     pub regs: HashMap<u32, u32>,
+    /// Interfaccia ATA del drive GD-ROM (bus G1, 0x005F7000-0x005F70FF).
+    pub ata: crate::dc::gdrom_ata::Ata,
     /// Accessi a zone non ancora emulate (per capire cosa manca).
     pub unmapped: HashMap<u32, u64>,
     pub unmapped_total: u64,
@@ -146,6 +148,10 @@ pub struct Video {
     pub frame: u64,
     pub steps_per_frame: u64,
     pub steps_per_line: u64,
+    /// Riga di scansione corrente e posizione della prossima: il contatore
+    /// evita le divisioni a 64 bit a ogni istruzione.
+    scanline: u32,
+    next_line_at: u64,
     pub vblank: bool,
     pub field: u32,
     pub spg_load: u32,
@@ -167,11 +173,14 @@ impl Video {
         // spg.cpp, GPL-2.0): qui restano i valori di reset.
         let steps = 4_000_000u64;
         let load = 0x0106_0359u32;
+        let steps_per_line = steps / (((load >> 16) & 0x3FF) + 1) as u64;
         Video {
             position: 0,
             frame: 0,
             steps_per_frame: steps,
-            steps_per_line: steps / (((load >> 16) & 0x3FF) + 1) as u64,
+            steps_per_line,
+            scanline: 0,
+            next_line_at: steps_per_line,
             vblank: true,
             field: 0,
             spg_load: load,
@@ -191,6 +200,8 @@ impl Video {
         self.spg_vblank = vblank;
         self.spg_control = control;
         self.steps_per_line = (self.steps_per_frame / lines.max(1)).max(1);
+        self.scanline = (self.position / self.steps_per_line).min(self.lines() - 1) as u32;
+        self.next_line_at = (self.scanline as u64 + 1) * self.steps_per_line;
     }
 
     fn lines(&self) -> u64 {
@@ -198,7 +209,7 @@ impl Video {
     }
 
     fn line(&self) -> u32 {
-        (self.position / self.steps_per_line).min(self.lines() - 1) as u32
+        self.scanline
     }
 
     fn vsync(&self) -> bool {
@@ -210,14 +221,24 @@ impl Video {
 
     /// Avanza il tempo e restituisce i bit Holly della nuova linea.
     pub fn tick(&mut self, steps: u64) -> u32 {
-        let before = self.line();
+        let before = self.scanline;
         self.position += steps;
         if self.position >= self.steps_per_frame {
             self.position -= self.steps_per_frame;
             self.frame += 1;
             self.field ^= 1;
+            self.scanline = 0;
+            self.next_line_at = self.steps_per_line;
         }
-        let after = self.line();
+        while self.position >= self.next_line_at {
+            self.scanline += 1;
+            self.next_line_at += self.steps_per_line;
+            if self.scanline as u64 >= self.lines() {
+                self.scanline = 0;
+                self.next_line_at = self.steps_per_line;
+            }
+        }
+        let after = self.scanline;
         if after == before {
             return 0;
         }
@@ -260,6 +281,7 @@ impl Memory {
             vram: vec![0; VRAM_SIZE],
             aica: vec![0; AICA_SIZE],
             regs: HashMap::new(),
+            ata: crate::dc::gdrom_ata::Ata::new(),
             unmapped: HashMap::new(),
             unmapped_total: 0,
             unmapped_log: Vec::new(),
@@ -817,6 +839,12 @@ impl Memory {
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 3) * 8)) as u8;
         }
+        let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            let v = self.ata.read8(phys);
+            self.note_hw(a, false, v as u32);
+            return v;
+        }
         self.note_access(a, false, 0);
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 3) * 8)) as u8
     }
@@ -835,6 +863,12 @@ impl Memory {
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 2) * 8)) as u16;
         }
+        let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            let v = self.ata.read16(phys);
+            self.note_hw(a, false, v as u32);
+            return v;
+        }
         self.note_access(a, false, 0);
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 2) * 8)) as u16
     }
@@ -851,6 +885,11 @@ impl Memory {
             return u32::from_le_bytes([self.aica[o], self.aica[o + 1], self.aica[o + 2], self.aica[o + 3]]);
         }
         let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            let v = self.ata.read32(phys);
+            self.note_hw(a, false, v);
+            return v;
+        }
         if phys == 0x1FD8_000C {
             let v = self.tmu_tcnt0;
             self.note_hw(a, false, v);
@@ -936,6 +975,12 @@ impl Memory {
         if self.ccn_write(a, v as u32, 0xFF, (a & 3) * 8) {
             return;
         }
+        let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            self.ata.write8(phys, v);
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         self.note_access(a, true, v as u32);
         let base = a & !3;
         let cur = self.regs.get(&base).copied().unwrap_or(0);
@@ -963,6 +1008,12 @@ impl Memory {
         if self.ccn_write(a, v as u32, 0xFFFF, (a & 2) * 8) {
             return;
         }
+        let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            self.ata.write16(phys, v);
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         self.note_access(a, true, v as u32);
         let base = a & !3;
         let cur = self.regs.get(&base).copied().unwrap_or(0);
@@ -988,6 +1039,11 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if crate::dc::gdrom_ata::Ata::owns(phys) {
+            self.ata.write32(phys, v);
+            self.note_hw(a, true, v);
+            return;
+        }
         if self.dma_setup_trace_remaining != 0
             && self.ta_dma_count >= 3
             && (matches!(a, DMAC_SAR2 | DMAC_DMATCR2 | DMAC_CHCR2 | DMAC_DMAOR)

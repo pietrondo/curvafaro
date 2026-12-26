@@ -1049,9 +1049,15 @@ fn run_play(_disc_path: &str) {
 /// Esegue il binario originale: stato vivo a schermo, screenshot e self-test.
 /// La vecchia gara ricostruita è stata rimossa: non è avvio, self-test,
 /// screenshot né output di release.
-fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>, native_window: bool) {
+fn run_app(
+    disc_path: &str,
+    shot: Option<String>,
+    frame_out: Option<String>,
+    self_test: Option<String>,
+    native_window: bool,
+) {
     // Un controllo automatico passa solo --self-test: nessuna finestra.
-    if shot.is_none() {
+    if shot.is_none() && frame_out.is_none() {
         if let Some(path) = &self_test {
             let mut g = match game::Game::boot(disc_path) {
                 Ok(g) => g,
@@ -1097,7 +1103,7 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>, nat
         return;
     }
 
-    let background = shot.is_some();
+    let background = shot.is_some() || frame_out.is_some();
     let window = platform::Window::open(
         "Sega GT - ricompilazione statica",
         WIDTH,
@@ -1130,14 +1136,19 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>, nat
 
     // 2.000.000 istruzioni = un frame video del runtime. Per lo screenshot si
     // ferma dopo 120 frame; senza l'opzione la finestra resta aperta.
-    let total_frames: u32 = if shot.is_some() { 120 } else { u32::MAX };
+    let total_frames: u32 = if shot.is_some() || frame_out.is_some() { 120 } else { u32::MAX };
     for _frame in 0..total_frames {
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
-        let steps = if shot.is_some() { 500_000 } else { 2_000_000 };
+        let steps = if shot.is_some() || frame_out.is_some() { 500_000 } else { 2_000_000 };
         if native_window { g.run_native(steps); } else { g.run(steps); }
         if let Some(c) = &canvas {
             view::draw(c, &g, disc_path);
+            // Se il guest ha abilitato il display, il frame originale va in
+            // primo piano: e' la via 2D del PVR2 (dalla VRAM allo schermo).
+            if let Some(f) = &g.frame {
+                c.blit(&f.pixels, f.width as i32, f.height as i32, 0, 0);
+            }
             if let Some(w) = &window {
                 if w.pump() {
                     break;
@@ -1154,6 +1165,16 @@ fn run_app(disc_path: &str, shot: Option<String>, self_test: Option<String>, nat
         }
         if g.stopped.is_some() {
             break;
+        }
+    }
+
+    if let Some(path) = &frame_out {
+        match &g.frame {
+            Some(f) => match png::save(path, f.width, f.height, &f.pixels) {
+                Ok(()) => println!("frame originale salvato in {path} ({}x{})", f.width, f.height),
+                Err(e) => eprintln!("frame non salvato: {e}"),
+            },
+            None => println!("nessun frame del guest da salvare"),
         }
     }
 
@@ -1422,6 +1443,12 @@ fn main() {
         return;
     }
 
-    run_app(&disc, arg_value(&args, "--screenshot"), arg_value(&args, "--self-test"), args.iter().any(|a| a == "--native-window"));
+    run_app(
+        &disc,
+        arg_value(&args, "--screenshot"),
+        arg_value(&args, "--frame"),
+        arg_value(&args, "--self-test"),
+        args.iter().any(|a| a == "--native-window"),
+    );
     println!("tempo totale: {:?}", started.elapsed());
 }

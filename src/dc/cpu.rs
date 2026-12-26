@@ -29,6 +29,10 @@ pub struct Cpu {
     pub steps: u64,
     /// First untranslated guest PC reached by strict AOT calls.
     pub aot_fault: Option<u32>,
+    /// Cache dei blocchi AOT: `gen::lookup` scandisce linearmente 2856
+    /// moduli, piu' costoso del codice che esegue. La mappa e' gia' nota,
+    /// basta ricordare la risposta per ogni indirizzo visitato.
+    pub aot_cache: std::collections::HashMap<u32, Option<fn(&mut Cpu)>>,
 }
 
 pub enum Flow {
@@ -66,7 +70,13 @@ impl Cpu {
             mem: Memory::new(),
             steps: 0,
             aot_fault: None,
+            aot_cache: std::collections::HashMap::new(),
         }
+    }
+
+    /// Il blocco AOT di un indirizzo guest, con cache.
+    pub fn aot_block(&mut self, addr: u32) -> Option<fn(&mut Cpu)> {
+        *self.aot_cache.entry(addr).or_insert_with(|| crate::gen::lookup(addr))
     }
 
     /// Scambia i banchi R0-R7 quando SR.RB cambia, come il SH-4: le
@@ -706,7 +716,7 @@ impl Cpu {
             return false;
         }
         let mut entry = target;
-        let function = match crate::gen::lookup(target) {
+        let function = match self.aot_block(target) {
             Some(function) => function,
             None => {
                 let Some(alias) = p2_alias_to_p1(target) else {
@@ -714,7 +724,7 @@ impl Cpu {
                     self.aot_fault = Some(target);
                     return false;
                 };
-                let Some(function) = crate::gen::lookup(alias) else {
+                let Some(function) = self.aot_block(alias) else {
                     self.pc = target;
                     self.aot_fault = Some(target);
                     return false;

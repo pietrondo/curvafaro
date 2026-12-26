@@ -21,10 +21,19 @@ fn dump_ram(g: &mut game::Game, addr: u32, len: u32) {
 }
 
 /// Questo percorso è senza finestra: una richiesta di rendering non è un fotogramma.
-fn video_evidence(ta_dma: u64, ta_packets: usize, start_render_written: bool) -> String {
+fn video_evidence(
+    ta_dma: u64,
+    ta_packets: usize,
+    start_render_written: bool,
+    frame: Option<(u32, u32)>,
+) -> String {
+    let presented = match frame {
+        Some((w, h)) => format!("original_frame=presented {w}x{h}"),
+        None => "original_frame=not_presented".to_owned(),
+    };
     format!(
         "boot video: ta_dma={ta_dma} ta_packets={ta_packets} \
-         start_render_written={start_render_written} original_frame=not_presented"
+         start_render_written={start_render_written} {presented}"
     )
 }
 
@@ -74,6 +83,7 @@ pub fn diagnostic(
             g.cpu.mem.ta_dma_count,
             g.cpu.mem.ta_fifo.len(),
             g.cpu.mem.startrender_write.is_some(),
+            g.frame.as_ref().map(|f| (f.width, f.height)),
         )
     );
     if let Some(a) = watch {
@@ -131,6 +141,18 @@ pub fn diagnostic(
             println!("  {line}");
         }
     }
+    if !g.cpu.mem.ata.log.is_empty() {
+        println!("GD-ROM ATA ({} voci):", g.cpu.mem.ata.log.len());
+        for line in g.cpu.mem.ata.log.iter().take(20) {
+            println!("  {line}");
+        }
+    }
+    if !g.cpu.mem.ata.access_log.is_empty() {
+        println!("accessi ai registri del drive ({}):", g.cpu.mem.ata.access_log.len());
+        for line in g.cpu.mem.ata.access_log.iter().take(40) {
+            println!("  {line}");
+        }
+    }
     if g.cpu.mem.irq_count > 0 || !g.cpu.mem.irq_log.is_empty() {
         println!("interrupt consegnati: {}", g.cpu.mem.irq_count);
         for line in g.cpu.mem.irq_log.iter().take(40) {
@@ -173,7 +195,7 @@ mod tests {
     #[test]
     fn boot_video_keeps_render_requests_separate_from_presentation() {
         assert_eq!(
-            video_evidence(6, 32, true),
+            video_evidence(6, 32, true, None),
             "boot video: ta_dma=6 ta_packets=32 start_render_written=true original_frame=not_presented"
         );
         assert!(video_evidence(0, 0, false).contains("start_render_written=false"));
