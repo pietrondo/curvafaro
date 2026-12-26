@@ -163,6 +163,14 @@ pub fn diagnostic(
         g.cpu.unknown_insns, g.cpu.unknown_samples
     );
     println!("halfword FPU (SH-4): {}", g.cpu.fpu_half_insns);
+    // Dove passa il tempo il guest: i PC piu' campionati.
+    let mut hot: Vec<(u32, u64)> = g.cpu.pc_hist.iter().map(|(a, c)| (*a, *c)).collect();
+    hot.sort_by(|a, b| b.1.cmp(&a.1));
+    let hot_total: u64 = hot.iter().map(|(_, c)| *c).sum();
+    println!("PC del guest piu' eseguiti (campione 1/64, {hot_total} campioni):");
+    for (addr, count) in hot.iter().take(20) {
+        println!("  0x{addr:08x}  {count}");
+    }
     println!(
         "contatori: video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={}",
         g.cpu.mem.stat_video_iters,

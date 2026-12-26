@@ -41,6 +41,9 @@ pub struct Cpu {
     /// moduli, piu' costoso del codice che esegue. La mappa e' gia' nota,
     /// basta ricordare la risposta per ogni indirizzo visitato.
     pub aot_cache: std::collections::HashMap<u32, Option<fn(&mut Cpu)>>,
+    /// Istogramma dei PC del guest: dice dove passa il tempo. Campionato
+    /// ogni 64 istruzioni, quindi vale solo in modalita' interpretata.
+    pub pc_hist: std::collections::HashMap<u32, u64>,
 }
 
 pub enum Flow {
@@ -82,6 +85,7 @@ impl Cpu {
             unknown_samples: Vec::new(),
             aot_fault: None,
             aot_cache: std::collections::HashMap::new(),
+            pc_hist: std::collections::HashMap::new(),
         }
     }
 
@@ -171,6 +175,11 @@ impl Cpu {
     pub fn step(&mut self) {
         self.steps += 1;
         let pc = self.pc;
+        // Un campione ogni 64 istruzioni: costo trascurabile, e il profilo
+        // dei PC dice dove il guest passa il tempo.
+        if self.steps & 0x3F == 0 {
+            *self.pc_hist.entry(pc).or_insert(0) += 1;
+        }
         self.mem.pc = pc;
         let word = self.mem.read16(pc);
         let insn = decode(word, pc);
