@@ -121,7 +121,10 @@ pub struct Memory {
     /// Istruzioni emulate (una per tick_video) e ultimo campionamento dei
     /// registri SPG, per capire se il guest interroga in polling.
     pub instr_count: u64,
-    pub spg_poll_instr: [u64; 2],
+    pub spg_poll_instr: [u64; 3],
+    /// Bit che il guest ha appena cancellato da SB_ISTNRM: e' quelli che poi
+    /// aspetta di rivedere alzati (tipicamente il prossimo vertical blank).
+    pub istnrm_cleared: u32,
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
@@ -288,7 +291,8 @@ impl Memory {
             irq_log: Vec::new(),
             tmu_tcnt0: 0,
             instr_count: 0,
-            spg_poll_instr: [u64::MAX, u64::MAX],
+            spg_poll_instr: [u64::MAX; 3],
+            istnrm_cleared: 0,
             spg_revision: 0,
             startrender_write: None,
             render_done_pending: false,
@@ -354,6 +358,16 @@ impl Memory {
     pub fn tick_video(&mut self, steps: u64) {
         self.instr_count = self.instr_count.wrapping_add(1);
         self.tick_video_clock(steps);
+    }
+
+    /// Avanza il clock video di una riga se il guest sta interrogando in
+    /// polling il registro indicato: su hardware l'attesa brucia un frame
+    /// intero di cicli, qui il clock avanza e il conteggio istruzioni no.
+    fn poll_step(&mut self, idx: usize) {
+        if self.instr_count.wrapping_sub(self.spg_poll_instr[idx]) < 32 {
+            self.tick_video_clock(self.video.steps_per_line);
+        }
+        self.spg_poll_instr[idx] = self.instr_count;
     }
 
     /// Avanza il clock video e gli interrupt senza consumare un'istruzione:
@@ -540,6 +554,7 @@ impl Memory {
             // scrivere 1 cancella il bit di stato
             0x005F_6900 => {
                 self.istnrm &= !v;
+                self.istnrm_cleared = v;
                 self.recalc_irq();
             }
             // ISTEXT non si cancella scrivendo (lo fa il dispositivo)
@@ -866,10 +881,7 @@ impl Memory {
             // resta identica, ma il conteggio istruzioni non si trascina (come
             // le idle_wait dichiarate in dc-recomp).
             let idx = usize::from(phys == 0x005F_810C);
-            if self.instr_count.wrapping_sub(self.spg_poll_instr[idx]) < 32 {
-                self.tick_video_clock(self.video.steps_per_line);
-            }
-            self.spg_poll_instr[idx] = self.instr_count;
+            self.poll_step(idx);
             let s = self.video.status();
             self.note_hw(a, false, s);
             return s;
@@ -880,6 +892,15 @@ impl Memory {
         if phys == 0x005F_689C {
             self.note_hw(a, false, 0x0B);
             return 0x0B;
+        }
+        // Il guest aspetta un interrupt (di solito il vertical blank) in
+        // polling: se non c'e' niente in attesa si avanza il clock video di una
+        // riga per lettura, come per SPG_STATUS.
+        if phys == 0x005F_6900
+            && self.istnrm_cleared != 0
+            && (self.istnrm & self.istnrm_cleared) == 0
+        {
+            self.poll_step(2);
         }
         if let Some(v) = self.holly_int_read(phys) {
             self.note_hw(a, false, v);
