@@ -260,10 +260,12 @@ impl Aica {
     /// Ricalcola l'interrupt in attesa per l'ARM7 (SCIEB & SCIPD).
     fn update_arm(&mut self) {
         let pending = self.raw32(SCIEB) & self.raw32(SCIPD) & 0x7FF;
-        if pending != 0 {
-            self.arm_interrupt = true;
-            self.arm_level = self.level(pending);
-        }
+        // La linea di interrupt segue le sorgenti in attesa: quando il
+        // driver del suono le acknowledge (SCIRE) la linea va deassertata,
+        // altrimenti l'ARM7 ripeterebbe il handler all'infinito
+        // (Flycast, core/hw/arm7/arm_mem.cpp: interruptChange).
+        self.arm_interrupt = pending != 0;
+        self.arm_level = if pending != 0 { self.level(pending) } else { 0 };
     }
 
     /// Livello L del primo interrupt in attesa (SCILV0/1/2).
@@ -364,6 +366,20 @@ mod tests {
         assert_eq!(a.write(ARMRST, 1, 0), EV_ARM_RESET);
         // Una seconda scrittura identica non riavvia l'ARM7.
         assert_eq!(a.write(ARMRST, 1, 0), 0);
+    }
+
+    /// La linea di interrupt verso l'ARM7 va deassertata quando il driver
+    /// acknowledge la sorgente: altrimenti l'ARM7 ripeterebbe il handler.
+    #[test]
+    fn scire_deasserta_l_interrupt_arm7() {
+        let mut a = Aica::new();
+        a.write(SCIEB, 4, 1 << 6);
+        for _ in 0..256 {
+            a.tick_sample();
+        }
+        assert!(a.arm_interrupt);
+        a.write(SCIRE, 4, 1 << 6);
+        assert!(!a.arm_interrupt);
     }
 
     /// SCIPD si cancella scrivendo 1 in SCIRE.
