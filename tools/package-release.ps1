@@ -15,7 +15,7 @@ try {
     $stage = Join-Path $root "dist/recomp-gt-$Version-Windows-x64"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
-    Copy-Item 'target/release/segagt.exe', 'recomplauncher.json', 'README.md', 'LICENSE', 'NOTICE' -Destination $stage
+    Copy-Item 'target/release/segagt.exe', 'recomplauncher.json', 'README.md', 'LICENSE', 'NOTICE', 'CREDITS.md' -Destination $stage
 
     $forbidden = Get-ChildItem $stage -Recurse -File | Where-Object {
         $_.Extension -match '^\.(nrg|gdi|cdi|chd|iso|bin|dat|elf|gdr|cue|mdf|mds)$'

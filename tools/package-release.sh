@@ -12,7 +12,7 @@ stage="dist/recomp-gt-$version-Linux-x64"
 rm -rf "$stage"
 mkdir -p "$stage/usr/bin"
 cp target/release/segagt "$stage/usr/bin/segagt"
-cp recomplauncher.json README.md LICENSE NOTICE "$stage/"
+cp recomplauncher.json README.md LICENSE NOTICE CREDITS.md "$stage/"
 cp tools/segagt.desktop "$stage/segagt.desktop"
 cp tools/icon.png "$stage/segagt.png"
 

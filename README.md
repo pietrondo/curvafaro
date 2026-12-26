@@ -308,7 +308,8 @@ legally obtained copy of the game.
 
 The project moved from MIT to GPL-2.0-or-later on 26 December 2026, so that code from
 GPL-2.0 projects (dc-recomp, Flycast) can be reused in the hardware runtime. Releases
-published before that date stay under MIT, and the sole author of the original code is
-the only copyright holder of this project, so no third-party consent is needed.
+published before that date stay under MIT. The original code was written by a single
+author (Pietro Capriata) and every commit in this repository is his, so no third-party
+consent is needed.
 Anyone who distributes this program must offer its corresponding source (GPL-2.0
 section 3): this repository at the tagged release is that offer.
