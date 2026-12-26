@@ -1,3 +1,5 @@
+pub mod aica;
+pub mod arm7;
 pub mod bios;
 pub mod cpu;
 pub mod fpu;

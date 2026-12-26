@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Derivato da: flyinghead/flycast (https://github.com/flyinghead/flycast) - GPL-2.0 -
+// codifica delle istruzioni ARM7TDMI e spazio di indirizzamento dell'ARM7.
+//! Derivato anche da: bwalsh321/dc-recomp (https://github.com/bwalsh321/dc-recomp) -
+//! GPL-2.0 - campi del CPSR nella MSR, vettore del FIQ e indirizzo di ritorno.
+//! Interprete ARM7TDMI in modalita' ARM: serve per il programma del suono
+//! Sega che il gioco copia nella wave memory dell'AICA.
+//!
+//! Copre il sottoinsieme usato da quel programma: elaborazione dati
+//! (immediati e registri, con shift), load/store (byte, halfword, word, con
+//! pre/post indicizzamento), trasferimenti multipli, branch (B, BL, BX),
+//! moltiplicazioni, MRS/MSR. Un'istruzione non riconosciuta ferma l'ARM7 e
+//! viene contata.
+
+use crate::dc::mem::Memory;
+
+/// Vettore del FIQ dell'ARM7.
+const FIQ_VECTOR: u32 = 0x0000_001C;
+
+pub struct Arm7 {
+    /// Registri generali.
+    pub r: [u32; 16],
+    /// Flag N, Z, C, V (bit 31, 30, 29, 28).
+    pub flags: u32,
+    /// Interrupt veloci mascherati (bit 6 del CPSR).
+    pub fiq_masked: bool,
+    /// Interrupt normali mascherati (bit 7 del CPSR).
+    pub irq_masked: bool,
+    /// Program counter.
+    pub pc: u32,
+    /// L'ARM7 e' attivo: lo attiva il guest scrivendo ARMRST.
+    pub enabled: bool,
+    /// Istruzioni eseguite.
+    pub instructions: u64,
+    /// Istruzioni non riconosciute.
+    pub undefined: u64,
+    /// FIQ presi.
+    pub fiqs: u64,
+    /// Ultimo program counter eseguito.
+    pub last_pc: u32,
+    /// Istruzioni eseguite dall'ultimo campione audio.
+    pub since_sample: u32,
+    /// Istogramma dei PC: dice dove l'ARM7 passa il tempo.
+    pub pc_hist: std::collections::BTreeMap<u32, u64>,
+    /// Ultimi PC eseguiti: mostrano il cammino che porta fuori strada.
+    pub pc_ring: std::collections::VecDeque<u32>,
+    /// CPSR salvato dall'ultima eccezione (FIQ): serve al ritorno.
+    pub spsr: u32,
+    /// Traccia delle prime istruzioni (SEGAGT_ARM7_TRACE).
+    pub trace: bool,
+    /// Istruzioni tracciate dall'ultimo reset.
+    pub trace_count: u64,
+}
+
+impl Arm7 {
+    pub fn new() -> Arm7 {
+        Arm7 {
+            r: [0; 16],
+            flags: 0,
+            fiq_masked: true,
+            irq_masked: true,
+            pc: 0x0000_0000,
+            spsr: 0x0000_0013,
+            enabled: false,
+            instructions: 0,
+            undefined: 0,
+            fiqs: 0,
+            last_pc: 0,
+            since_sample: 0,
+            pc_hist: std::collections::BTreeMap::new(),
+            pc_ring: std::collections::VecDeque::with_capacity(64),
+            trace: std::env::var_os("SEGAGT_ARM7_TRACE").is_some(),
+            trace_count: 0,
+        }
+    }
+
+    /// Reset: l'ARM7 riparte dal programma del suono, come in Flycast
+    /// (arm7.cpp, reset) e in dc-recomp (arm7.cpp, Cpu::reset): il programma
+    /// sta a inizio wave memory e gli interrupt sono mascherati.
+    pub fn reset(&mut self) {
+        self.r = [0; 16];
+        self.r[13] = 0x0300_7F00;
+        self.flags = 0;
+        self.fiq_masked = true;
+        self.irq_masked = true;
+        self.pc = 0x0000_0000;
+        self.spsr = 0x0000_0013;
+        self.enabled = true;
+        self.trace_count = 0;
+    }
+
+    #[inline]
+    fn n(&self) -> bool {
+        self.flags & (1 << 31) != 0
+    }
+    #[inline]
+    fn z(&self) -> bool {
+        self.flags & (1 << 30) != 0
+    }
+    #[inline]
+    fn c(&self) -> bool {
+        self.flags & (1 << 29) != 0
+    }
+    #[inline]
+    fn v(&self) -> bool {
+        self.flags & (1 << 28) != 0
+    }
+
+    fn set_flags(&mut self, n: bool, z: bool, c: bool, v: bool) {
+        self.flags = (if n { 1 << 31 } else { 0 })
+            | (if z { 1 << 30 } else { 0 })
+            | (if c { 1 << 29 } else { 0 })
+            | (if v { 1 << 28 } else { 0 });
+    }
+
+    /// Condizione dell'istruzione: se falsa l'istruzione viene saltata.
+    fn condition(&self, cond: u32) -> bool {
+        match cond {
+            0 => self.z(),
+            1 => !self.z(),
+            2 => self.c(),
+            3 => !self.c(),
+            4 => self.n(),
+            5 => !self.n(),
+            6 => self.v(),
+            7 => !self.v(),
+            8 => self.c() && !self.z(),
+            9 => !self.c() || self.z(),
+            10 => self.n() == self.v(),
+            11 => self.n() != self.v(),
+            12 => !self.z() && self.n() == self.v(),
+            13 => self.z() || self.n() != self.v(),
+            14 => true,
+            _ => false,
+        }
+    }
+
+    /// Valore del CPSR letto con MRS.
+    fn cpsr(&self) -> u32 {
+        let mut cpsr = self.flags;
+        if self.fiq_masked {
+            cpsr |= 1 << 6;
+        }
+        if self.irq_masked {
+            cpsr |= 1 << 7;
+        }
+        cpsr | 0x13
+    }
+
+    /// Ripristina flags e mascheramenti da un CPSR salvato.
+    fn restore_cpsr(&mut self, value: u32) {
+        self.flags = value & 0xFF00_0000;
+        self.fiq_masked = value & (1 << 6) != 0;
+        self.irq_masked = value & (1 << 7) != 0;
+    }
+
+    /// Esegue un'istruzione ARM.
+    pub fn step(&mut self, mem: &mut Memory) {
+        if !self.enabled {
+            return;
+        }
+        // L'AICA avvisa l'ARM7 con un FIQ quando SCIPD & SCIEB e' nonzero
+        // (dc-recomp, Aica::update_arm_irq).
+        if !self.fiq_masked && mem.aica_regs.arm_interrupt {
+            self.take_fiq();
+            return;
+        }
+        let pc = self.pc;
+        self.last_pc = pc;
+        // r15 vale pc+8 durante l'istruzione: serve alle LDR/STR relative
+        // al PC (dc-recomp, Cpu::run: r[15] = cur + 8).
+        self.r[15] = pc.wrapping_add(8);
+        // Il campione ogni 64 istruzioni: conta dove passa il tempo senza
+        // rallentare l'interprete.
+        if self.instructions % 64 == 0 && self.pc_hist.len() < 4096 {
+            *self.pc_hist.entry(pc).or_insert(0) += 1;
+        }
+        if self.pc_ring.len() >= 64 {
+            self.pc_ring.pop_front();
+        }
+        self.pc_ring.push_back(pc);
+        let insn = mem.arm7_read32(pc);
+        // Traccia opzionale delle prime istruzioni: serve a controllare a
+        // mano la decodifica (SEGAGT_ARM7_TRACE).
+        if self.trace && self.trace_count < 200 {
+            eprintln!(
+                "ARM7 pc=0x{pc:08x} insn=0x{insn:08x} r0=0x{:08x} r1=0x{:08x} r2=0x{:08x} r8=0x{:08x} r10=0x{:08x}",
+                self.r[0], self.r[1], self.r[2], self.r[8], self.r[10]
+            );
+        }
+        self.pc = pc.wrapping_add(4);
+        self.instructions += 1;
+        self.trace_count += 1;
+        self.since_sample += 1;
+        if !self.condition(insn >> 28) {
+            return;
+        }
+        match (insn >> 25) & 7 {
+            0 => self.zero_branch(insn, pc, mem),
+            1 => self.data_processing(insn, true),
+            2 | 3 => self.load_store(insn, mem),
+            4 => self.block_transfer(insn, mem),
+            5 => self.branch(insn, pc),
+            7 => {
+                // SWI: il suono si ferma, non e' un'istruzione che usiamo.
+                self.undefined += 1;
+                self.enabled = false;
+            }
+            _ => {
+                self.undefined += 1;
+                self.enabled = false;
+            }
+        }
+    }
+
+    /// Il FIQ salta al vettore 0x1C e torna con r14.
+    fn take_fiq(&mut self) {
+        self.spsr = self.cpsr();
+        self.r[14] = self.pc.wrapping_add(4);
+        self.fiq_masked = true;
+        self.pc = FIQ_VECTOR;
+        self.fiqs += 1;
+    }
+
+    /// Codificazioni con bit 27-25 = 000: dati, moltiplicazioni, BX, MRS/MSR.
+    fn zero_branch(&mut self, insn: u32, pc: u32, mem: &mut Memory) {
+        // BX e BLX.
+        if insn & 0x0FFF_FFF0 == 0x012F_FF10 || insn & 0x0FFF_FFF0 == 0x012F_FF30 {
+            self.branch_exchange(insn, pc);
+            return;
+        }
+        // MRS: 0x010F0000.
+        if insn & 0x0FFF_0FF0 == 0x010F_0000 {
+            self.mrs(insn);
+            return;
+        }
+        // MSR: bit 21 alto distingue la scrittura dal caricamento.
+        if insn & 0x0F80_0000 == 0x0100_0000 && insn & 0x0020_0000 != 0 {
+            self.msr(insn);
+            return;
+        }
+        match (insn >> 4) & 0xF {
+            0b1001 => self.multiply(insn),
+            0b1011 => {
+                // Bit 23 alto: moltiplicazione a 64 bit; altrimenti load/store
+                // a mezze parole o byte con segno.
+                if insn & 0x0080_0000 != 0 {
+                    self.multiply_long(insn);
+                } else {
+                    self.halfword_transfer(insn, mem);
+                }
+            }
+            _ => self.data_processing(insn, false),
+        }
+    }
+
+    /// Elaborazione dati: opcode nei bit 21-24, operando 2 immediato o
+    /// registro con shift.
+    fn data_processing(&mut self, insn: u32, immediate: bool) {
+        let rn = ((insn >> 16) & 0xF) as usize;
+        let rd = ((insn >> 12) & 0xF) as usize;
+        let set = insn & 0x0010_0000 != 0;
+        let opcode = (insn >> 21) & 0xF;
+        let a = self.r[rn];
+        let carry_in = self.c();
+        let (b, shift_carry) = if immediate {
+            let rot = ((insn >> 8) & 0xF) * 2;
+            let value = insn & 0xFF;
+            let rotated = value.rotate_right(rot);
+            (rotated, rotated & 0x8000_0000 != 0)
+        } else {
+            let rm = (insn & 0xF) as usize;
+            let kind = (insn >> 5) & 3;
+            let amount = (insn >> 7) & 0x1F;
+            let amount = if amount == 0 && kind != 0 { 1 } else { amount };
+            self.shift(self.r[rm], amount, kind, carry_in)
+        };
+        let (result, c_flag, v_flag) = match opcode {
+            0x0 => (a & b, shift_carry, self.v()),
+            0x1 => (a ^ b, shift_carry, self.v()),
+            // SUB e RSB: carry in 1 (a + ~b + 1), come in dc-recomp.
+            0x2 => self.add_with_carry(a, !b, true),
+            0x3 => self.add_with_carry(b, !a, true),
+            // ADD e CMN: carry in 0.
+            0x4 => self.add_with_carry(a, b, false),
+            // ADC prende il carry corrente.
+            0x5 => self.add_with_carry(a, b, carry_in),
+            // SBC e RSC: carry in negato.
+            0x6 => self.add_with_carry(a, !b, carry_in),
+            0x7 => self.add_with_carry(b, !a, carry_in),
+            0x8 => (a & b, shift_carry, self.v()),
+            0x9 => (a ^ b, shift_carry, self.v()),
+            0xA => self.add_with_carry(a, !b, true),
+            0xB => self.add_with_carry(a, b, false),
+            0xC => (a | b, shift_carry, self.v()),
+            0xD => (b, shift_carry, self.v()),
+            0xE => (a & !b, shift_carry, self.v()),
+            _ => (!b, shift_carry, self.v()),
+        };
+        let writes = !matches!(opcode, 0x8 | 0x9 | 0xA | 0xB);
+        if writes && rd == 15 {
+            // Scrittura su PC: il ritorno da un'eccezione (SUBS pc, lr, #4)
+            // ripristina anche il CPSR.
+            if set {
+                self.restore_cpsr(self.spsr);
+            }
+            self.pc = result & !3;
+        } else if writes {
+            self.r[rd] = result;
+        }
+        if set {
+            self.set_flags(
+                result & 0x8000_0000 != 0,
+                result == 0,
+                c_flag,
+                v_flag,
+            );
+        }
+    }
+
+    /// Somma con carry: ritorna risultato, carry e overflow.
+    fn add_with_carry(&self, a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
+        let carry = u64::from(carry);
+        let sum = u64::from(a) + u64::from(b) + carry;
+        let result = sum as u32;
+        let overflow = (!(a ^ b) & (a ^ result)) & 0x8000_0000 != 0;
+        (result, sum > u64::from(u32::MAX), overflow)
+    }
+
+    /// Shift di un valore: LSL, LSR, ASR, ROR/RRX.
+    fn shift(&self, value: u32, amount: u32, kind: u32, carry_in: bool) -> (u32, bool) {
+        match kind {
+            0 => {
+                if amount == 0 {
+                    (value, carry_in)
+                } else if amount < 32 {
+                    (value << amount, value & (1 << (32 - amount)) != 0)
+                } else if amount == 32 {
+                    (0, value & 1 != 0)
+                } else {
+                    (0, false)
+                }
+            }
+            1 => {
+                if amount == 0 {
+                    (value, carry_in)
+                } else if amount < 32 {
+                    (value >> amount, value & (1 << (amount - 1)) != 0)
+                } else if amount == 32 {
+                    (0, value & 0x8000_0000 != 0)
+                } else {
+                    (0, false)
+                }
+            }
+            2 => {
+                let shifted = ((value as i32) >> amount.min(31)) as u32;
+                let carry = if amount == 0 {
+                    carry_in
+                } else if amount < 32 {
+                    value & (1 << (amount - 1)) != 0
+                } else {
+                    value & 0x8000_0000 != 0
+                };
+                (shifted, carry)
+            }
+            _ => {
+                if amount == 0 {
+                    // RRX: rotazione a destra di un bit con carry.
+                    let carry = value & 1 != 0;
+                    ((value >> 1) | (if carry_in { 0x8000_0000 } else { 0 }), carry)
+                } else {
+                    let amount = amount % 32;
+                    if amount == 0 {
+                        (value, value & 0x8000_0000 != 0)
+                    } else {
+                        (value.rotate_right(amount), value & (1 << (amount - 1)) != 0)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load e store con indirizzamento a offset immediato o da registro.
+    fn load_store(&mut self, insn: u32, mem: &mut Memory) {
+        let rn = ((insn >> 16) & 0xF) as usize;
+        let rd = ((insn >> 12) & 0xF) as usize;
+        let pre = insn & 0x0100_0000 != 0;
+        let up = insn & 0x0080_0000 != 0;
+        let byte = insn & 0x0040_0000 != 0;
+        let writeback = insn & 0x0020_0000 != 0;
+        let load = insn & 0x0010_0000 != 0;
+        let offset = if insn & 0x0200_0000 != 0 {
+            self.r[(insn & 0xF) as usize]
+        } else {
+            insn & 0xFFF
+        };
+        let base = self.r[rn];
+        let addr = if up {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        };
+        let ea = if pre { addr } else { base };
+        if load {
+            let value = if byte {
+                mem.arm7_read8(ea) as u32
+            } else {
+                mem.arm7_read32(ea)
+            };
+            if rd == 15 {
+                self.pc = value & !3;
+            } else {
+                self.r[rd] = value;
+            }
+        } else {
+            let value = self.r[rd];
+            if byte {
+                mem.arm7_write8(ea, value as u8);
+            } else {
+                mem.arm7_write32(ea, value);
+            }
+        }
+        if !pre || writeback {
+            self.r[rn] = addr;
+        }
+    }
+
+    /// Load e store di mezze parole e di byte con segno.
+    fn halfword_transfer(&mut self, insn: u32, mem: &mut Memory) {
+        let rn = ((insn >> 16) & 0xF) as usize;
+        let rd = ((insn >> 12) & 0xF) as usize;
+        let pre = insn & 0x0100_0000 != 0;
+        let up = insn & 0x0080_0000 != 0;
+        let writeback = insn & 0x0020_0000 != 0;
+        let load = insn & 0x0010_0000 != 0;
+        // I bit 7-4 dicono la grandezza: 1011 mezza parola, 1101 byte con
+        // segno, 1111 mezza parola con segno.
+        let kind = (insn >> 4) & 0xF;
+        let register_form = insn & 0x0020_0000 != 0;
+        let offset = if register_form {
+            self.r[(insn & 0xF) as usize]
+        } else {
+            let imm4 = (insn >> 5) & 0xF;
+            let half = (insn >> 10) & 1;
+            imm4 * 4 + half * 2
+        };
+        let base = self.r[rn];
+        let addr = if up {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        };
+        let ea = if pre { addr } else { base };
+        if load {
+            let value = match kind {
+                0b1011 => mem.arm7_read16(ea) as u32,
+                0b1101 => mem.arm7_read8(ea) as i8 as i32 as u32,
+                _ => mem.arm7_read16(ea) as i16 as i32 as u32,
+            };
+            if rd == 15 {
+                self.pc = value & !3;
+            } else {
+                self.r[rd] = value;
+            }
+        } else {
+            let value = self.r[rd];
+            if kind == 0b1011 {
+                mem.arm7_write16(ea, value as u16);
+            } else {
+                mem.arm7_write8(ea, value as u8);
+            }
+        }
+        if !pre || writeback {
+            self.r[rn] = addr;
+        }
+    }
+
+    /// Trasferimento multiplo di registri.
+    fn block_transfer(&mut self, insn: u32, mem: &mut Memory) {
+        let rn = ((insn >> 16) & 0xF) as usize;
+        let up = insn & 0x0080_0000 != 0;
+        let writeback = insn & 0x0020_0000 != 0;
+        let load = insn & 0x0010_0000 != 0;
+        let list = insn & 0xFFFF;
+        let count = list.count_ones();
+        let base = self.r[rn];
+        let mut addr = if up {
+            base
+        } else {
+            base.wrapping_sub(4 * count)
+        };
+        for reg in 0..16 {
+            if list & (1 << reg) == 0 {
+                continue;
+            }
+            if load {
+                let value = mem.arm7_read32(addr);
+                if reg == 15 {
+                    self.pc = value & !3;
+                } else {
+                    self.r[reg] = value;
+                }
+            } else {
+                let value = if reg == 15 {
+                    self.r[15].wrapping_add(4)
+                } else {
+                    self.r[reg]
+                };
+                mem.arm7_write32(addr, value);
+            }
+            addr = addr.wrapping_add(4);
+        }
+        if writeback {
+            self.r[rn] = if up {
+                base.wrapping_add(4 * count)
+            } else {
+                base.wrapping_sub(4 * count)
+            };
+        }
+    }
+
+    /// Branch e link.
+    fn branch(&mut self, insn: u32, pc: u32) {
+        // Il salto e' relativo a PC+8 e l'offset e' con segno: i 24 bit
+        // vanno estesi con il segno.
+        let offset = ((insn & 0x00FF_FFFF) as i32) << 8 >> 8;
+        let delta = offset.wrapping_shl(2);
+        let target = (pc.wrapping_add(8) as i32).wrapping_add(delta) as u32;
+        if insn & 0x0100_0000 != 0 {
+            self.r[14] = pc.wrapping_add(4);
+        }
+        self.pc = target;
+    }
+
+    /// BX e BLX: il salto va all'indirizzo letto da un registro.
+    fn branch_exchange(&mut self, insn: u32, pc: u32) {
+        let target = self.r[(insn & 0xF) as usize] & !1;
+        if insn & 0x0100_0000 != 0 {
+            self.r[14] = pc.wrapping_add(4);
+        }
+        self.pc = target;
+    }
+
+    /// MUL e MLA.
+    fn multiply(&mut self, insn: u32) {
+        let rd = ((insn >> 16) & 0xF) as usize;
+        let rn = ((insn >> 12) & 0xF) as usize;
+        let rm = ((insn >> 8) & 0xF) as usize;
+        let rs = (insn & 0xF) as usize;
+        let product = self.r[rs].wrapping_mul(self.r[rm]);
+        let result = if insn & 0x0020_0000 != 0 {
+            product.wrapping_add(self.r[rn])
+        } else {
+            product
+        };
+        self.r[rd] = result;
+        if insn & 0x0010_0000 != 0 {
+            self.set_flags(
+                result & 0x8000_0000 != 0,
+                result == 0,
+                self.c(),
+                self.v(),
+            );
+        }
+    }
+
+    /// Moltiplicazioni a 64 bit (UMULL e SMULL).
+    fn multiply_long(&mut self, insn: u32) {
+        let rd_hi = ((insn >> 16) & 0xF) as usize;
+        let rd_lo = ((insn >> 12) & 0xF) as usize;
+        let rm = ((insn >> 8) & 0xF) as usize;
+        let rs = (insn & 0xF) as usize;
+        let product = if insn & 0x0040_0000 != 0 {
+            (self.r[rs] as i32 as i64).wrapping_mul(self.r[rm] as i32 as i64) as u64
+        } else {
+            u64::from(self.r[rs]).wrapping_mul(u64::from(self.r[rm]))
+        };
+        self.r[rd_lo] = product as u32;
+        self.r[rd_hi] = (product >> 32) as u32;
+    }
+
+    /// Lettura del CPSR.
+    fn mrs(&mut self, insn: u32) {
+        let rd = ((insn >> 12) & 0xF) as usize;
+        self.r[rd] = if insn & (1 << 22) != 0 {
+            self.spsr
+        } else {
+            self.cpsr()
+        };
+    }
+
+    /// Scrittura del CPSR o dello SPSR: i bit 19-16 scelgono i campi
+    /// (NZCV, GE, modo, controllo), come in dc-recomp (Cpu::psr_transfer).
+    /// Il campo "controllo" (bit 16) contiene I (bit 7) e F (bit 6).
+    fn msr(&mut self, insn: u32) {
+        let value = if insn & 0x0200_0000 != 0 {
+            let rot = ((insn >> 8) & 0xF) * 2;
+            (insn & 0xFF).rotate_right(rot)
+        } else {
+            self.r[(insn & 0xF) as usize]
+        };
+        let to_spsr = insn & (1 << 22) != 0;
+        if insn & (1 << 19) != 0 {
+            // N, Z, C e V.
+            self.flags = (self.flags & 0x00FF_FFFF) | (value & 0xFF00_0000);
+        }
+        if insn & (1 << 16) != 0 {
+            // I e F: i mascheramenti degli interrupt.
+            self.fiq_masked = value & (1 << 6) != 0;
+            self.irq_masked = value & (1 << 7) != 0;
+        }
+        if to_spsr {
+            self.spsr = (self.spsr & 0xFF00_00FF) | (value & 0xFF00_00FF);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un piccolo programma ARM: mov r0,#1 ; str r0,[r1].
+    #[test]
+    fn arm7_esegue_mov_e_str() {
+        let mut mem = Memory::new();
+        mem.arm7_write32(0x0000_0000, 0xE3A0_0001);
+        mem.arm7_write32(0x0000_0004, 0xE581_0000);
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.r[1] = 0x0001_0000;
+        arm7.step(&mut mem);
+        arm7.step(&mut mem);
+        assert_eq!(mem.arm7_read32(0x0001_0000), 1);
+        assert_eq!(arm7.instructions, 2);
+        assert_eq!(arm7.undefined, 0);
+    }
+
+    /// Un branch all'indietro deve tornare al programma.
+    #[test]
+    fn arm7_gestisce_i_branch() {
+        let mut mem = Memory::new();
+        // b -1 (salta l'istruzione successiva) e poi mov r0,#7
+        mem.arm7_write32(0x0000_0000, 0xEAFF_FFFF);
+        mem.arm7_write32(0x0000_0004, 0xE3A0_0007);
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.step(&mut mem);
+        assert_eq!(arm7.last_pc, 0x0000_0000);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[0], 7);
+    }
+
+    /// MSR CPSR_c deve poter togliere la maschera del FIQ: senza questo
+    /// l'ARM7 non serve mai l'interrupt dell'AICA (dc-recomp, psr_transfer).
+    #[test]
+    fn msr_toglie_la_maschera_del_fiq() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        // MSR CPSR_c, r0 con r0 = 0: I e F azzerati.
+        mem.arm7_write32(0x0000_0000, 0xE121_0000);
+        arm7.r[0] = 0;
+        arm7.step(&mut mem);
+        assert!(!arm7.fiq_masked);
+        assert!(!arm7.irq_masked);
+    }
+
+    /// Il ritorno dal FIQ (SUBS pc, lr, #4) ripristina il PC e le maschere.
+    #[test]
+    fn il_ritorno_dal_fiq_ripristina_le_maschere() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, FIQ_VECTOR);
+        // SUBS pc, lr, #4
+        mem.arm7_write32(FIQ_VECTOR, 0xE25E_F004);
+        arm7.step(&mut mem);
+        assert!(!arm7.fiq_masked);
+        assert_eq!(arm7.pc, 0);
+    }
+
+    /// SUB deve sottrarre uno, indipendentemente dal carry.
+    #[test]
+    fn sub_sottrae_uno_anche_con_carry_attivo() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        // SUBS r0, r1, #1 con r1 = 3 e carry attivo.
+        mem.arm7_write32(0x0000_0000, 0xE251_0001);
+        arm7.r[1] = 3;
+        arm7.flags |= 1 << 29;
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[0], 2);
+        // Il contatore deve arrivare a zero: la Z si alza.
+        mem.arm7_write32(0x0000_0004, 0xE252_2001);
+        arm7.r[2] = 1;
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[2], 0);
+        assert!(arm7.z());
+    }
+
+    /// Una LDR relativa al PC deve leggere dalla parola giusta: r15 vale
+    /// pc+8 durante l'istruzione.
+    #[test]
+    fn ldr_relativa_al_pc_legge_dalla_parola_giusta() {
+        let mut mem = Memory::new();
+        // LDR r1, [pc, #4] a 0x00: la parola letta e' quella a 0x0C.
+        mem.arm7_write32(0x0000_0000, 0xE59F_1004);
+        mem.arm7_write32(0x0000_000C, 0x1234_5678);
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[1], 0x1234_5678);
+    }
+
+    /// Il FIQ dell'AICA deve portare l'ARM7 al vettore 0x1C.
+    #[test]
+    fn il_fiq_aica_porta_al_vettore() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        // Il programma abilita i FIQ e aspetta: mrs/msr al posto di un nop.
+        mem.arm7_write32(0x0000_0000, 0xE3A0_0000);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, 0x0000_0004);
+        mem.aica_regs.arm_interrupt = true;
+        arm7.fiq_masked = false;
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, FIQ_VECTOR);
+        assert_eq!(arm7.fiqs, 1);
+    }
+}

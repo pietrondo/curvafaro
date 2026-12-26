@@ -22,6 +22,9 @@ fn untranslated_native_reason(native: bool, pc: u32) -> Option<String> {
 
 pub struct Game {
     pub cpu: dc::Cpu,
+    /// L'ARM7 dell'AICA: esegue il programma del suono che il gioco copia
+    /// nella wave memory.
+    pub arm7: dc::arm7::Arm7,
     pub bios: dc::bios::Bios,
     pub disc: Disc,
     pub entry: u32,
@@ -82,7 +85,7 @@ impl Game {
         let mut bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
+        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
@@ -119,6 +122,28 @@ impl Game {
         self.frame = dc::pvr2::display_frame(&self.cpu.mem);
     }
 
+    /// Fa avanzare l'ARM7 dell'AICA di un'istruzione e, ogni 512 sue
+    /// istruzioni, campiona l'AICA (un campione audio ogni 22,6 MHz / 44,1 kHz).
+    fn step_arm7(&mut self) {
+        // L'ordine conta: il fermo viene applicato prima del rilascio, cosi'
+        // una scrittura di ARMRST=1 seguita da ARMRST=0 lascia l'ARM7 acceso.
+        if self.cpu.mem.arm_hold_pending {
+            self.cpu.mem.arm_hold_pending = false;
+            self.arm7.enabled = false;
+        }
+        if self.cpu.mem.arm_reset_pending {
+            self.cpu.mem.arm_reset_pending = false;
+            self.arm7.reset();
+        }
+        let mem = &mut self.cpu.mem;
+        let arm7 = &mut self.arm7;
+        arm7.step(mem);
+        if arm7.since_sample >= 512 {
+            arm7.since_sample = 0;
+            mem.tick_aica_sample();
+        }
+    }
+
     fn run_mode(&mut self, max_steps: u64, native: bool) {
         let start_steps = self.cpu.steps;
         // La variabile d'ambiente si legge una volta: chiedere al sistema a
@@ -136,6 +161,10 @@ impl Game {
             .filter(|v| *v > 0)
             .unwrap_or(1_000_000);
         let mut last_mark = 0u64;
+        // L'ARM7 gira a 22,6 MHz contro i 200 MHz dello SH-4: una sua
+        // istruzione ogni nove dello SH-4 mantiene il clock dell'AICA
+        // vicino a quello reale.
+        let mut arm7_budget: u32 = 0;
         let mut last_print = std::time::Instant::now();
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
@@ -291,6 +320,11 @@ impl Game {
                     self.cpu.step();
                     LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);
                     self.cpu.mem.tick_video(1);
+                    arm7_budget += 1;
+                    if arm7_budget >= 9 {
+                        arm7_budget = 0;
+                        self.step_arm7();
+                    }
                     LAST_STAGE.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -368,7 +402,7 @@ mod native_mode_tests {
         cpu.pc = pc;
         cpu.mem.write16(pc, 0x0009);
         let mut game = super::Game {
-            cpu, bios: crate::dc::bios::Bios::new(),
+            cpu, arm7: crate::dc::arm7::Arm7::new(), bios: crate::dc::bios::Bios::new(),
             disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
             entry: pc, program_sha256: env!("SEGAGT_GAME_STAMP").into(),
             stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0,
