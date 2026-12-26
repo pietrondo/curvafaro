@@ -171,6 +171,21 @@ pub fn diagnostic(
         g.cpu.mem.stat_hw_reads,
         g.cpu.mem.stat_hw_writes
     );
+    // L'ARM7 e l'AICA: quante istruzioni ha eseguito il programma del suono
+    // e quanti interrupt sono arrivati al guest.
+    println!(
+        "ARM7/AICA: istruzioni_arm7={} non_riconosciute={} ultimo_pc=0x{:08x} \
+         interrupt_aica={} reset_arm7={}",
+        g.arm7.instructions,
+        g.arm7.undefined,
+        g.arm7.last_pc,
+        g.cpu.mem.aica_irq_count,
+        g.cpu.mem.aica_regs.arm_resets
+    );
+    println!(
+        "ARM7 avvii: ripartenze={} (ARMRST={})",
+        g.cpu.mem.arm_starts, g.cpu.mem.aica_regs.arm_resets
+    );
     print!("registri:");
     for i in 0..16 {
         print!(" r{i}=0x{:08x}", g.cpu.r[i]);
