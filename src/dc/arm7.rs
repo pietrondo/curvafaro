@@ -643,6 +643,29 @@ mod tests {
         assert_eq!(arm7.undefined, 0);
     }
 
+    /// Store a parola con offset immediato: la forma post-indicizzata
+    /// (P=0) scrive alla base e aggiorna il registro base, la pre-indicizzata
+    /// (P=1, W=0) scrive a base+offset e lascia la base com'e'.
+    #[test]
+    fn str_immediato_post_e_pre_indicizzato() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.r[0] = 0x1234_5678;
+        // STR r0, [r12, #4] post-indicizzato (P=0).
+        mem.arm7_write32(0x0000_0000, 0xE48C_0004);
+        arm7.r[12] = 0x0000_1000;
+        arm7.step(&mut mem);
+        assert_eq!(mem.arm7_read32(0x0000_1000), 0x1234_5678);
+        assert_eq!(arm7.r[12], 0x0000_1004, "il post-indicizzato aggiorna il base");
+        // STR r0, [r12, #4] pre-indicizzato (P=1).
+        mem.arm7_write32(0x0000_0000, 0xE58C_0004);
+        arm7.r[12] = 0x0000_1000;
+        arm7.step(&mut mem);
+        assert_eq!(mem.arm7_read32(0x0000_1004), 0x1234_5678);
+        assert_eq!(arm7.r[12], 0x0000_1000, "il pre-indicizzato non tocca il base");
+    }
+
     /// Un branch all'indietro deve tornare al programma.
     #[test]
     fn arm7_gestisce_i_branch() {
