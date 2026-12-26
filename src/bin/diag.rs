@@ -36,6 +36,37 @@ mod boot;
 #[path = "../png.rs"]
 mod png;
 
+
+/// Scarica un pezzo di RAM del guest in formato esadecimale: serve a
+/// decodificare a mano il ciclo in cui il gioco e' fermo.
+fn dump_ram(g: &mut game::Game, addr: u32, len: u32) {
+    println!("RAM da 0x{addr:08x} per {len} byte:");
+    let mut a = addr;
+    while a < addr.wrapping_add(len) {
+        let mut row = format!("  0x{a:08x}:");
+        for i in 0..16 {
+            let v = g.cpu.mem.read8(a.wrapping_add(i));
+            row.push_str(&format!(" {v:02x}"));
+        }
+        println!("{row}");
+        a = a.wrapping_add(16);
+    }
+}
+
+
+/// Decodifica un blocco di istruzioni SH-4 con il decoder del runtime:
+/// serve a leggere il ciclo in cui il gioco e' fermo.
+fn disasm(g: &mut game::Game, addr: u32, len: u32) {
+    println!("codice da 0x{addr:08x}:");
+    let mut a = addr;
+    while a < addr.wrapping_add(len) {
+        let raw = u16::from_le_bytes([g.cpu.mem.read8(a), g.cpu.mem.read8(a + 1)]);
+        let insn = sh4::decode::decode(raw, a);
+        println!("  0x{a:08x}: {raw:04x}  {:?}", insn.op);
+        a = a.wrapping_add(2);
+    }
+}
+
 fn stage_name(stage: u32) -> &'static str {
     match stage {
         0 => "ciclo completo",
@@ -51,6 +82,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut disc = String::new();
     let mut frame: Option<String> = None;
+    let mut dump: Option<String> = None;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
     while i < args.len() {
@@ -65,6 +97,10 @@ fn main() {
             }
             "--frame" => {
                 frame = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--dump" => {
+                dump = args.get(i + 1).cloned();
                 i += 2;
             }
             _ => i += 1,
@@ -88,6 +124,30 @@ fn main() {
             stage_name(stage)
         );
     });
+    if let Some(spec) = std::env::var("DIAG_DISASM").ok() {
+        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "64"));
+        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        let len = u32::from_str_radix(len_s, 16).unwrap_or(64);
+        let Ok(mut g) = game::Game::boot(&disc) else {
+            eprintln!("disco non aperto");
+            std::process::exit(1);
+        };
+        g.run(steps);
+        disasm(&mut g, addr, len);
+        return;
+    }
+    if let Some(spec) = dump {
+        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "256"));
+        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        let len = u32::from_str_radix(len_s, 16).unwrap_or(256);
+        let Ok(mut g) = game::Game::boot(&disc) else {
+            eprintln!("disco non aperto");
+            std::process::exit(1);
+        };
+        g.run(steps);
+        dump_ram(&mut g, addr, len);
+        return;
+    }
     let Some(path) = frame else {
         boot::diagnostic(&disc, steps, None, None, false, true, None, false, 0);
         return;

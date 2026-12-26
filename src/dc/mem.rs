@@ -990,6 +990,14 @@ impl Memory {
             self.note_hw(a, false, 0x2000);
             return 0x2000;
         }
+        // SB_FFST: stato delle FIFO del G2. Bit 0 = richiesta di trasferimento
+        // dell'AICA: 0 significa FIFO vuota (Sega PCW 8.4.1). L'oracolo
+        // Flycast restituisce sempre 0: con 1 il gioco resta fermo in attesa
+        // che una FIFO che non emuliamo si svuoti.
+        if phys == 0x005F_688C {
+            self.note_hw(a, false, 0x0);
+            return 0x0;
+        }
         if phys & 0x1FFF_0000 == 0x005F_0000 {
             self.note_holly(a, false, 0);
         }
