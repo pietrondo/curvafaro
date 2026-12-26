@@ -38,6 +38,8 @@ pub const EV_ARM_RESET: u8 = 1;
 pub const EV_SH4_IRQ: u8 = 2;
 /// Il DMA interno deve partire.
 pub const EV_DMA: u8 = 4;
+/// L'ARM7 deve restare fermo: il guest lo tiene in reset con ARMRST.
+pub const EV_ARM_HOLD: u8 = 8;
 
 /// Timer dell'AICA: contatore a 8 bit e divisore (Flycast, AicaTimer).
 #[derive(Clone, Copy)]
@@ -65,6 +67,8 @@ pub struct Aica {
     pub dma_pending: bool,
     /// Reset dell'ARM7 richiesti dal guest.
     pub arm_resets: u64,
+    /// L'ARM7 e' tenuto in reset dal guest (ARMRST bit 0).
+    pub arm_hold: bool,
 }
 
 impl Aica {
@@ -76,12 +80,26 @@ impl Aica {
             arm_level: 0,
             dma_pending: false,
             arm_resets: 0,
+            // L'ARM7 parte fermo: lo avvia il rilascio di ARMRST (bit 0 = 0),
+            // come in dc-recomp (kArmRst: value == 1 tiene in reset).
+            arm_hold: true,
+        }
+    }
+
+    /// Offset di un accesso: la finestra e' di 32 KB e un accesso non puo'
+    /// uscire dal fondo.
+    fn offset_for(&self, off: u32, size: usize) -> usize {
+        let o = (off & 0x7FFF) as usize;
+        if o + size > REG_SIZE {
+            REG_SIZE - size
+        } else {
+            o
         }
     }
 
     /// Valore grezzo di un registro a 32 bit.
     pub fn raw32(&self, off: u32) -> u32 {
-        let o = (off & 0x7FFF) as usize;
+        let o = self.offset_for(off, 4);
         u32::from_le_bytes([self.reg[o], self.reg[o + 1], self.reg[o + 2], self.reg[o + 3]])
     }
 
@@ -100,6 +118,16 @@ impl Aica {
         self.set_raw32(off, value);
     }
 
+    /// Registro MCIEB: le fonti di interrupt abilitate verso lo SH4.
+    pub fn mcieb(&self) -> u32 {
+        self.raw32(MCIEB)
+    }
+
+    /// Registro MCIPD: gli interrupt in attesa verso lo SH4.
+    pub fn mcipd(&self) -> u32 {
+        self.raw32(MCIPD)
+    }
+
     /// Lettura dalla finestra dei registri (1, 2 o 4 byte).
     pub fn read(&self, off: u32, size: u32) -> u32 {
         let off = off & 0x7FFF;
@@ -107,7 +135,13 @@ impl Aica {
         if off == REG_L {
             return self.arm_level as u32;
         }
-        let o = off as usize;
+        // I timer restituiscono il conteggio corrente, non il valore
+        // scritto (dc-recomp, Aica::read16: kTimerA).
+        if off == TIMER_A || off == TIMER_B || off == TIMER_C {
+            let index = ((off - TIMER_A) / 4) as usize;
+            return (self.raw32(off) & 0x0700) | self.timers[index].count as u32;
+        }
+        let o = self.offset_for(off, size as usize);
         match size {
             1 => self.reg[o] as u32,
             2 => u16::from_le_bytes([self.reg[o], self.reg[o + 1]]) as u32,
@@ -173,8 +207,20 @@ impl Aica {
             }
             ARMRST => {
                 self.write_raw(off, size, value);
-                self.arm_resets += 1;
-                EV_ARM_RESET
+                // Bit 0: 1 tiene l'ARM7 in reset, 0 lo rilascia (dc-recomp,
+                // Aica::reg_write: kArmRst).
+                let hold = value & 1 != 0;
+                if hold != self.arm_hold {
+                    self.arm_hold = hold;
+                    if hold {
+                        EV_ARM_HOLD
+                    } else {
+                        self.arm_resets += 1;
+                        EV_ARM_RESET
+                    }
+                } else {
+                    0
+                }
             }
             REG_M => {
                 self.write_raw(off, size, value);
@@ -192,7 +238,7 @@ impl Aica {
     }
 
     fn write_raw(&mut self, off: u32, size: u32, value: u32) {
-        let o = off as usize;
+        let o = self.offset_for(off, size as usize);
         match size {
             1 => self.reg[o] = value as u8,
             2 => self.reg[o..o + 2].copy_from_slice(&(value as u16).to_le_bytes()),
@@ -307,6 +353,17 @@ mod tests {
         let mut a = Aica::new();
         assert_eq!(a.write(ARMRST, 1, 0), EV_ARM_RESET);
         assert_eq!(a.arm_resets, 1);
+    }
+
+    /// ARMRST=1 tiene l'ARM7 fermo, ARMRST=0 lo rilascia.
+    #[test]
+    fn armrst_uno_ferma_e_zero_rilascia_l_arm7() {
+        let mut a = Aica::new();
+        // All'inizio l'ARM7 e' fermo: ARMRST=1 non cambia niente.
+        assert_eq!(a.write(ARMRST, 1, 1), 0);
+        assert_eq!(a.write(ARMRST, 1, 0), EV_ARM_RESET);
+        // Una seconda scrittura identica non riavvia l'ARM7.
+        assert_eq!(a.write(ARMRST, 1, 0), 0);
     }
 
     /// SCIPD si cancella scrivendo 1 in SCIRE.

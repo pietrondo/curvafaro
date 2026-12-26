@@ -183,8 +183,40 @@ pub fn diagnostic(
         g.cpu.mem.aica_regs.arm_resets
     );
     println!(
-        "ARM7 avvii: ripartenze={} (ARMRST={})",
-        g.cpu.mem.arm_starts, g.cpu.mem.aica_regs.arm_resets
+        "ARM7 stato: pc=0x{:08x} r14=0x{:08x} fiq={} abilitato={} fiq_mascherato={} \
+         scieb=0x{:03x} scipd=0x{:03x} mcieb=0x{:03x} mcipd=0x{:03x} interrupt_pendente={}",
+        g.arm7.pc,
+        g.arm7.r[14],
+        g.arm7.fiqs,
+        g.arm7.enabled,
+        g.arm7.fiq_masked,
+        g.cpu.mem.aica_regs.raw32(crate::dc::aica::SCIEB),
+        g.cpu.mem.aica_regs.raw32(crate::dc::aica::SCIPD),
+        g.cpu.mem.aica_regs.mcieb(),
+        g.cpu.mem.aica_regs.mcipd(),
+        g.cpu.mem.aica_regs.arm_interrupt
+    );
+    print!("ARM7 registri:");
+    for i in 0..16 {
+        print!(" r{i}=0x{:08x}", g.arm7.r[i]);
+    }
+    println!();
+    print!("ARM7 ultimi PC:");
+    for addr in g.arm7.pc_ring.iter() {
+        print!(" 0x{addr:08x}");
+    }
+    println!();
+    let mut pc_hist: Vec<(u32, u64)> = g.arm7.pc_hist.iter().map(|(a, c)| (*a, *c)).collect();
+    pc_hist.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("ARM7 PC piu' eseguiti:");
+    for (addr, count) in pc_hist.iter().take(10) {
+        println!("  0x{addr:08x}  {count}");
+    }
+    println!(
+        "ARM7 avvii: ripartenze={} (ARMRST={}) armrst=0x{:x}",
+        g.cpu.mem.aica_regs.arm_resets,
+        g.cpu.mem.aica_regs.arm_resets,
+        g.cpu.mem.aica_regs.raw32(crate::dc::aica::ARMRST)
     );
     print!("registri:");
     for i in 0..16 {
