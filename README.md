@@ -34,8 +34,10 @@ boot runs a 120M-instruction ceiling with no AOT-missing stop. The channel-2 TA 
 boot-verified: the guest's transfer is dispatched to the tile accelerator (6 transfers, 12
 queued 32-byte packets) and the guest writes STARTRENDER, the render trigger Flycast also
 records. No authentic framebuffer, menu, or Start response has been verified yet. The run now
-waits on data the runtime does not deliver: the guest asks the GD-ROM for sectors with command
-`0x28`, which the runtime still refuses, so it polls the drive registers instead.
+waits on data the runtime does not deliver: the guest's sector reads (GD-ROM command `0x11`,
+DMAREAD) are served for the PVD and the root directory, while the version query it issues next
+(command `0x28`, GET_VERS in the KallistiOS command table) has no payload in the runtime; the
+guest ends up polling the `0xA05F7000` register page.
 
 | Step | State | Evidence |
 | --- | --- | --- |

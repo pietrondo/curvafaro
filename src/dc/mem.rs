@@ -118,9 +118,10 @@ pub struct Memory {
     /// SH-4 TMU channel 0 counter (TCNT0, P4 0xFFD8000C). Sega GT reads it
     /// while setting up the PVR/TA frame; a constant zero stalls that path.
     pub tmu_tcnt0: u32,
-    /// SPG_STOPWATCH (0xA05F810C): contatore che il gioco usa come timer,
-    /// i 10 bit bassi devono arrivare a zero per sbloccare un'attesa.
-    pub spg_stopwatch: u32,
+    /// Istruzioni emulate (una per tick_video) e ultimo campionamento dei
+    /// registri SPG, per capire se il guest interroga in polling.
+    pub instr_count: u64,
+    pub spg_poll_instr: [u64; 2],
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
@@ -286,7 +287,8 @@ impl Memory {
             irq_count: 0,
             irq_log: Vec::new(),
             tmu_tcnt0: 0,
-            spg_stopwatch: 0,
+            instr_count: 0,
+            spg_poll_instr: [u64::MAX, u64::MAX],
             spg_revision: 0,
             startrender_write: None,
             render_done_pending: false,
@@ -350,8 +352,14 @@ impl Memory {
     /// SB_ISTNRM, come fa Holly, e a ogni nuovo frame esegue il Maple DMA
     /// sincronizzato col vertical blank.
     pub fn tick_video(&mut self, steps: u64) {
+        self.instr_count = self.instr_count.wrapping_add(1);
+        self.tick_video_clock(steps);
+    }
+
+    /// Avanza il clock video e gli interrupt senza consumare un'istruzione:
+    /// serve per i salti di attesa del guest, che su hardware bruciano tempo.
+    pub fn tick_video_clock(&mut self, steps: u64) {
         self.tmu_tcnt0 = self.tmu_tcnt0.wrapping_add(steps as u32);
-        self.spg_stopwatch = self.spg_stopwatch.wrapping_add(steps as u32);
         if self.render_done_pending {
             self.render_done_pending = false;
             self.raise_ist(0x7);
@@ -848,17 +856,23 @@ impl Memory {
             self.note_hw(a, false, 0x11);
             return 0x0000_0011;
         }
-        // Blocco SPG del PVR2: 0x8100 = SPG_STATUS (riga, campo, blank, vsync),
-        // 0x810C = SPG_STOPWATCH, contatore a 32 bit usato dal gioco come timer.
-        if phys == 0x005F_8100 {
+        // SPG_STATUS (0x005F809C) e SYNC_STAT (0xA05F810C): riga di scansione
+        // nei 10 bit bassi, parita' del campo e stato di blanking. Il gioco
+        // aspetta qui il cambio di riga per sincronizzarsi sui frame.
+        if phys == 0x005F_809C || phys == 0x005F_810C {
+            // In polling la riga non cambierebbe da sola: su hardware il guest
+            // brucia un frame di cicli aspettando, qui si avanza il clock video
+            // di una riga per lettura. La sequenza di righe vista dal guest
+            // resta identica, ma il conteggio istruzioni non si trascina (come
+            // le idle_wait dichiarate in dc-recomp).
+            let idx = usize::from(phys == 0x005F_810C);
+            if self.instr_count.wrapping_sub(self.spg_poll_instr[idx]) < 32 {
+                self.tick_video_clock(self.video.steps_per_line);
+            }
+            self.spg_poll_instr[idx] = self.instr_count;
             let s = self.video.status();
             self.note_hw(a, false, s);
             return s;
-        }
-        if phys == 0x005F_810C {
-            let v = self.spg_stopwatch;
-            self.note_hw(a, false, v);
-            return v;
         }
         // SB_SBREV: revisione del system bus. La console su cui gira il gioco
         // è una revisione recente (>= 10): la versione 11 fa saltare la
@@ -1187,5 +1201,17 @@ mod tests {
         let line = mem.video.steps_per_line;
         mem.tick_video(line);
         assert_eq!(mem.istnrm & 0x28, 0x28);
+    }
+
+    #[test]
+    fn polling_spg_status_advances_the_video_clock_by_one_line() {
+        let mut mem = Memory::new();
+        for _ in 0..100 {
+            mem.tick_video(1);
+        }
+        let prima = mem.read32(0xA05F_810C) & 0x3ff;
+        let dopo = mem.read32(0xA05F_810C) & 0x3ff;
+        // Due letture ravvicinate: il clock video avanza di una riga sola.
+        assert_eq!(dopo, (prima + 1) % 262);
     }
 }

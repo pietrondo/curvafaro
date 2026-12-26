@@ -83,6 +83,24 @@ estremo della famiglia recomp, e la prova che la strada è praticabile.
 - `Kochise/dreamcast-docs` e `gditools3` / GD-ROM Explorer / InHex per il
   lato disco.
 
+## 3b. Fonti tecniche da usare come riferimento
+
+- **KallistiOS, documentazione del driver GD-ROM**
+  <https://kos-docs.dreamcast.wiki/group__gdrom__syscalls.html>: la tabella dei
+  comandi del BIOS (`cd_cmd_code_t`) e le strutture dei parametri. Da lì si
+  ricava che `0x11` = DMAREAD (FAD, conteggio, destinazione), `0x18` = INIT,
+  `0x28` = GET_VERS. E' la fonte che ha smentito l'ipotesi "0x28 = lettura
+  di settori".
+- **Riferimento hardware Dreamcast**
+  <https://www.portthepast.com/reforge/research/dreamcast/>: mappa dei registri
+  PVR2 (`0xA05F8000`+), SPG (`0x005F809C` SPG_STATUS, `0xA05F80CC`
+  SPG_VBLANK_INT, `0xA05F80D4` SPG_LOAD), AICA (`0x00700000`), DMA e
+  interrupt.
+- **Mappa registri Sega 1999** "Dreamcast/Dev.Box System Architecture"
+  <https://segaretro.org/images/7/78/DreamcastDevBoxSystemArchitecture.pdf>:
+  il blocco System Bus (SB_ISTNRM a `0x005F6900`, maschere IML, Maple, GD-ROM,
+  DMA).
+
 ## 4. Mappa registri: la correzione che cambia il debugging
 
 La mappa registri autorevole è **"Dreamcast/Dev.Box System Architecture"**
@@ -103,6 +121,20 @@ Il nostro runtime lo stava rispondendo con il valore di riga video, cosa
 che non può mai azzerare i 10 bit bassi: il guest aspetta che il
 contatore Wrappi e il boot si ferma lì.
 
+## 4b. La leva per far avanzare il boot: il polling del video
+
+Il guest di Sega GT aspetta il cambio di riga interrogando in polling
+`SYNC_STAT`/`SPG_STATUS`: su hardware brucia un frame intero di cicli per
+ogni attesa, e da li' il boot consumava ~4 milioni di istruzioni per frame
+(il 90% del budget di 120M era attesa, non lavoro).
+
+La soluzione e' quella che `dc-recomp` chiama `idle_wait`/`spin_wait`:
+quando il guest interroga lo stesso registro a distanza di poche
+istruzioni, si avanza il clock video di una riga per lettura invece di far
+bruciare istruzioni. La sequenza di righe vista dal guest resta identica
+(e gli interrupt video si alzano al momento giusto), ma il
+conteggio istruzioni non si trascina piu'.
+
 ## 5. Gap di Curvafaro (cosa fare con questi materiali)
 
 1. **SPG_STOPWATCH/SPG_STATUS**: implementare il contatore reale (è il
@@ -122,6 +154,9 @@ contatore Wrappi e il boot si ferma lì.
    toolchain, con SHA-256 fisso e log per passo (pattern outtrigger-recomp).
 5. **Config TOML per gioco**: percorso, hash, regione, parametri SPG — da
    cui derivare la pagina del gioco su recomp.fyi.
+5b. **Polling del video**: applicato (vedi 4b): il clock video avanza di una
+   riga per lettura in polling, cosi' il budget di istruzioni misura lavoro
+   e non attesa.
 6. **Registrazione del toolchain**: su <https://recomp.fyi/toolchains> non
    esiste ancora una riga "recompilers" per Dreamcast; Curvafaro potrebbe
    essere il primo toolchain Dreamcast registrato. Sega GT è l'unico gioco
