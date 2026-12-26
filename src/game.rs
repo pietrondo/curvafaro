@@ -125,6 +125,12 @@ impl Game {
     /// Fa avanzare l'ARM7 dell'AICA di un'istruzione e, ogni 512 sue
     /// istruzioni, campiona l'AICA (un campione audio ogni 22,6 MHz / 44,1 kHz).
     fn step_arm7(&mut self) {
+        // L'ordine conta: il fermo viene applicato prima del rilascio, cosi'
+        // una scrittura di ARMRST=1 seguita da ARMRST=0 lascia l'ARM7 acceso.
+        if self.cpu.mem.arm_hold_pending {
+            self.cpu.mem.arm_hold_pending = false;
+            self.arm7.enabled = false;
+        }
         if self.cpu.mem.arm_reset_pending {
             self.cpu.mem.arm_reset_pending = false;
             self.arm7.reset();

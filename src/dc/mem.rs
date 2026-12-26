@@ -72,6 +72,8 @@ pub struct Memory {
     pub aica_regs: crate::dc::aica::Aica,
     /// Il guest ha chiesto il reset dell'ARM7: il ciclo di esecuzione lo fa.
     pub arm_reset_pending: bool,
+    /// Il guest tiene l'ARM7 in reset (ARMRST).
+    pub arm_hold_pending: bool,
     /// Interrupt AICA consegnati allo SH4.
     pub aica_irq_count: u64,
     /// Volte che l'ARM7 e' stato riavviato dal programma del suono che il
@@ -317,6 +319,7 @@ impl Memory {
             aica: vec![0; AICA_SIZE],
             aica_regs: crate::dc::aica::Aica::new(),
             arm_reset_pending: false,
+            arm_hold_pending: false,
             aica_irq_count: 0,
             arm_starts: 0,
             regs: HashMap::new(),
@@ -841,12 +844,19 @@ impl Memory {
         }
     }
 
+    /// Indirizzo di area 0: le finestre hardware si raggiungono anche
+    /// dagli alias P4 (Flycast, sb_mem.cpp: paddr & 0x01FFFFFF), per esempio
+    /// ARMRST a 0xA0702C00.
+    #[inline]
+    fn area0(a: u32) -> u32 {
+        a & 0x01FF_FFFF
+    }
+
     #[inline]
     fn aica_offset(a: u32) -> Option<usize> {
-        match a {
-            // Wave memory: la finestra bassa e' l'indirizzo reale, quella
-            // 0xA08xxxxx e' l'alias con cui il gioco la interroga.
-            0x0080_0000..=0x009F_FFFF | 0xA080_0000..=0xA09F_FFFF => Some((a & 0x001F_FFFF) as usize),
+        match Self::area0(a) {
+            // Wave memory (Flycast, sb_mem.cpp: 0x00800000-0x00FFFFFF).
+            0x0080_0000..=0x00FF_FFFF => Some((a & 0x001F_FFFF) as usize),
             _ => None,
         }
     }
@@ -855,18 +865,9 @@ impl Memory {
     /// (core/hw/holly/sb_mem.cpp: "AICA- Sound Cntr. Reg.").
     #[inline]
     fn aica_reg_offset(a: u32) -> Option<usize> {
-        match a {
+        match Self::area0(a) {
             0x0070_0000..=0x0070_7FFF => Some((a & 0x7FFF) as usize),
             _ => None,
-        }
-    }
-
-    /// Il guest riscrive il programma del suono: l'ARM7 riparte dal suo
-    /// vettore di reset, come se il guest avesse scritto ARMRST.
-    fn note_arm_program_write(&mut self, offset: usize) {
-        if offset == 0 {
-            self.arm_starts += 1;
-            self.arm_reset_pending = true;
         }
     }
 
@@ -876,6 +877,9 @@ impl Memory {
         let events = self.aica_regs.write(off, size, value);
         if events & crate::dc::aica::EV_ARM_RESET != 0 {
             self.arm_reset_pending = true;
+        }
+        if events & crate::dc::aica::EV_ARM_HOLD != 0 {
+            self.arm_hold_pending = true;
         }
         if events & crate::dc::aica::EV_DMA != 0 {
             self.aica_internal_dma();
@@ -913,7 +917,9 @@ impl Memory {
         let reg = self.aica_regs.raw32(DMA_REG);
         let drga = (((reg >> 2) & 0x1FFF) as usize) << 2;
         let dgate = reg & (1 << 15) != 0;
-        let hi = (self.aica_regs.raw32(DMA_ADDR_HI) >> 16) & 0x7F;
+        // DMEA_hi sta nei bit 18-24 della parola (Flycast, aica.h:
+        // CommonData_struct, u32 DMEA_hi:7 alla parola +0x80).
+        let hi = (self.aica_regs.raw32(DMA_ADDR_HI) >> 18) & 0x7F;
         let lo = (self.aica_regs.raw32(DMA_ADDR_LO) >> 2) & 0x3FFF;
         let waddr = ((((hi << 16) | (lo << 2)) & 0x001F_FFFF) as usize);
         let len = dlg.min(self.aica.len().saturating_sub(waddr) / 4);
@@ -955,13 +961,24 @@ impl Memory {
         }
     }
 
+    /// Indice nella wave memory: un accesso non puo' uscire dal vettore.
+    fn aica_index(&self, addr: u32, size: usize) -> usize {
+        let o = (addr & 0x001F_FFFF) as usize;
+        if o + size > self.aica.len() {
+            self.aica.len() - size
+        } else {
+            o
+        }
+    }
+
     /// Lettura dal punto di vista dell'ARM7: sotto 0x00800000 c'e' la wave
     /// memory, da 0x00800000 in poi ci sono i registri AICA (Flycast,
     /// arm_mem.h).
     pub fn arm7_read8(&mut self, addr: u32) -> u8 {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            self.aica[(a & 0x001F_FFFF) as usize]
+            let o = self.aica_index(a, 1);
+            self.aica[o]
         } else {
             self.aica_regs.read(a & 0x7FFF, 1) as u8
         }
@@ -970,7 +987,7 @@ impl Memory {
     pub fn arm7_read16(&mut self, addr: u32) -> u16 {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            let o = (a & 0x001F_FFFF) as usize;
+            let o = self.aica_index(a, 2);
             u16::from_le_bytes([self.aica[o], self.aica[o + 1]])
         } else {
             self.aica_regs.read(a & 0x7FFF, 2) as u16
@@ -980,7 +997,7 @@ impl Memory {
     pub fn arm7_read32(&mut self, addr: u32) -> u32 {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            let o = (a & 0x001F_FFFF) as usize;
+            let o = self.aica_index(a, 4);
             u32::from_le_bytes([
                 self.aica[o],
                 self.aica[o + 1],
@@ -995,7 +1012,8 @@ impl Memory {
     pub fn arm7_write8(&mut self, addr: u32, value: u8) {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            self.aica[(a & 0x001F_FFFF) as usize] = value;
+            let o = self.aica_index(a, 1);
+            self.aica[o] = value;
         } else {
             self.aica_write(a & 0x7FFF, 1, value as u32);
         }
@@ -1004,7 +1022,7 @@ impl Memory {
     pub fn arm7_write16(&mut self, addr: u32, value: u16) {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            let o = (a & 0x001F_FFFF) as usize;
+            let o = self.aica_index(a, 2);
             self.aica[o..o + 2].copy_from_slice(&value.to_le_bytes());
         } else {
             self.aica_write(a & 0x7FFF, 2, value as u32);
@@ -1014,7 +1032,7 @@ impl Memory {
     pub fn arm7_write32(&mut self, addr: u32, value: u32) {
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
-            let o = (a & 0x001F_FFFF) as usize;
+            let o = self.aica_index(a, 4);
             self.aica[o..o + 4].copy_from_slice(&value.to_le_bytes());
         } else {
             self.aica_write(a & 0x7FFF, 4, value);
@@ -1231,7 +1249,6 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o] = v;
-            self.note_arm_program_write(o);
             self.note_hw(a, true, v as u32);
             return;
         }
@@ -1271,7 +1288,6 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 2].copy_from_slice(&v.to_le_bytes());
-            self.note_arm_program_write(o);
             self.note_hw(a, true, v as u32);
             return;
         }
@@ -1314,7 +1330,6 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 4].copy_from_slice(&v.to_le_bytes());
-            self.note_arm_program_write(o);
             self.note_hw(a, true, v);
             return;
         }
