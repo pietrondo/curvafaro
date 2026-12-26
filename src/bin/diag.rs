@@ -125,15 +125,19 @@ fn main() {
         );
     });
     if let Some(spec) = std::env::var("DIAG_DISASM").ok() {
-        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "64"));
-        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
-        let len = u32::from_str_radix(len_s, 16).unwrap_or(64);
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
             std::process::exit(1);
         };
         g.run(steps);
-        disasm(&mut g, addr, len);
+        // Piu' tratti separati da virgola: codice e chiamante nella stessa
+        // esecuzione, per non pagare due boot.
+        for part in spec.split(',') {
+            let (addr_s, len_s) = part.trim().split_once(':').unwrap_or((part.trim(), "64"));
+            let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = u32::from_str_radix(len_s, 16).unwrap_or(64);
+            disasm(&mut g, addr, len);
+        }
         return;
     }
     if let Some(spec) = dump {

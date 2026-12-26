@@ -1024,6 +1024,7 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o] = v;
+            self.note_hw(a, true, v as u32);
             return;
         }
         if self.ccn_write(a, v as u32, 0xFF, (a & 3) * 8) {
@@ -1057,6 +1058,7 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 2].copy_from_slice(&v.to_le_bytes());
+            self.note_hw(a, true, v as u32);
             return;
         }
         if self.ccn_write(a, v as u32, 0xFFFF, (a & 2) * 8) {
@@ -1093,6 +1095,7 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            self.note_hw(a, true, v);
             return;
         }
         let phys = a & 0x1FFF_FFFF;
