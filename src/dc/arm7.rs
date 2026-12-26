@@ -660,6 +660,7 @@ mod tests {
         assert_eq!(arm7.r[12], 0x0000_1004, "il post-indicizzato aggiorna il base");
         // STR r0, [r12, #4] pre-indicizzato (P=1).
         mem.arm7_write32(0x0000_0000, 0xE58C_0004);
+        arm7.pc = 0x0000_0000;
         arm7.r[12] = 0x0000_1000;
         arm7.step(&mut mem);
         assert_eq!(mem.arm7_read32(0x0000_1004), 0x1234_5678);
