@@ -67,6 +67,16 @@ fn disasm(g: &mut game::Game, addr: u32, len: u32) {
     }
 }
 
+/// Chi ha scritto l'indirizzo sorvegliato, e con che valore.
+fn print_watch(g: &game::Game) {
+    if let Some(a) = g.watch {
+        println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
+        for (pc, value) in &g.watch_hits {
+            println!("  da 0x{pc:08x} valore 0x{value:08x}");
+        }
+    }
+}
+
 fn stage_name(stage: u32) -> &'static str {
     match stage {
         0 => "ciclo completo",
@@ -82,7 +92,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut disc = String::new();
     let mut frame: Option<String> = None;
-    let mut dump: Option<String> = None;
+    let mut dumps: Vec<String> = Vec::new();
+    let mut watch: Option<u32> = None;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
     while i < args.len() {
@@ -100,7 +111,14 @@ fn main() {
                 i += 2;
             }
             "--dump" => {
-                dump = args.get(i + 1).cloned();
+                if let Some(spec) = args.get(i + 1) {
+                    dumps.push(spec.clone());
+                }
+                i += 2;
+            }
+            "--watch" => {
+                let spec = args.get(i + 1).cloned().unwrap_or_default();
+                watch = u32::from_str_radix(spec.trim_start_matches("0x"), 16).ok();
                 i += 2;
             }
             _ => i += 1,
@@ -140,20 +158,24 @@ fn main() {
         }
         return;
     }
-    if let Some(spec) = dump {
-        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "256"));
-        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
-        let len = u32::from_str_radix(len_s, 16).unwrap_or(256);
+    if !dumps.is_empty() {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
             std::process::exit(1);
         };
+        g.watch = watch;
         g.run(steps);
-        dump_ram(&mut g, addr, len);
+        for spec in &dumps {
+            let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "100"));
+            let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
+            dump_ram(&mut g, addr, len);
+        }
+        print_watch(&g);
         return;
     }
     let Some(path) = frame else {
-        boot::diagnostic(&disc, steps, None, None, false, true, None, false, 0);
+        boot::diagnostic(&disc, steps, watch, None, false, true, None, false, 0);
         return;
     };
     let Ok(mut g) = game::Game::boot(&disc) else {

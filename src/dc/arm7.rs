@@ -2,7 +2,8 @@
 // Derivato da: flyinghead/flycast (https://github.com/flyinghead/flycast) - GPL-2.0 -
 // codifica delle istruzioni ARM7TDMI e spazio di indirizzamento dell'ARM7.
 //! Derivato anche da: bwalsh321/dc-recomp (https://github.com/bwalsh321/dc-recomp) -
-//! GPL-2.0 - campi del CPSR nella MSR, vettore del FIQ e indirizzo di ritorno.
+//! GPL-2.0 - campi del CPSR nella MSR, vettore del FIQ e indirizzo di ritorno,
+//! ripristino del CPSR dal SPSR con LDM e PC (S=1) e banchi di registro FIQ.
 //! Interprete ARM7TDMI in modalita' ARM: serve per il programma del suono
 //! Sega che il gioco copia nella wave memory dell'AICA.
 //!
@@ -46,6 +47,10 @@ pub struct Arm7 {
     pub pc_ring: std::collections::VecDeque<u32>,
     /// CPSR salvato dall'ultima eccezione (FIQ): serve al ritorno.
     pub spsr: u32,
+    /// Banco dei registri dell'altra modalita' (user/SVC <-> FIQ).
+    bank: [u32; 16],
+    /// Modalita' corrente del processore (0x13 = user, 0x11 = FIQ).
+    mode: u32,
     /// Traccia delle prime istruzioni (SEGAGT_ARM7_TRACE).
     pub trace: bool,
     /// Istruzioni tracciate dall'ultimo reset.
@@ -70,6 +75,8 @@ impl Arm7 {
             last_pc: 0,
             since_sample: 0,
             pc_hist: std::collections::BTreeMap::new(),
+            bank: [0; 16],
+            mode: 0x13,
             pc_ring: std::collections::VecDeque::with_capacity(64),
             trace: std::env::var_os("SEGAGT_ARM7_TRACE").is_some(),
             trace_limit: std::env::var("SEGAGT_ARM7_TRACE")
@@ -92,8 +99,22 @@ impl Arm7 {
         self.irq_masked = true;
         self.pc = 0x0000_0000;
         self.spsr = 0x0000_0013;
+        self.mode = 0x13;
         self.enabled = true;
         self.trace_count = 0;
+    }
+
+    /// Cambio di modalita': in modalita' FIQ (0x11) i registri r8-r14 e
+    /// r13/r14 hanno un banco separato (ARMv4T), quindi il ritorno
+    /// all'eccezione deve scambiare i due banchi.
+    fn set_mode(&mut self, mode: u32) {
+        let fiq = mode == 0x11;
+        if fiq != (self.mode == 0x11) {
+            let current = self.r;
+            self.r = self.bank;
+            self.bank = current;
+        }
+        self.mode = mode;
     }
 
     #[inline]
@@ -151,7 +172,7 @@ impl Arm7 {
         if self.irq_masked {
             cpsr |= 1 << 7;
         }
-        cpsr | 0x13
+        cpsr | self.mode
     }
 
     /// Ripristina flags e mascheramenti da un CPSR salvato.
@@ -159,6 +180,9 @@ impl Arm7 {
         self.flags = value & 0xFF00_0000;
         self.fiq_masked = value & (1 << 6) != 0;
         self.irq_masked = value & (1 << 7) != 0;
+        // Il ripristino del CPSR riporta anche la modalita': con il ritorno
+        // dal handler FIQ si torna al banco user/SVC.
+        self.set_mode(value & 0x1F);
     }
 
     /// Esegue un'istruzione ARM.
@@ -224,6 +248,13 @@ impl Arm7 {
     /// Il FIQ salta al vettore 0x1C e torna con r14.
     fn take_fiq(&mut self) {
         self.spsr = self.cpsr();
+        // Il FIQ porta il processore in modalita' FIQ: r8-r14, r13 e r14
+        // passano al banco FIQ (ARMv4T). Il banco FIQ all'avvio non e'
+        // definito: gli si da' lo stesso stack del reset, cosi' l'handler
+        // del driver del suono puo' pushare e poppare senza corrodere la
+        // wave memory.
+        self.set_mode(0x11);
+        self.r[13] = 0x0300_7F00;
         self.r[14] = self.pc.wrapping_add(4);
         self.fiq_masked = true;
         self.pc = FIQ_VECTOR;
@@ -489,6 +520,9 @@ impl Arm7 {
         let up = insn & 0x0080_0000 != 0;
         let writeback = insn & 0x0020_0000 != 0;
         let load = insn & 0x0010_0000 != 0;
+        // Bit S (22): con il PC nella lista il ritorno dall'eccezione
+        // ripristina anche il CPSR dal SPSR (ARMv4T, LDM con S=1).
+        let restore = insn & 0x0040_0000 != 0;
         let list = insn & 0xFFFF;
         let count = list.count_ones();
         let base = self.r[rn];
@@ -505,6 +539,9 @@ impl Arm7 {
                 let value = mem.arm7_read32(addr);
                 if reg == 15 {
                     self.pc = value & !3;
+                    if restore {
+                        self.restore_cpsr(self.spsr);
+                    }
                 } else {
                     self.r[reg] = value;
                 }
@@ -746,6 +783,49 @@ mod tests {
         arm7.reset();
         arm7.step(&mut mem);
         assert_eq!(arm7.r[1], 0x1234_5678);
+    }
+
+    /// LDM con il PC nella lista e il bit S ripristina il CPSR dal SPSR:
+    /// e' cosi' che il driver del suono Sega GT torna dal handler FIQ con
+    /// il FIQ di nuovo abilitato e puo' ricevere il timer A.
+    #[test]
+    fn ldm_con_pc_ripristina_il_cpsr() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+        arm7.step(&mut mem);
+        assert!(arm7.fiq_masked);
+        // LDMIA sp!, {pc} con S=1: nel vettore c'e' l'indirizzo di ritorno,
+        /// sullo stack del banco FIQ.
+        mem.arm7_write32(FIQ_VECTOR, 0xE8FD_8000);
+        mem.arm7_write32(0x0300_7F00, 0x0000_0020);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, 0x0000_0020);
+        assert!(!arm7.fiq_masked);
+    }
+
+    /// Il FIQ mette il processore in modalita' FIQ: i registri r8-r14 e
+    /// r13/r14 hanno un banco separato, cosi' l'handler non sporca quelli
+    /// del programma principale.
+    #[test]
+    fn il_fiq_usa_un_banco_di_registri_separato() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.r[13] = 0x0000_1234;
+        arm7.r[14] = 0x0000_5678;
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+        arm7.step(&mut mem);
+        // Nel banco FIQ r14 e' l'indirizzo di ritorno, non piu' 0x5678.
+        assert_eq!(arm7.r[14], 0x0000_0004);
+        // Il ritorno dal handler (SUBS pc, lr, #4) riporta il banco user.
+        mem.arm7_write32(FIQ_VECTOR, 0xE25E_F004);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[13], 0x0000_1234);
+        assert_eq!(arm7.r[14], 0x0000_5678);
     }
 
     /// Il FIQ dell'AICA deve portare l'ARM7 al vettore 0x1C.
