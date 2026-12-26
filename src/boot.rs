@@ -117,6 +117,21 @@ pub fn diagnostic(
         "  VRAM piu' denso: 0x{:06x} ({} byte non nulli)",
         best.0, best.1
     );
+    // Stessa misura sulla wave memory dell'AICA: dice se il guest sta
+    // trasmettendo audio all'AICA (e su quale area).
+    let mut best_aica = (0usize, 0usize);
+    for (index, chunk) in g.cpu.mem.aica.chunks(block).enumerate() {
+        let filled = chunk.iter().filter(|b| **b != 0).count();
+        if filled > best_aica.1 {
+            best_aica = (index * block, filled);
+        }
+    }
+    println!(
+        "  AICA piu' densa: 0x{:06x} ({} byte non nulli su {})",
+        best_aica.0,
+        best_aica.1,
+        g.cpu.mem.aica.len()
+    );
     if let Some(a) = watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
         for (pc, value) in &g.watch_hits {
@@ -143,6 +158,10 @@ pub fn diagnostic(
             addr = addr.wrapping_add(2);
         }
     }
+    println!(
+        "istruzioni non decodificate: {}  campioni: {:?}",
+        g.cpu.unknown_insns, g.cpu.unknown_samples
+    );
     println!(
         "contatori: video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={}",
         g.cpu.mem.stat_video_iters,

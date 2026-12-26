@@ -27,6 +27,11 @@ pub struct Cpu {
     pub rb: bool,
     pub mem: Memory,
     pub steps: u64,
+    /// Istruzioni che il decoder non riconosce: l'interprete le salta, quindi
+    /// ogni contatore nonzero dice che il guest perde passi.
+    pub unknown_insns: u64,
+    /// Primi campioni di istruzioni non riconosciute (indirizzo, parola).
+    pub unknown_samples: Vec<(u32, u16)>,
     /// First untranslated guest PC reached by strict AOT calls.
     pub aot_fault: Option<u32>,
     /// Cache dei blocchi AOT: `gen::lookup` scandisce linearmente 2856
@@ -69,6 +74,8 @@ impl Cpu {
             rb: false,
             mem: Memory::new(),
             steps: 0,
+            unknown_insns: 0,
+            unknown_samples: Vec::new(),
             aot_fault: None,
             aot_cache: std::collections::HashMap::new(),
         }
@@ -163,6 +170,12 @@ impl Cpu {
         self.mem.pc = pc;
         let word = self.mem.read16(pc);
         let insn = decode(word, pc);
+        if insn.op == Op::Unknown {
+            self.unknown_insns += 1;
+            if self.unknown_samples.len() < 16 {
+                self.unknown_samples.push((pc, word));
+            }
+        }
         self.pc = pc.wrapping_add(2);
         if let Flow::Branch(target) = self.exec(&insn) {
             if insn.op.is_delayed() {

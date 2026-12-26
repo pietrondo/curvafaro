@@ -787,7 +787,8 @@ impl Memory {
         let phys = addr & 0x1FFF_FFFF;
         let interesting = (0x005F_0000..=0x005F_FFFF).contains(&phys)
             || (0x1000_0000..=0x107F_FFFF).contains(&phys)
-            || (0x0071_0000..=0x0071_FFFF).contains(&phys);
+            || (0x0071_0000..=0x0071_FFFF).contains(&phys)
+            || (0x0080_0000..=0x009F_FFFF).contains(&phys);
         if !interesting {
             return;
         }
@@ -873,7 +874,9 @@ impl Memory {
             return self.vram[o];
         }
         if let Some(o) = Self::aica_offset(a) {
-            return self.aica[o];
+            let v = self.aica[o];
+            self.note_hw(a, false, v as u32);
+            return v;
         }
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 3) * 8)) as u8;
@@ -897,7 +900,9 @@ impl Memory {
             return u16::from_le_bytes([self.vram[o], self.vram[o + 1]]);
         }
         if let Some(o) = Self::aica_offset(a) {
-            return u16::from_le_bytes([self.aica[o], self.aica[o + 1]]);
+            let v = u16::from_le_bytes([self.aica[o], self.aica[o + 1]]);
+            self.note_hw(a, false, v as u32);
+            return v;
         }
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 2) * 8)) as u16;
@@ -921,7 +926,9 @@ impl Memory {
             return u32::from_le_bytes([self.vram[o], self.vram[o + 1], self.vram[o + 2], self.vram[o + 3]]);
         }
         if let Some(o) = Self::aica_offset(a) {
-            return u32::from_le_bytes([self.aica[o], self.aica[o + 1], self.aica[o + 2], self.aica[o + 3]]);
+            let v = u32::from_le_bytes([self.aica[o], self.aica[o + 1], self.aica[o + 2], self.aica[o + 3]]);
+            self.note_hw(a, false, v);
+            return v;
         }
         let phys = a & 0x1FFF_FFFF;
         if crate::dc::gdrom_ata::Ata::owns(phys) {
