@@ -8,7 +8,7 @@
 <p align="center">
 <img alt="Windows x64: anteprima" src="https://img.shields.io/badge/Windows-x64%20preview-FBC433?labelColor=152C39">
 <img alt="Linux x86-64: solo terminale" src="https://img.shields.io/badge/Linux-x86--64%20CLI-FBC433?labelColor=152C39&logo=linux&logoColor=white">
-<a href="LICENSE"><img alt="Licenza MIT" src="https://img.shields.io/badge/license-MIT-FBC433?labelColor=152C39"></a>
+<a href="LICENSE"><img alt="Licenza GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-FBC433?labelColor=152C39"></a>
 <img alt="Serve una copia originale" src="https://img.shields.io/badge/disc-own%20copy-FBC433?labelColor=152C39">
 </p>
 
@@ -258,7 +258,7 @@ checks and the start-file hash and keeps the toolchain separate from the player'
 Lost Odyssey Recomp
 (<https://github.com/freefrank/LostOdysseyRecomp/blob/main/recomplauncher.json>) runs the
 same executable for preparation and for play on Windows and Linux. No code is copied from
-them: they are GPL, this project is MIT, and neither replaces the Rust runtime here.
+them: they are GPL and this project is GPL-2.0-or-later, so their code can be reused with attribution.
 Importing game data is not the same as this project's local translation step, so their
 flow is adapted, not assumed.
 
@@ -302,6 +302,13 @@ non passa, e senza quel test la release non va pubblicata.
 
 ## Licence
 
-The code in this repository is MIT (see `LICENSE`). It contains no SEGA code, assets or
+The code in this repository is GPL-2.0-or-later (see `LICENSE`). It contains no SEGA code, assets or
 trademarks beyond nominative references; see `NOTICE` and `CREDITS.md`. You need your own
 legally obtained copy of the game.
+
+The project moved from MIT to GPL-2.0-or-later on 26 December 2026, so that code from
+GPL-2.0 projects (dc-recomp, Flycast) can be reused in the hardware runtime. Releases
+published before that date stay under MIT, and the sole author of the original code is
+the only copyright holder of this project, so no third-party consent is needed.
+Anyone who distributes this program must offer its corresponding source (GPL-2.0
+section 3): this repository at the tagged release is that offer.

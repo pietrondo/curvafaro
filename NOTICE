@@ -1,13 +1,34 @@
 NOTICE
 
-Questo progetto è una ricompilazione statica scritta da zero, distribuita con licenza MIT.
-Non contiene codice, asset, BIOS, dump o altri materiali di SEGA Corporation.
+Curvafaro (Sega GT recomp) - Copyright (c) 2026 Pietro Capriata.
 
-"Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non è affiliato,
-sponsorizzato né approvato da SEGA.
+This program is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software Foundation;
+either version 2 of the License, or (at your option) any later version.
 
-Il modulo di gioco tradotto (src/gen/) viene generato sul computer del giocatore dalla sua
-copia verificata del gioco, resta su quel computer e non può essere ridistribuito.
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Licenza: questo progetto Ã¨ passato da MIT a GPL-2.0-or-later il 26 dicembre 2026, per
+poter derivare il runtime hardware da progetti GPL-2.0 (dc-recomp, Flycast). Le
+versioni pubblicate prima di questa data restano sotto licenza MIT. L'autore del
+codice originale Ã¨ l'unico detentore dei diritti, quindi il passaggio non richiede il
+consenso di terzi.
+
+Distribuzione (GPL-2.0 sezione 3): chi distribuisce il binario deve offrire il sorgente
+corrispondente. L'offerta Ã¨ questo repository pubblico alla versione taggiata.
+
+Il progetto non contiene codice, asset, BIOS, dump o altri materiali di SEGA
+Corporation. Il modulo di gioco tradotto (src/gen/) viene generato sul computer del
+giocatore dalla sua copia verificata del gioco, resta su quel computer e non puÃ² essere
+ridistribuito.
+
+"Sega GT" e "Dreamcast" sono marchi di SEGA Corporation. Questo progetto non Ã¨ affiliato,
+sponsorizzato nÃ© approvato da SEGA.
 
 Dipendenze di terze parti: nessuna. Il progetto usa solo la libreria standard di Rust e le
 API di sistema del sistema operativo.
+
+I file che contengono codice derivato da altri progetti portano la propria intestazione
+SPDX e l'attribuzione del progetto di origine (vedi CREDITS.md).
