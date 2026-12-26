@@ -50,6 +50,8 @@ pub struct Arm7 {
     pub trace: bool,
     /// Istruzioni tracciate dall'ultimo reset.
     pub trace_count: u64,
+    /// Quante istruzioni stampare per reset (SEGAGT_ARM7_TRACE=<n>).
+    pub trace_limit: u64,
 }
 
 impl Arm7 {
@@ -70,6 +72,11 @@ impl Arm7 {
             pc_hist: std::collections::BTreeMap::new(),
             pc_ring: std::collections::VecDeque::with_capacity(64),
             trace: std::env::var_os("SEGAGT_ARM7_TRACE").is_some(),
+            trace_limit: std::env::var("SEGAGT_ARM7_TRACE")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(200),
             trace_count: 0,
         }
     }
@@ -182,10 +189,11 @@ impl Arm7 {
         let insn = mem.arm7_read32(pc);
         // Traccia opzionale delle prime istruzioni: serve a controllare a
         // mano la decodifica (SEGAGT_ARM7_TRACE).
-        if self.trace && self.trace_count < 200 {
+        if self.trace && self.trace_count < self.trace_limit {
             eprintln!(
-                "ARM7 pc=0x{pc:08x} insn=0x{insn:08x} r0=0x{:08x} r1=0x{:08x} r2=0x{:08x} r8=0x{:08x} r10=0x{:08x}",
-                self.r[0], self.r[1], self.r[2], self.r[8], self.r[10]
+                "ARM7 pc=0x{pc:08x} insn=0x{insn:08x} r0=0x{:08x} r1=0x{:08x} r2=0x{:08x} r3=0x{:08x} r4=0x{:08x} r8=0x{:08x} r10=0x{:08x} r11=0x{:08x} r12=0x{:08x} r13=0x{:08x} r14=0x{:08x}",
+                self.r[0], self.r[1], self.r[2], self.r[3], self.r[4], self.r[8], self.r[10],
+                self.r[11], self.r[12], self.r[13], self.r[14]
             );
         }
         self.pc = pc.wrapping_add(4);
