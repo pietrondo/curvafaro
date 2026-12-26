@@ -3,6 +3,12 @@
 use crate::dc;
 use crate::disc::Disc;
 
+/// Ultimo PC eseguito e ultima fase del ciclo di esecuzione. La diagnostica
+/// li legge da un thread di guardia: servono a capire dove il boot si blocca
+/// quando il guest smette di avanzare.
+pub static LAST_PC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static LAST_STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[derive(Clone, Debug)]
 pub struct BootEvent {
     pub instruction: u64,
@@ -121,10 +127,59 @@ impl Game {
         // Con SEGAGT_PROGRESS il boot stampa i contatori ogni milione di
         // istruzioni: serve a capire dove va il tempo quando il gioco rallenta.
         let progress = std::env::var_os("SEGAGT_PROGRESS").is_some();
-        let mut last_million = 0u64;
+        // La cadenza della stampa diagnostica si sceglie con
+        // SEGAGT_PROGRESS_EVERY: serve a isolare il punto in cui il boot
+        // rallenta, non solo il milionesimo.
+        let progress_every: u64 = std::env::var("SEGAGT_PROGRESS_EVERY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(1_000_000);
+        let mut last_mark = 0u64;
+        let mut last_print = std::time::Instant::now();
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
         while self.cpu.steps.saturating_sub(start_steps) < max_steps {
+            // La stampa va prima delle uscite anticipate (chiamate BIOS e
+            // interrupt): cosi' si vede anche quando il guest gira in un
+            // ciclo che non passa mai dal dispatcher.
+            let pc = self.cpu.pc;
+            if progress {
+                // La stampa esce anche a tempo scaduto: se il guest e' in un
+                // ciclo lentissimo il contatore delle istruzioni non passa e
+                // senza questo la diagnostica resta muta.
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(last_print).as_secs_f64();
+                let done = self.cpu.steps.saturating_sub(start_steps) / progress_every;
+                if done != last_mark || elapsed >= 2.0 {
+                    last_print = now;
+                    last_mark = done;
+                    let m = &self.cpu.mem;
+                    let last_bios = self.bios.log.last().cloned().unwrap_or_default();
+                    eprintln!(
+                        "[prog] istruzioni={} pc=0x{:08x} frame={} vpos={} video_iters={} maple_iters={} maple_dma={} ta_pkgs={} holly_r={} holly_w={} irq={} istnrm=0x{:x} mdstar=0x{:08x} mdst=0x{:08x} bios={} blocchi={} | {}",
+                        self.cpu.steps,
+                        self.cpu.pc,
+                        m.video.frame,
+                        m.video.position,
+                        m.stat_video_iters,
+                        m.stat_maple_iters,
+                        m.maple_dma_count,
+                        m.stat_ta_pkgs,
+                        m.stat_hw_reads,
+                        m.stat_hw_writes,
+                        m.irq_count,
+                        m.istnrm,
+                        m.regs.get(&0xA05F_6C04).copied().unwrap_or(0),
+                        m.regs.get(&0xA05F_6C18).copied().unwrap_or(0),
+                        self.bios.log.len(),
+                        self.native_blocks,
+                        last_bios
+                    );
+                }
+            }
+            LAST_PC.store(pc, std::sync::atomic::Ordering::Relaxed);
+            LAST_STAGE.store(1, std::sync::atomic::Ordering::Relaxed);
             let bios_log_before = self.bios.log.len();
             if self.bios.dispatch(&mut self.cpu, &mut self.disc) {
                 for detail in self.bios.log.iter().skip(bios_log_before) {
@@ -146,6 +201,7 @@ impl Game {
             if lvl != 0 {
                 let bit = self.cpu.mem.irq_bit;
                 let interrupted_pc = self.cpu.pc;
+                LAST_STAGE.store(2, std::sync::atomic::Ordering::Relaxed);
                 if self.cpu.enter_interrupt(lvl) {
                     self.cpu.mem.irq_active = Some(bit);
                     self.cpu.mem.irq_count += 1;
@@ -162,19 +218,6 @@ impl Game {
                         detail,
                     });
                     continue;
-                }
-            }
-            let pc = self.cpu.pc;
-            if progress {
-                let done = self.cpu.steps.saturating_sub(start_steps) / 1_000_000;
-                if done != last_million {
-                    last_million = done;
-                    let m = &self.cpu.mem;
-                    eprintln!(
-                        "[prog] istruzioni={} video_iters={} maple_iters={} ta_pkgs={} holly_r={} holly_w={} irq={} blocchi={}",
-                        self.cpu.steps, m.stat_video_iters, m.stat_maple_iters, m.stat_ta_pkgs,
-                        m.stat_hw_reads, m.stat_hw_writes, m.irq_count, self.native_blocks
-                    );
                 }
             }
             if irq_probe {
@@ -229,7 +272,9 @@ impl Game {
                     // The lookup key may be a P1 alias; guest PC stays P2.
                     self.cpu.pc = pc;
                     self.cpu.mem.pc = pc;
+                    LAST_STAGE.store(3, std::sync::atomic::Ordering::Relaxed);
                     f(&mut self.cpu);
+                    LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);
                     self.native_blocks += 1;
                     if let Some(missing_pc) = self.cpu.aot_fault.take() {
                         self.cpu.pc = missing_pc;
@@ -242,8 +287,11 @@ impl Game {
                         self.stopped = Some(reason);
                         return;
                     }
+                    LAST_STAGE.store(3, std::sync::atomic::Ordering::Relaxed);
                     self.cpu.step();
+                    LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);
                     self.cpu.mem.tick_video(1);
+                    LAST_STAGE.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             if self.sp_low.is_none() && self.cpu.r[15] < 0x8C00_C000 {
@@ -325,6 +373,7 @@ mod native_mode_tests {
             entry: pc, program_sha256: env!("SEGAGT_GAME_STAMP").into(),
             stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0,
             events: Vec::new(), recent: Default::default(), bad_pr: None, sp_low: None,
+            frame: None,
             hotspots: Default::default(), hotspot: false, break_at: None,
         };
         game.run_native(1);

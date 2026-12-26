@@ -184,11 +184,15 @@ impl Video {
         // spg.cpp, GPL-2.0): qui restano i valori di reset.
         let steps = 4_000_000u64;
         let load = 0x0106_0359u32;
-        let steps_per_line = steps / (((load >> 16) & 0x3FF) + 1) as u64;
+        let lines = (((load >> 16) & 0x3FF) + 1) as u64;
+        let steps_per_line = steps / lines;
         Video {
             position: 0,
             frame: 0,
-            steps_per_frame: steps,
+            // Il frame dura quante righe: se la griglia delle righe è più
+            // corta del frame, il clock non raggiunge mai la fine della
+            // griglia e il ciclo che avanza le righe non termina.
+            steps_per_frame: steps_per_line * lines,
             steps_per_line,
             scanline: 0,
             next_line_at: steps_per_line,
@@ -212,6 +216,10 @@ impl Video {
         self.spg_vblank = vblank;
         self.spg_control = control;
         self.steps_per_line = (self.steps_per_frame / lines.max(1)).max(1);
+        // Il frame dura esattamente quante righe: la griglia delle righe deve
+        // coprire tutto il frame, altrimenti il clock video entra in un ciclo
+        // che non termina (la riga finale non arriva mai).
+        self.steps_per_frame = self.steps_per_line * lines;
         self.scanline = (self.position / self.steps_per_line).min(self.lines() - 1) as u32;
         self.next_line_at = (self.scanline as u64 + 1) * self.steps_per_line;
     }
@@ -1118,9 +1126,27 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::{
-        Memory, CCN_INTEVT_ADDRESS, DMAC_CHCR2, DMAC_DMAOR, DMAC_DMATCR2, DMAC_SAR2,
+        Memory, Video, CCN_INTEVT_ADDRESS, DMAC_CHCR2, DMAC_DMAOR, DMAC_DMATCR2, DMAC_SAR2,
         SB_C2DLEN, SB_C2DSTAT, SB_C2DST,
     };
+
+    /// La griglia delle righe deve coprire tutto il frame: se l'ultima riga
+    /// finisce prima della fine del frame, il ciclo che avanza le righe non
+    /// termina e il boot si blocca al primo vertical blank.
+    #[test]
+    fn il_frame_copre_tutte_le_righe() {
+        let v = Video::new();
+        assert_eq!(v.steps_per_frame, v.steps_per_line * v.lines());
+    }
+
+    /// Anche dopo che il gioco scrive i registri SPG la griglia delle righe
+    /// deve coprire il frame: il clock video non deve poter ciclare all'infinito.
+    #[test]
+    fn la_scrivenura_spg_mantiene_la_griglia_alla_lunghezza_del_frame() {
+        let mut v = Video::new();
+        v.configure(0x0106_0359, 0x0015_0104, 0x0015_0104, 0);
+        assert_eq!(v.steps_per_frame, v.steps_per_line * v.lines());
+    }
 
     #[test]
     fn p4_intevt_and_physical_alias_share_one_masked_register() {

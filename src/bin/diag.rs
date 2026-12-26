@@ -1,0 +1,110 @@
+//! Diagnostica rapida del boot: interprete SH-4, senza modulo AOT.
+//!
+//! Il binario principale impiega 24 minuti a compilare il modulo tradotto
+//! (4400 moduli generati in src/gen). Per la diagnostica serve qualcosa che
+//! si compila in pochi secondi: questo binario riusa le stesse sorgenti del
+//! runtime eseguendo il codice del gioco con l'interprete.
+//!
+//! Un thread di guardia stampa ogni secondo dove si trova il boot: se il
+//! guest smette di avanzare, si vede la fase in cui e' bloccato.
+
+mod gen {
+    /// In questo binario non c'e' un modulo tradotto: si esegue l'interprete.
+    pub const fn is_compiled() -> bool {
+        false
+    }
+
+    pub fn lookup(_addr: u32) -> Option<fn(&mut crate::dc::Cpu)> {
+        None
+    }
+}
+
+#[path = "../dc/mod.rs"]
+mod dc;
+#[path = "../disc.rs"]
+mod disc;
+#[path = "../game.rs"]
+mod game;
+#[path = "../sh4/mod.rs"]
+mod sh4;
+#[path = "../sha256.rs"]
+mod sha256;
+#[path = "../verify.rs"]
+mod verify;
+#[path = "../boot.rs"]
+mod boot;
+#[path = "../png.rs"]
+mod png;
+
+fn stage_name(stage: u32) -> &'static str {
+    match stage {
+        0 => "ciclo completo",
+        1 => "chiamata BIOS",
+        2 => "consegna interrupt",
+        3 => "esecuzione istruzione",
+        4 => "clock video",
+        _ => "?",
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut disc = String::new();
+    let mut frame: Option<String> = None;
+    let mut steps: u64 = 4_000_000;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--disc" => {
+                disc = args.get(i + 1).cloned().unwrap_or_default();
+                i += 2;
+            }
+            "--boot" => {
+                steps = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(steps);
+                i += 2;
+            }
+            "--frame" => {
+                frame = args.get(i + 1).cloned();
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if disc.is_empty() {
+        eprintln!("serve --disc <percorso del disco>");
+        std::process::exit(1);
+    }
+    let started = std::time::Instant::now();
+    let begin = started;
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let pc = game::LAST_PC.load(std::sync::atomic::Ordering::Relaxed);
+        let stage = game::LAST_STAGE.load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "[guardia] {:.0}s pc=0x{:08x} fase={} ({})",
+            begin.elapsed().as_secs_f64(),
+            pc,
+            stage,
+            stage_name(stage)
+        );
+    });
+    let Some(path) = frame else {
+        boot::diagnostic(&disc, steps, None, None, false, true, None, false, 0);
+        return;
+    };
+    let Ok(mut g) = game::Game::boot(&disc) else {
+        eprintln!("disco non aperto");
+        std::process::exit(1);
+    };
+    g.run(steps);
+    for line in g.status_lines() {
+        println!("{line}");
+    }
+    match &g.frame {
+        Some(f) => match png::save(&path, f.width, f.height, &f.pixels) {
+            Ok(()) => println!("frame salvato in {path} ({}x{})", f.width, f.height),
+            Err(e) => eprintln!("frame non salvato: {e}"),
+        },
+        None => println!("nessun frame del guest da salvare"),
+    }
+}

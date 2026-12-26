@@ -15,6 +15,7 @@ build.rs
 mechanics.json
 functions.extra
 recomplauncher.json
+src/bin/diag.rs
 src/boot.rs
 src/canvas.rs
 src/canvas_sw.rs
