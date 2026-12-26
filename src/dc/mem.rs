@@ -118,6 +118,9 @@ pub struct Memory {
     /// SH-4 TMU channel 0 counter (TCNT0, P4 0xFFD8000C). Sega GT reads it
     /// while setting up the PVR/TA frame; a constant zero stalls that path.
     pub tmu_tcnt0: u32,
+    /// SPG_STOPWATCH (0xA05F810C): contatore che il gioco usa come timer,
+    /// i 10 bit bassi devono arrivare a zero per sbloccare un'attesa.
+    pub spg_stopwatch: u32,
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
@@ -283,6 +286,7 @@ impl Memory {
             irq_count: 0,
             irq_log: Vec::new(),
             tmu_tcnt0: 0,
+            spg_stopwatch: 0,
             spg_revision: 0,
             startrender_write: None,
             render_done_pending: false,
@@ -347,6 +351,7 @@ impl Memory {
     /// sincronizzato col vertical blank.
     pub fn tick_video(&mut self, steps: u64) {
         self.tmu_tcnt0 = self.tmu_tcnt0.wrapping_add(steps as u32);
+        self.spg_stopwatch = self.spg_stopwatch.wrapping_add(steps as u32);
         if self.render_done_pending {
             self.render_done_pending = false;
             self.raise_ist(0x7);
@@ -843,10 +848,17 @@ impl Memory {
             self.note_hw(a, false, 0x11);
             return 0x0000_0011;
         }
-        if phys == 0x005F_810C {
+        // Blocco SPG del PVR2: 0x8100 = SPG_STATUS (riga, campo, blank, vsync),
+        // 0x810C = SPG_STOPWATCH, contatore a 32 bit usato dal gioco come timer.
+        if phys == 0x005F_8100 {
             let s = self.video.status();
             self.note_hw(a, false, s);
             return s;
+        }
+        if phys == 0x005F_810C {
+            let v = self.spg_stopwatch;
+            self.note_hw(a, false, v);
+            return v;
         }
         // SB_SBREV: revisione del system bus. La console su cui gira il gioco
         // è una revisione recente (>= 10): la versione 11 fa saltare la
