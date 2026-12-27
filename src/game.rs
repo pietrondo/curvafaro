@@ -226,18 +226,40 @@ impl Game {
             }
             // Holly IRL is delivered through the architectural SH-4 exception
             // path; the software table at VBR+0x200 is not an interrupt vector.
-            let lvl = self.cpu.mem.irq_level;
-            if lvl != 0 {
-                let bit = self.cpu.mem.irq_bit;
+            let holly_irq = match self.cpu.mem.irq_level {
+                6 => Some((6, 0x320, self.cpu.mem.irq_bit)),
+                4 => Some((4, 0x360, self.cpu.mem.irq_bit)),
+                2 => Some((2, 0x3A0, self.cpu.mem.irq_bit)),
+                _ => None,
+            };
+            let tmu_irq = self.cpu.mem.tmu_interrupt();
+            let selected_irq = match (holly_irq, tmu_irq) {
+                (Some(holly), Some(tmu)) if tmu.1 > holly.0 => {
+                    Some((tmu.1, tmu.0, None, Some((tmu.0 - 0x400) / 0x20)))
+                }
+                (Some((level, event, bit)), _) => Some((level, event, Some(bit), None)),
+                (None, Some((event, level))) => {
+                    Some((level, event, None, Some((event - 0x400) / 0x20)))
+                }
+                (None, None) => None,
+            };
+            if let Some((lvl, event, holly_bit, tmu_channel)) = selected_irq {
                 let interrupted_pc = self.cpu.pc;
                 LAST_STAGE.store(2, std::sync::atomic::Ordering::Relaxed);
-                if self.cpu.enter_interrupt(lvl) {
-                    self.cpu.mem.irq_active = Some(bit);
+                if self.cpu.enter_interrupt_event(lvl, event) {
+                    self.cpu.mem.irq_active = holly_bit;
                     self.cpu.mem.irq_count += 1;
-                    let detail = format!(
-                        "IRQ level {lvl} bit {bit} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
-                        self.cpu.intevt(), self.cpu.pc
-                    );
+                    let detail = if let Some(channel) = tmu_channel {
+                        format!(
+                            "TMU channel {channel} level {lvl} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
+                            self.cpu.intevt(), self.cpu.pc
+                        )
+                    } else {
+                        format!(
+                            "IRQ level {lvl} bit {} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
+                            holly_bit.unwrap_or_default(), self.cpu.intevt(), self.cpu.pc
+                        )
+                    };
                     if self.cpu.mem.irq_log.len() < 60 {
                         self.cpu.mem.irq_log.push(detail.clone());
                     }

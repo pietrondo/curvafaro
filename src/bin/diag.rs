@@ -259,7 +259,7 @@ fn main() {
     }
     let rs = g.cpu.mem.last_render_stats;
     println!(
-        "SQ flushes={} | PVR2 render={} last={{polys={} sprites={} tris={} culled={} textures={} bad={}}} | TA dma={} pkgs={}",
+        "SQ flushes={} | PVR2 render={} last={{polys={} sprites={} tris={} culled={} textures={} bad={}}} | TA dma={} pkgs={} | YUV dma={} cnt={} | AICA key_ons={}",
         g.cpu.mem.sq_flush_count,
         g.cpu.mem.render_count,
         rs.polys,
@@ -269,8 +269,24 @@ fn main() {
         rs.textures,
         rs.bad_params,
         g.cpu.mem.ta_dma_count,
-        g.cpu.mem.stat_ta_pkgs
+        g.cpu.mem.stat_ta_pkgs,
+        g.cpu.mem.ta_yuv_dma_count,
+        g.cpu.mem.yuv_tex_cnt,
+        g.cpu.mem.aica_regs.key_ons
     );
+    println!(
+        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={}",
+        g.bios.gdrom_reads,
+        g.bios.gdrom_sectors,
+        g.bios.gdrom_cmd_counts,
+        g.bios.gdrom_r7_counts,
+        g.cpu.mem.aica_irq_count,
+        g.cpu.mem.istext,
+        g.cpu.mem.maple_dma_count
+    );
+    for ev in &g.bios.recent_gdrom {
+        println!("  {ev}");
+    }
     match &g.frame {
         Some(f) => match png::save(&path, f.width, f.height, &f.pixels) {
             Ok(()) => println!("frame salvato in {path} ({}x{})", f.width, f.height),

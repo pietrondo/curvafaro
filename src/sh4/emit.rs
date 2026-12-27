@@ -149,21 +149,32 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         Op::CmpEqImm => format!("cpu.set_t(cpu.r[0] == {du:#x}u32);"),
         Op::CmpPl => format!("cpu.set_t((cpu.r[{n}] as i32) > 0);"),
         Op::CmpPz => format!("cpu.set_t((cpu.r[{n}] as i32) >= 0);"),
-        Op::Shll => format!("cpu.r[{n}] <<= 1;"),
-        Op::Shlr => format!("cpu.r[{n}] >>= 1;"),
-        Op::Rotr => format!("cpu.r[{n}] = cpu.r[{n}].rotate_right(1);"),
+        Op::Shll | Op::Shal => format!(
+            "let shift_v = cpu.r[{n}]; cpu.set_t(shift_v & 0x8000_0000 != 0); cpu.r[{n}] = shift_v << 1;"
+        ),
+        Op::Shlr => format!(
+            "let shift_v = cpu.r[{n}]; cpu.set_t(shift_v & 1 != 0); cpu.r[{n}] = shift_v >> 1;"
+        ),
+        Op::Rotl => format!(
+            "let rot_v = cpu.r[{n}]; cpu.set_t(rot_v & 0x8000_0000 != 0); cpu.r[{n}] = rot_v.rotate_left(1);"
+        ),
+        Op::Rotr => format!(
+            "let rot_v = cpu.r[{n}]; cpu.set_t(rot_v & 1 != 0); cpu.r[{n}] = rot_v.rotate_right(1);"
+        ),
         Op::Rotcl => format!(
             "let rotcl_carry = cpu.r[{n}] & 0x80000000 != 0; cpu.r[{n}] = (cpu.r[{n}] << 1) | cpu.t() as u32; cpu.set_t(rotcl_carry);"
         ),
         Op::Rotcr => format!(
             "let rotcr_carry = cpu.r[{n}] & 1 != 0; cpu.r[{n}] = (cpu.r[{n}] >> 1) | ((cpu.t() as u32) << 31); cpu.set_t(rotcr_carry);"
         ),
-        Op::Shar => format!("cpu.r[{n}] = ((cpu.r[{n}] as i32) >> 1) as u32;"),
+        Op::Shar => format!(
+            "let shift_v = cpu.r[{n}]; cpu.set_t(shift_v & 1 != 0); cpu.r[{n}] = ((shift_v as i32) >> 1) as u32;"
+        ),
         Op::Shad => format!(
-            "let shad_shift = cpu.r[{m}] as i32; cpu.r[{n}] = if shad_shift < 0 {{ ((cpu.r[{n}] as i32) >> ((!cpu.r[{m}] & 0x1f) + 1)) as u32 }} else {{ cpu.r[{n}] << (cpu.r[{m}] & 0x1f) }};"
+            "let shad_shift = cpu.r[{m}] as i32; let shad_amt = cpu.r[{m}] & 0x1f; cpu.r[{n}] = if shad_shift >= 0 {{ cpu.r[{n}] << shad_amt }} else if shad_amt == 0 {{ if (cpu.r[{n}] as i32) < 0 {{ 0xffff_ffff }} else {{ 0 }} }} else {{ ((cpu.r[{n}] as i32) >> (32 - shad_amt)) as u32 }};"
         ),
         Op::Shld => format!(
-            "let shld_shift = cpu.r[{m}] as i32; cpu.r[{n}] = if shld_shift < 0 {{ cpu.r[{n}] >> ((!cpu.r[{m}] & 0x1f) + 1) }} else {{ cpu.r[{n}] << (cpu.r[{m}] & 0x1f) }};"
+            "let shld_shift = cpu.r[{m}] as i32; let shld_amt = cpu.r[{m}] & 0x1f; cpu.r[{n}] = if shld_shift >= 0 {{ cpu.r[{n}] << shld_amt }} else if shld_amt == 0 {{ 0 }} else {{ cpu.r[{n}] >> (32 - shld_amt) }};"
         ),
         Op::Shll2 => format!("cpu.r[{n}] <<= 2;"),
         Op::Shlr2 => format!("cpu.r[{n}] >>= 2;"),
@@ -711,9 +722,10 @@ mod tests {
             generated,
             "cpu.mem.pc = 0x8c18172e;\n\
              cpu.steps = cpu.steps.wrapping_add(1);\n\
-             let shld_shift = cpu.r[3] as i32; cpu.r[7] = if shld_shift < 0 { cpu.r[7] >> ((!cpu.r[3] & 0x1f) + 1) } else { cpu.r[7] << (cpu.r[3] & 0x1f) };\n\
+             let shld_shift = cpu.r[3] as i32; let shld_amt = cpu.r[3] & 0x1f; cpu.r[7] = if shld_shift >= 0 { cpu.r[7] << shld_amt } else if shld_amt == 0 { 0 } else { cpu.r[7] >> (32 - shld_amt) };\n\
              cpu.mem.tick_video(1);\n"
         );
+        assert!(!generated.contains("cpu.set_t"), "SHLD does not change T: {generated}");
     }
 
     #[test]
@@ -726,7 +738,7 @@ mod tests {
             generated,
             "cpu.mem.pc = 0x8c1a9a04;\n\
              cpu.steps = cpu.steps.wrapping_add(1);\n\
-             let shad_shift = cpu.r[2] as i32; cpu.r[1] = if shad_shift < 0 { ((cpu.r[1] as i32) >> ((!cpu.r[2] & 0x1f) + 1)) as u32 } else { cpu.r[1] << (cpu.r[2] & 0x1f) };\n\
+             let shad_shift = cpu.r[2] as i32; let shad_amt = cpu.r[2] & 0x1f; cpu.r[1] = if shad_shift >= 0 { cpu.r[1] << shad_amt } else if shad_amt == 0 { if (cpu.r[1] as i32) < 0 { 0xffff_ffff } else { 0 } } else { ((cpu.r[1] as i32) >> (32 - shad_amt)) as u32 };\n\
              cpu.mem.tick_video(1);\n"
         );
         assert!(!generated.contains("cpu.set_t"), "SHAD does not change T: {generated}");
@@ -814,12 +826,18 @@ mod tests {
     }
 
     #[test]
-    fn rotr_rotates_right_without_changing_t() {
+    fn rotr_rotates_right_and_sets_t_from_lsb() {
         let mut generated = String::new();
         let insn = crate::sh4::decode::decode(0x4005, 0x8C1A_8B08);
         assert_eq!(insn.op, Op::Rotr);
         emit_insn(&insn, 0x8C1A_8B08, true, &mut generated);
-        assert!(generated.contains("cpu.r[0] = cpu.r[0].rotate_right(1);"), "{generated}");
+        assert_eq!(
+            generated,
+            "cpu.mem.pc = 0x8c1a8b08;\n\
+             cpu.steps = cpu.steps.wrapping_add(1);\n\
+             let rot_v = cpu.r[0]; cpu.set_t(rot_v & 1 != 0); cpu.r[0] = rot_v.rotate_right(1);\n\
+             cpu.mem.tick_video(1);\n"
+        );
         assert!(!generated.contains("cpu.aot_fault"), "{generated}");
     }
 
@@ -1053,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn shar_sign_extends_before_shift_and_does_not_change_t() {
+    fn shar_sign_extends_before_shift_and_sets_t_from_lsb() {
         let mut generated = String::new();
         let insn = crate::sh4::decode::decode(0x4221, 0x8C16_AFF0);
         assert_eq!(insn.op, Op::Shar);
@@ -1062,10 +1080,9 @@ mod tests {
             generated,
             "cpu.mem.pc = 0x8c16aff0;\n\
              cpu.steps = cpu.steps.wrapping_add(1);\n\
-             cpu.r[2] = ((cpu.r[2] as i32) >> 1) as u32;\n\
+             let shift_v = cpu.r[2]; cpu.set_t(shift_v & 1 != 0); cpu.r[2] = ((shift_v as i32) >> 1) as u32;\n\
              cpu.mem.tick_video(1);\n"
         );
-        assert!(!generated.contains("cpu.set_t"));
     }
 
     #[test]

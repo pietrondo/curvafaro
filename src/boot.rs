@@ -87,8 +87,13 @@ pub fn diagnostic(
         )
     );
     println!(
-        "CH2 texture DMA: count={} bytes={} | SQ flushes={}",
-        g.cpu.mem.ta_tex_dma_count, g.cpu.mem.ta_tex_bytes, g.cpu.mem.sq_flush_count
+        "CH2 texture DMA: count={} bytes={} | SQ flushes={} | YUV dma={} cnt={} | AICA key_ons={}",
+        g.cpu.mem.ta_tex_dma_count,
+        g.cpu.mem.ta_tex_bytes,
+        g.cpu.mem.sq_flush_count,
+        g.cpu.mem.ta_yuv_dma_count,
+        g.cpu.mem.yuv_tex_cnt,
+        g.cpu.mem.aica_regs.key_ons
     );
     let rs = g.cpu.mem.last_render_stats;
     println!(

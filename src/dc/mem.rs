@@ -147,9 +147,30 @@ pub struct Memory {
     pub irq_active: Option<u8>,
     pub irq_count: u64,
     pub irq_log: Vec<String>,
-    /// SH-4 TMU channel 0 counter (TCNT0, P4 0xFFD8000C). Sega GT reads it
-    /// while setting up the PVR/TA frame; a constant zero stalls that path.
-    pub tmu_tcnt0: u32,
+    /// SH-4 TMU channels 0/1/2 (P4 0xFFD80000..=0xFFD8002F).
+    /// Derived from flyinghead/flycast (`core/hw/sh4/modules/tmu.cpp`, GPL-2.0).
+    tmu_tocr: u8,
+    tmu_tstr: u8,
+    tmu_tcor: [u32; 3],
+    pub tmu_tcnt: [u32; 3],
+    tmu_tcr: [u16; 3],
+    tmu_frac: [u64; 3],
+    /// YUV422 packets skipped because the PVR converter does not support them.
+    pub yuv_unsupported_packets: u64,
+    /// PVR2 YUV420 -> YUV422 converter (`0x1080_0000..=0x10FF_FFFF`).
+    /// Derived from flyinghead/flycast (`core/hw/pvr/pvr_mem.cpp`, GPL-2.0).
+    yuv_tex_base: u32,
+    yuv_tex_ctrl: u32,
+    pub yuv_tex_cnt: u32,
+    yuv_dest: usize,
+    yuv_blockcount: u32,
+    yuv_x_curr: usize,
+    yuv_y_curr: usize,
+    yuv_x_size: usize,
+    yuv_y_size: usize,
+    yuv_buf: [u8; 512],
+    yuv_index: usize,
+    pub ta_yuv_dma_count: u64,
     /// Istruzioni emulate (una per tick_video) e ultimo campionamento dei
     /// registri SPG, per capire se il guest interroga in polling.
     pub instr_count: u64,
@@ -389,7 +410,25 @@ impl Memory {
             irq_active: None,
             irq_count: 0,
             irq_log: Vec::new(),
-            tmu_tcnt0: 0,
+            tmu_tocr: 0,
+            tmu_tstr: 0,
+            tmu_tcor: [0xFFFF_FFFF; 3],
+            tmu_tcnt: [0xFFFF_FFFF; 3],
+            tmu_tcr: [0; 3],
+            tmu_frac: [0; 3],
+            yuv_unsupported_packets: 0,
+            yuv_tex_base: 0,
+            yuv_tex_ctrl: 0,
+            yuv_tex_cnt: 0,
+            yuv_dest: 0,
+            yuv_blockcount: 0,
+            yuv_x_curr: 0,
+            yuv_y_curr: 0,
+            yuv_x_size: 0,
+            yuv_y_size: 0,
+            yuv_buf: [0; 512],
+            yuv_index: 0,
+            ta_yuv_dma_count: 0,
             instr_count: 0,
             spg_poll_instr: [u64::MAX; 3],
             istnrm_cleared: 0,
@@ -427,17 +466,24 @@ impl Memory {
     /// (IML6 = IRL9 vale 6, IML4 = IRL11 vale 4, IML2 = IRL13 vale 2).
     fn recalc_irq(&mut self) {
         let nrm = self.istnrm;
-        let (lvl, mask) = if nrm & self.iml6nrm != 0 {
-            (6u8, nrm & self.iml6nrm)
-        } else if nrm & self.iml4nrm != 0 {
-            (4, nrm & self.iml4nrm)
-        } else if nrm & self.iml2nrm != 0 {
-            (2, nrm & self.iml2nrm)
+        let ext = self.istext;
+        let (lvl, bit) = if (nrm & self.iml6nrm) != 0 {
+            (6u8, (nrm & self.iml6nrm).trailing_zeros() as u8)
+        } else if (ext & self.iml6ext) != 0 {
+            (6u8, 32 + (ext & self.iml6ext).trailing_zeros() as u8)
+        } else if (nrm & self.iml4nrm) != 0 {
+            (4u8, (nrm & self.iml4nrm).trailing_zeros() as u8)
+        } else if (ext & self.iml4ext) != 0 {
+            (4u8, 32 + (ext & self.iml4ext).trailing_zeros() as u8)
+        } else if (nrm & self.iml2nrm) != 0 {
+            (2u8, (nrm & self.iml2nrm).trailing_zeros() as u8)
+        } else if (ext & self.iml2ext) != 0 {
+            (2u8, 32 + (ext & self.iml2ext).trailing_zeros() as u8)
         } else {
-            (0, 0)
+            (0u8, 0u8)
         };
         self.irq_level = lvl;
-        self.irq_bit = if mask != 0 { mask.trailing_zeros() as u8 } else { 0 };
+        self.irq_bit = bit;
     }
 
     /// Alza uno o più bit di SB_ISTNRM (come l'hardware Holly).
@@ -491,7 +537,7 @@ impl Memory {
     /// Avanza il clock video e gli interrupt senza consumare un'istruzione:
     /// serve per i salti di attesa del guest, che su hardware bruciano tempo.
     pub fn tick_video_clock(&mut self, steps: u64) {
-        self.tmu_tcnt0 = self.tmu_tcnt0.wrapping_add(steps as u32);
+        self.tick_tmu(steps);
         if self.render_done_pending {
             self.render_done_pending = false;
             self.raise_ist(0x7);
@@ -662,6 +708,27 @@ impl Memory {
             return;
         }
 
+        if (destination_register & 0x1F80_0000) == 0x1080_0000 {
+            for packet_index in 0..(length / 32) {
+                let mut packet = [0; 32];
+                let packet_offset = (source_offset + packet_index * 32) & (RAM_SIZE - 1);
+                for (byte_index, byte) in packet.iter_mut().enumerate() {
+                    *byte = self.ram[(packet_offset + byte_index) & (RAM_SIZE - 1)];
+                }
+                self.yuv_push_packet(&packet);
+            }
+            self.ta_yuv_dma_count += 1;
+            self.regs.insert(DMAC_SAR2, source.wrapping_add(length as u32));
+            self.regs.insert(DMAC_DMATCR2, 0);
+            let chcr = self.register_value(DMAC_CHCR2);
+            self.regs.insert(DMAC_CHCR2, chcr | 0x2); // TE: transfer complete
+            self.regs.insert(SB_C2DST, 0);
+            self.regs.insert(SB_C2DLEN, 0);
+            self.raise_ist(1 << 19); // Holly channel-2 DMA completion
+            if self.dma_trace { eprintln!("C2 completed route=YUV packets={} yuv_cnt={} unsupported_packets={} completion_status={:08x}", length / 32, self.yuv_tex_cnt, self.yuv_unsupported_packets, self.istnrm); }
+            return;
+        }
+
         if destination_register & 0x0100_0000 != 0 {
             if self.dma_trace { eprintln!("C2 not handled: texture=true dst={destination_register:08x}"); }
             return;
@@ -821,8 +888,7 @@ impl Memory {
         }
         self.regs.insert(0xA05F_6C18, 0);
         // SB_ISTNRM bit 12 = fine Maple DMA.
-        let ist = self.regs.get(&0xA05F_6900).copied().unwrap_or(0) | (1 << 12);
-        self.regs.insert(0xA05F_6900, ist);
+        self.raise_ist(1 << 12);
         self.maple_dma_count += 1;
     }
 
@@ -1075,26 +1141,29 @@ impl Memory {
         if events & crate::dc::aica::EV_DMA != 0 {
             self.aica_internal_dma();
         }
-        if events & crate::dc::aica::EV_SH4_IRQ != 0 {
-            self.raise_aica_irq();
-        }
+        self.sync_aica_irq();
     }
 
-    /// Interrupt dell'AICA verso lo SH4: bit 9 di SB_ISTNRM (holly_SPU_IRQ).
-    fn raise_aica_irq(&mut self) {
-        if self.istnrm & (1 << 9) == 0 {
+    /// Sync AICA's SH-4 interrupt line to Holly SB_ISTEXT bit 1 (holly_SPU_IRQ).
+    /// Matches Flycast (`holly_intc.h`) and bwalsh321/dc-recomp (`machine.cpp:777`).
+    fn sync_aica_irq(&mut self) {
+        let active = self.aica_regs.sh4_irq();
+        if active && (self.istext & (1 << 1)) == 0 {
             self.aica_irq_count += 1;
         }
-        self.raise_ist(1 << 9);
+        if active {
+            self.istext |= 1 << 1;
+        } else {
+            self.istext &= !(1 << 1);
+        }
+        self.recalc_irq();
     }
 
     /// Un campione audio: i timer dell'AICA avanzano e gli interrupt si
     /// aggiornano.
     pub fn tick_aica_sample(&mut self) {
-        let events = self.aica_regs.tick_sample();
-        if events & crate::dc::aica::EV_SH4_IRQ != 0 {
-            self.raise_aica_irq();
-        }
+        let _events = self.aica_regs.tick_sample();
+        self.sync_aica_irq();
     }
 
     /// DMA interno dell'AICA (Flycast, AicaInternalDMA): trasferisce fra
@@ -1146,10 +1215,8 @@ impl Memory {
                 }
             }
         }
-        let events = self.aica_regs.dma_done();
-        if events & crate::dc::aica::EV_SH4_IRQ != 0 {
-            self.raise_aica_irq();
-        }
+        let _events = self.aica_regs.dma_done();
+        self.sync_aica_irq();
     }
 
     /// Indice nella wave memory: un accesso non puo' uscire dal vettore.
@@ -1348,6 +1415,8 @@ impl Memory {
                 let sub = dst & 0x0180_0000;
                 if sub == 0x0000_0000 {
                     self.submit_ta_packet(dst & 0x01FF_FFE0, packet);
+                } else if sub == 0x0080_0000 {
+                    self.yuv_push_packet(&packet);
                 } else if sub == 0x0100_0000 {
                     let base = (dst & 0x007F_FFE0) as usize;
                     for (i, &b) in packet.iter().enumerate() {
@@ -1394,6 +1463,217 @@ impl Memory {
                     self.write32(dst.wrapping_add(i * 4), word);
                 }
             }
+        }
+    }
+
+    /// SH-4 TMU clock prescaler shift on 200 MHz CPU cycles (50 MHz Pphi).
+    /// Derived from flyinghead/flycast (`core/hw/sh4/modules/tmu.cpp`, GPL-2.0).
+    #[inline]
+    fn tmu_shift(&self, ch: usize) -> u32 {
+        match self.tmu_tcr[ch] & 7 {
+            0 => 4,
+            1 => 6,
+            2 => 8,
+            3 => 10,
+            4 => 12,
+            _ => 4,
+        }
+    }
+
+    fn tick_tmu(&mut self, steps: u64) {
+        for ch in 0..3 {
+            if (self.tmu_tstr & (1 << ch)) == 0 {
+                continue;
+            }
+            let shift = self.tmu_shift(ch);
+            self.tmu_frac[ch] += steps;
+            let ticks = self.tmu_frac[ch] >> shift;
+            self.tmu_frac[ch] &= (1u64 << shift) - 1;
+            if ticks == 0 {
+                continue;
+            }
+            if (self.tmu_tcnt[ch] as u64) >= ticks {
+                self.tmu_tcnt[ch] -= ticks as u32;
+            } else {
+                self.tmu_tcr[ch] |= 0x0100; // UNF
+                let rem = ticks - (self.tmu_tcnt[ch] as u64) - 1;
+                let period = (self.tmu_tcor[ch] as u64) + 1;
+                self.tmu_tcnt[ch] = self.tmu_tcor[ch].wrapping_sub((rem % period) as u32);
+            }
+        }
+    }
+
+    /// Highest-priority pending TMU interrupt, as encoded by SH-4 IPRA.
+    /// This is a CPU event and does not use Holly's SB_ISTNRM source bits.
+    pub fn tmu_interrupt(&self) -> Option<(u32, u8)> {
+        let ipra = self.register_value(0xFFD0_0004);
+        (0..3)
+            .filter_map(|ch| {
+                let tcr = self.tmu_tcr[ch];
+                if tcr & 0x0120 != 0x0120 {
+                    return None;
+                }
+                let shift = 12 - ch * 4;
+                let level = ((ipra >> shift) & 0xF) as u8;
+                (level != 0).then_some((0x400 + ch as u32 * 0x20, level))
+            })
+            .max_by_key(|(_, level)| *level)
+    }
+
+    #[inline]
+    fn tmu_read(&self, reg_phys: u32) -> Option<u32> {
+        let v = match reg_phys {
+            0x1FD8_0000 => self.tmu_tocr as u32,
+            0x1FD8_0004 => self.tmu_tstr as u32,
+            0x1FD8_0008 => self.tmu_tcor[0],
+            0x1FD8_000C => self.tmu_tcnt[0],
+            0x1FD8_0010 => self.tmu_tcr[0] as u32,
+            0x1FD8_0014 => self.tmu_tcor[1],
+            0x1FD8_0018 => self.tmu_tcnt[1],
+            0x1FD8_001C => self.tmu_tcr[1] as u32,
+            0x1FD8_0020 => self.tmu_tcor[2],
+            0x1FD8_0024 => self.tmu_tcnt[2],
+            0x1FD8_0028 => self.tmu_tcr[2] as u32,
+            0x1FD8_002C => 0, // TCPR2 (unused on Dreamcast)
+            _ => return None,
+        };
+        Some(v)
+    }
+
+    #[inline]
+    fn tmu_write(&mut self, reg_phys: u32, v: u32) -> bool {
+        match reg_phys {
+            0x1FD8_0000 => self.tmu_tocr = (v as u8) & 1,
+            0x1FD8_0004 => self.tmu_tstr = (v as u8) & 7,
+            0x1FD8_0008 => self.tmu_tcor[0] = v,
+            0x1FD8_0014 => self.tmu_tcor[1] = v,
+            0x1FD8_0020 => self.tmu_tcor[2] = v,
+            0x1FD8_000C => {
+                self.tmu_tcnt[0] = v;
+                self.tmu_frac[0] = 0;
+            }
+            0x1FD8_0018 => {
+                self.tmu_tcnt[1] = v;
+                self.tmu_frac[1] = 0;
+            }
+            0x1FD8_0024 => {
+                self.tmu_tcnt[2] = v;
+                self.tmu_frac[2] = 0;
+            }
+            0x1FD8_0010 => self.tmu_write_tcr(0, v, 0x013F),
+            0x1FD8_001C => self.tmu_write_tcr(1, v, 0x013F),
+            0x1FD8_0028 => self.tmu_write_tcr(2, v, 0x03FF),
+            0x1FD8_002C => {} // TCPR2 (unused on Dreamcast)
+            _ => return false,
+        }
+        true
+    }
+
+    #[inline]
+    fn tmu_write_tcr(&mut self, ch: usize, value: u32, writable_mask: u16) {
+        const UNF: u16 = 0x0100;
+        let value = value as u16;
+        let unf = self.tmu_tcr[ch] & value & UNF;
+        self.tmu_tcr[ch] = (value & writable_mask & !UNF) | unf;
+    }
+
+    /// Initialize the PVR2 YUV420 -> YUV422 macroblock converter.
+    /// Derived from flyinghead/flycast (`core/hw/pvr/pvr_mem.cpp`, GPL-2.0).
+    fn yuv_init(&mut self) {
+        self.yuv_x_curr = 0;
+        self.yuv_y_curr = 0;
+        self.yuv_index = 0;
+        self.yuv_tex_cnt = 0;
+        self.yuv_dest = (self.yuv_tex_base as usize) & (VRAM_SIZE - 1);
+        let u_size = (self.yuv_tex_ctrl & 0x3F) as usize;
+        let v_size = ((self.yuv_tex_ctrl >> 8) & 0x3F) as usize;
+        self.yuv_blockcount = ((u_size + 1) * (v_size + 1)) as u32;
+        self.yuv_x_size = (u_size + 1) * 16;
+        self.yuv_y_size = (v_size + 1) * 16;
+    }
+
+    fn yuv_block8x8(&mut self, data: &[u8; 384], uv_base: usize, y_base: usize, out_base: usize) {
+        let stride = self.yuv_x_size * 2;
+        let mut uv_idx = uv_base;
+        let mut y_idx = y_base;
+        for row in 0..4 {
+            let mut l0 = out_base + row * 2 * stride;
+            let mut l1 = l0 + stride;
+            for _ in 0..4 {
+                let u = data[uv_idx];
+                let v = data[uv_idx + 64];
+                let y00 = data[y_idx];
+                let y01 = data[y_idx + 1];
+                let y10 = data[y_idx + 8];
+                let y11 = data[y_idx + 9];
+
+                self.vram[l0 & (VRAM_SIZE - 1)] = u;
+                self.vram[(l0 + 1) & (VRAM_SIZE - 1)] = y00;
+                self.vram[(l0 + 2) & (VRAM_SIZE - 1)] = v;
+                self.vram[(l0 + 3) & (VRAM_SIZE - 1)] = y01;
+
+                self.vram[l1 & (VRAM_SIZE - 1)] = u;
+                self.vram[(l1 + 1) & (VRAM_SIZE - 1)] = y10;
+                self.vram[(l1 + 2) & (VRAM_SIZE - 1)] = v;
+                self.vram[(l1 + 3) & (VRAM_SIZE - 1)] = y11;
+
+                uv_idx += 1;
+                y_idx += 2;
+                l0 += 4;
+                l1 += 4;
+            }
+            uv_idx += 4;
+            y_idx += 8;
+        }
+    }
+
+    fn yuv_convert_macroblock(&mut self, data: &[u8; 384]) {
+        self.yuv_tex_cnt = self.yuv_tex_cnt.wrapping_add(1);
+        let dest = self.yuv_dest;
+        let x_size = self.yuv_x_size;
+        self.yuv_block8x8(data, 0, 128, dest);
+        self.yuv_block8x8(data, 4, 192, dest + 16);
+        self.yuv_block8x8(data, 32, 256, dest + x_size * 16);
+        self.yuv_block8x8(data, 36, 320, dest + x_size * 16 + 16);
+
+        self.yuv_dest = (self.yuv_dest + 32) & (VRAM_SIZE - 1);
+        self.yuv_x_curr += 16;
+        if self.yuv_x_curr >= self.yuv_x_size {
+            self.yuv_dest = (self.yuv_dest + 15 * self.yuv_x_size * 2) & (VRAM_SIZE - 1);
+            self.yuv_x_curr = 0;
+            self.yuv_y_curr += 16;
+            if self.yuv_y_curr >= self.yuv_y_size {
+                self.yuv_y_curr = 0;
+            }
+        }
+        if self.yuv_tex_cnt == self.yuv_blockcount {
+            self.raise_ist(1 << 6); // holly_YUV_DMA
+        }
+    }
+
+    fn yuv_push_packet(&mut self, packet: &[u8; 32]) {
+        if self.yuv_blockcount == 0 {
+            return;
+        }
+        if self.yuv_tex_cnt == self.yuv_blockcount {
+            self.yuv_init();
+        }
+        if (self.yuv_tex_ctrl & (1 << 24)) != 0 {
+            // yuv_form == 1 (512-byte YUV422 macroblock) not supported.
+            self.yuv_unsupported_packets = self.yuv_unsupported_packets.wrapping_add(1);
+            if self.yuv_unsupported_packets == 1 {
+                eprintln!("unsupported PVR YUV422 conversion: 512-byte macroblocks are not implemented");
+            }
+            return;
+        }
+        let off = self.yuv_index * 32;
+        self.yuv_buf[off..off + 32].copy_from_slice(packet);
+        self.yuv_index += 1;
+        if self.yuv_index == 12 {
+            let mut block = [0u8; 384];
+            block.copy_from_slice(&self.yuv_buf[..384]);
+            self.yuv_index = 0;
+            self.yuv_convert_macroblock(&block);
         }
     }
 
@@ -1464,6 +1744,11 @@ impl Memory {
             return (value >> ((a & 3) * 8)) as u8;
         }
         let phys = a & 0x1FFF_FFFF;
+        if let Some(v) = self.tmu_read(phys & !3) {
+            let b = (v >> ((phys & 3) * 8)) as u8;
+            self.note_hw(a, false, b as u32);
+            return b;
+        }
         if let Some(v) = self.rtc_read(phys) {
             let b = (v >> ((phys & 3) * 8)) as u8;
             self.note_hw(a, false, b as u32);
@@ -1512,6 +1797,11 @@ impl Memory {
             return (value >> ((a & 2) * 8)) as u16;
         }
         let phys = a & 0x1FFF_FFFF;
+        if let Some(v) = self.tmu_read(phys & !3) {
+            let w = (v >> ((phys & 2) * 8)) as u16;
+            self.note_hw(a, false, w as u32);
+            return w;
+        }
         if let Some(v) = self.rtc_read(phys) {
             let w = (v >> ((phys & 2) * 8)) as u16;
             self.note_hw(a, false, w as u32);
@@ -1569,13 +1859,27 @@ impl Memory {
             self.note_hw(a, false, v);
             return v;
         }
-        if phys == 0x1FD8_000C {
-            let v = self.tmu_tcnt0;
+        if let Some(v) = self.tmu_read(phys) {
             self.note_hw(a, false, v);
             return v;
         }
         if let Some(value) = self.ccn_read(a) {
             return value;
+        }
+        match phys {
+            0x005F_8148 => {
+                self.note_hw(a, false, self.yuv_tex_base);
+                return self.yuv_tex_base;
+            }
+            0x005F_814C => {
+                self.note_hw(a, false, self.yuv_tex_ctrl);
+                return self.yuv_tex_ctrl;
+            }
+            0x005F_8150 => {
+                self.note_hw(a, false, self.yuv_tex_cnt);
+                return self.yuv_tex_cnt;
+            }
+            _ => {}
         }
         // PowerVR2: identificativo e revisione del chip. Il gioco li legge
         // all'avvio (0x8C1A8376) e considera valida solo una GPU con ID >= 17;
@@ -1682,6 +1986,14 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        let reg_phys = phys & !3;
+        if let Some(cur) = self.tmu_read(reg_phys) {
+            let shift = (phys & 3) * 8;
+            let next = (cur & !(0xFFu32 << shift)) | ((v as u32) << shift);
+            self.tmu_write(reg_phys, next);
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         if self.rtc_write(phys, (v as u32) << ((phys & 3) * 8)) {
             self.note_hw(a, true, v as u32);
             return;
@@ -1739,6 +2051,14 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        let reg_phys = phys & !3;
+        if let Some(cur) = self.tmu_read(reg_phys) {
+            let shift = (phys & 2) * 8;
+            let next = (cur & !(0xFFFFu32 << shift)) | ((v as u32) << shift);
+            self.tmu_write(reg_phys, next);
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         if self.rtc_write(phys, (v as u32) << ((phys & 2) * 8)) {
             self.note_hw(a, true, v as u32);
             return;
@@ -1799,6 +2119,10 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if self.tmu_write(phys, v) {
+            self.note_hw(a, true, v);
+            return;
+        }
         if self.rtc_write(phys, v) {
             self.note_hw(a, true, v);
             return;
@@ -1858,6 +2182,24 @@ impl Memory {
         }
         if self.holly_int_write(phys, v) {
             self.note_hw(a, true, v);
+            return;
+        }
+        if matches!(phys, 0x005F_8148 | 0x005F_814C) {
+            self.note_holly(a, true, v);
+            self.note_hw(a, true, v);
+            self.regs.insert(a, v);
+            if self.pvr_writes.len() < 200 {
+                self.pvr_writes.push((a, v));
+            }
+            if phys == 0x005F_8148 {
+                self.yuv_tex_base = v;
+                self.yuv_init();
+            } else {
+                self.yuv_tex_ctrl = v;
+                if self.yuv_tex_cnt == 0 && self.yuv_index == 0 {
+                    self.yuv_init();
+                }
+            }
             return;
         }
         self.note_access(a, true, v);
@@ -1931,12 +2273,124 @@ mod tests {
     }
 
     #[test]
-    fn tmu_tcnt0_advances_with_video_ticks() {
+    fn tmu_counts_down_respects_tstr_prescaler_and_underflow() {
         let mut mem = Memory::new();
-        let before = mem.read32(0xFFD8_000C);
-        mem.tick_video(4);
+        // Stopped channel (TSTR == 0) must not count.
+        mem.write32(0xFFD8_000C, 0xFFFF_FFFF);
+        mem.tick_video(64);
+        assert_eq!(mem.read32(0xFFD8_000C), 0xFFFF_FFFF);
 
-        assert_eq!(mem.read32(0xFFD8_000C), before.wrapping_add(4));
+        // Start TMU0 with TCR0=0 (shift 4 = divide by 16).
+        mem.write16(0xFFD8_0010, 0);
+        mem.write8(0xFFD8_0004, 1);
+        let t0 = 0xFFFF_FFFFu32.wrapping_sub(mem.read32(0xFFD8_000C));
+        mem.tick_video(64);
+        assert_eq!(mem.read32(0xFFD8_000C), 0xFFFF_FFFF - 4);
+        let t1 = 0xFFFF_FFFFu32.wrapping_sub(mem.read32(0xFFD8_000C));
+        assert!(t1 > t0);
+
+        // Prescaler mode 2 (shift 8 = divide by 256).
+        mem.write32(0xFFD8_0018, 100);
+        mem.write16(0xFFD8_001C, 2);
+        mem.write8(0xFFD8_0004, 0x02);
+        mem.tick_video(512);
+        assert_eq!(mem.read32(0xFFD8_0018), 98);
+
+        // Underflow reloads from TCOR0 and sets UNF (bit 8) in TCR0.
+        mem.write32(0xFFD8_0008, 9);
+        mem.write32(0xFFD8_000C, 1);
+        mem.write16(0xFFD8_0010, 0);
+        mem.write8(0xFFD8_0004, 0x01);
+        mem.tick_video(32); // 2 ticks: 1 -> 0 -> 9
+        assert_eq!(mem.read32(0xFFD8_000C), 9);
+        assert_eq!(mem.read16(0xFFD8_0010) & 0x0100, 0x0100);
+        assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn pvr2_yuv420_converter_writes_yuv422_and_raises_irq_bit6() {
+        let mut mem = Memory::new();
+        // 1x1 macroblock (16x16 texture) at VRAM offset 0x0010_0000.
+        mem.write32(0xA05F_814C, 0);
+        mem.write32(0xA05F_8148, 0x0010_0000);
+        assert_eq!(mem.read32(0xA05F_8150), 0);
+        assert_eq!(mem.unmapped_total, 0);
+
+        // Build one 384-byte YUV420 macroblock: U=0x20, V=0xE0, Y=0x80..
+        let mut block = [0u8; 384];
+        block[0..64].fill(0x20);
+        block[64..128].fill(0xE0);
+        for i in 0..256 {
+            block[128 + i] = i as u8;
+        }
+        // CH2 DMA route to 0x1080_0000.
+        let src = 0xACC2_0000u32;
+        let src_off = (src & 0x00FF_FFFF) as usize;
+        mem.ram[src_off..src_off + 384].copy_from_slice(&block);
+        mem.write32(DMAC_DMAOR, 0x8201);
+        mem.write32(DMAC_SAR2, src);
+        mem.write32(SB_C2DSTAT, 0x1080_0000);
+        mem.write32(SB_C2DLEN, 384);
+        mem.write32(SB_C2DST, 1);
+
+        assert_eq!(mem.ta_yuv_dma_count, 1);
+        assert_eq!(mem.read32(0xA05F_8150), 1);
+        assert_eq!(mem.istnrm & (1 << 6), 1 << 6);
+        assert_eq!(mem.istnrm & (1 << 19), 1 << 19);
+        // Top-left pair in YUV422: [U, Y00, V, Y01], row 1: [U, Y10, V, Y11].
+        assert_eq!(&mem.vram[0x10_0000..0x10_0004], &[0x20, 0x00, 0xE0, 0x01]);
+        assert_eq!(&mem.vram[0x10_0020..0x10_0024], &[0x20, 0x08, 0xE0, 0x09]);
+
+        // Also verify Store Queue PREF route (area=4, sub=0x0080_0000).
+        mem.clear_ist(1 << 6);
+        mem.write32(0xFF00_0038, 0x10);
+        for pkt in 0..12 {
+            for w in 0..8u32 {
+                let off = pkt * 32 + (w as usize) * 4;
+                let word = u32::from_le_bytes(block[off..off + 4].try_into().unwrap());
+                mem.write32(0xE080_0000 + w * 4, word);
+            }
+            mem.pref(0xE080_0000);
+        }
+        assert_eq!(mem.read32(0xA05F_8150), 1);
+        assert_eq!(mem.istnrm & (1 << 6), 1 << 6);
+        assert_eq!(&mem.vram[0x10_0000..0x10_0004], &[0x20, 0x00, 0xE0, 0x01]);
+    }
+
+    #[test]
+    fn maple_dma_raises_holly_istnrm_bit12() {
+        let mut mem = Memory::new();
+        let table = 0x8C00_1000u32;
+        let reply = 0x8C00_1100u32;
+        // Single last command (op=0, plen=1, get-condition=9 for port A).
+        mem.write32(table, 0x8000_0000);
+        mem.write32(table + 4, reply);
+        mem.write32(table + 8, 0x0000_2009);
+        mem.write32(0xA05F_6920, 1 << 12); // IML4NRM
+        mem.write32(0xA05F_6C04, table & 0x1FFF_FFE0);
+        mem.write32(0xA05F_6C14, 1); // enable
+        mem.write32(0xA05F_6C18, 1); // start DMA
+
+        assert_eq!(mem.read32(0xA05F_6900) & (1 << 12), 1 << 12);
+        assert_eq!((mem.irq_level, mem.irq_bit), (4, 12));
+    }
+
+    #[test]
+    fn aica_irq_tracks_istext_bit1_not_istnrm_bit9() {
+        let mut mem = Memory::new();
+        mem.write32(0xA05F_6924, 1 << 1); // IML4EXT
+        mem.write32(0xA070_28B4, 1 << 10); // MCIEB sample interrupt
+        mem.tick_aica_sample();
+
+        assert_ne!(mem.istext & (1 << 1), 0);
+        assert_eq!(mem.istnrm & (1 << 9), 0);
+        assert_ne!(mem.read32(0xA05F_6900) & 0x4000_0000, 0);
+        assert_eq!(mem.irq_level, 4);
+
+        // Acknowledge via MCIRE clears SB_ISTEXT bit 1.
+        mem.write32(0xA070_28BC, 1 << 10);
+        assert_eq!(mem.istext & (1 << 1), 0);
+        assert_eq!(mem.irq_level, 0);
     }
 
     #[test]

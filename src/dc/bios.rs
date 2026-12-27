@@ -44,6 +44,12 @@ pub struct Bios {
     pub gdrom_inited: bool,
     /// Il gioco ha chiesto il riavvio al menu del BIOS (vettore 0x8C0000E0).
     pub system_reset: bool,
+    /// Uncapped GD-ROM telemetry (never drowned out by bios.log's 200-entry cap).
+    pub gdrom_cmd_counts: std::collections::BTreeMap<u32, u64>,
+    pub gdrom_r7_counts: std::collections::BTreeMap<u32, u64>,
+    pub gdrom_reads: u64,
+    pub gdrom_sectors: u64,
+    pub recent_gdrom: std::collections::VecDeque<String>,
 }
 
 const FLASH_PARTS: [(u32, u32); 5] = [
@@ -70,6 +76,11 @@ impl Bios {
             log: Vec::new(),
             gdrom_inited: false,
             system_reset: false,
+            gdrom_cmd_counts: std::collections::BTreeMap::new(),
+            gdrom_r7_counts: std::collections::BTreeMap::new(),
+            gdrom_reads: 0,
+            gdrom_sectors: 0,
+            recent_gdrom: std::collections::VecDeque::with_capacity(24),
         }
     }
 
@@ -77,6 +88,13 @@ impl Bios {
         if self.log.len() < 200 {
             self.log.push(what);
         }
+    }
+
+    fn note_gdrom_event(&mut self, what: String) {
+        if self.recent_gdrom.len() >= 24 {
+            self.recent_gdrom.pop_front();
+        }
+        self.recent_gdrom.push_back(what);
     }
 
     /// Scrive i vettori: il gioco li legge e salta ai nostri gestori.
@@ -263,6 +281,7 @@ impl Bios {
     }
 
     fn gdrom(&mut self, cpu: &mut Cpu, disc: &mut Disc, r7: u32) {
+        *self.gdrom_r7_counts.entry(r7).or_insert(0) += 1;
         match r7 {
             3 => {
                 self.gdrom_inited = true;
@@ -301,10 +320,13 @@ impl Bios {
                 for (i, w) in words.iter_mut().enumerate() {
                     *w = cpu.mem.read32(params + (i as u32) * 4);
                 }
-                self.note(format!(
+                let msg = format!(
                     "GDROM_SEND_COMMAND id={id} codice=0x{code:02x} parametri=0x{params:08x} [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
                     words[0], words[1], words[2], words[3], words[4], words[5]
-                ));
+                );
+                *self.gdrom_cmd_counts.entry(code).or_insert(0) += 1;
+                self.note_gdrom_event(msg.clone());
+                self.note(msg);
                 self.requests.push(GdromRequest {
                     id,
                     code,
@@ -360,7 +382,9 @@ impl Bios {
             }
             9 => { /* GDROM_RESET */ }
             _ => {
-                self.note(format!("GDROM non implementata: r7={r7}"));
+                let msg = format!("GDROM non implementata: r7={r7}");
+                self.note_gdrom_event(msg.clone());
+                self.note(msg);
                 cpu.r[0] = 0xFFFF_FFFF;
             }
         }
@@ -404,9 +428,13 @@ impl Bios {
                         }
                     }
                 }
-                self.note(format!(
+                let msg = format!(
                     "GDROM READ ok: FAD 0x{fad:08x} ({read_sectors} settori) -> 0x{dest:08x}"
-                ));
+                );
+                self.gdrom_reads += 1;
+                self.gdrom_sectors += read_sectors as u64;
+                self.note_gdrom_event(msg.clone());
+                self.note(msg);
                 read_sectors * 2048
             }
             // TOC and session information: this copy's geometry is known.

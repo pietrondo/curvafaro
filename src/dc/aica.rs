@@ -55,10 +55,40 @@ impl Timer {
     }
 }
 
+/// Per-channel timing and envelope state (64 AICA channels).
+/// Derived from bwalsh321/dc-recomp (`src/aica/aica.cpp`, GPL-2.0).
+#[derive(Clone, Copy)]
+pub struct Channel {
+    pub active: bool,
+    pub looped: bool,
+    pub state: u8,
+    pub pos: u32,
+    pub frac: u32,
+    pub eg: i32,
+}
+
+impl Channel {
+    fn new() -> Channel {
+        Channel {
+            active: false,
+            looped: false,
+            state: 3,
+            pos: 0,
+            frac: 0,
+            eg: 0x3FF << 16,
+        }
+    }
+}
+
 pub struct Aica {
     /// Finestra grezza dei registri (32 KB).
     pub reg: [u8; REG_SIZE],
     pub timers: [Timer; 3],
+    pub channels: [Channel; 64],
+    keyed: [bool; 64],
+    decay_step: [u32; 64],
+    attack_coef: [u32; 64],
+    pub key_ons: u64,
     /// L'ARM7 ha un interrupt AICA in attesa.
     pub arm_interrupt: bool,
     /// Livello dell'interrupt per l'ARM7 (registro L).
@@ -73,9 +103,30 @@ pub struct Aica {
 
 impl Aica {
     pub fn new() -> Aica {
+        const PART: [f64; 4] = [1.0, 6.0 / 7.0, 3.0 / 4.0, 3.0 / 5.0];
+        const SAMPLE_RATE: f64 = 44100.0;
+        let mut decay_step = [0u32; 64];
+        let mut attack_coef = [0u32; 64];
+        for r in 2..64 {
+            let scale = PART[(r - 2) & 3] / (1u32 << ((r - 2) >> 2)) as f64;
+            let decay_samples = 118200.0 * scale * SAMPLE_RATE / 1000.0;
+            decay_step[r] = ((0x3FFu32 << 16) as f64 / decay_samples + 0.5) as u32;
+            let attack_samples = 8100.0 * scale * SAMPLE_RATE / 1000.0;
+            let coef = (1039.0f64 / 16.0).ln() / attack_samples * 4294967296.0;
+            attack_coef[r] = if r >= 62 || coef >= 4294967295.0 {
+                0xFFFF_FFFF
+            } else {
+                coef as u32
+            };
+        }
         Aica {
             reg: [0; REG_SIZE],
-            timers: [Timer::new(), Timer::new(), Timer::new()],
+            timers: [Timer::new(); 3],
+            channels: [Channel::new(); 64],
+            keyed: [false; 64],
+            decay_step,
+            attack_coef,
+            key_ons: 0,
             arm_interrupt: false,
             arm_level: 0,
             dma_pending: false,
@@ -83,6 +134,27 @@ impl Aica {
             // L'ARM7 parte fermo: lo avvia il rilascio di ARMRST (bit 0 = 0),
             // come in dc-recomp (kArmRst: value == 1 tiene in reset).
             arm_hold: true,
+        }
+    }
+
+    #[inline]
+    fn reg16(&self, slot: u32) -> u16 {
+        let o = self.offset_for(slot & !3, 2);
+        u16::from_le_bytes([self.reg[o], self.reg[o + 1]])
+    }
+
+    #[inline]
+    fn ch_reg16(&self, ch: usize, off: u32) -> u16 {
+        self.reg16((ch as u32) * 0x80 + off)
+    }
+
+    #[inline]
+    fn extract_lane(slot_val: u32, off: u32, size: u32) -> u32 {
+        let shift = (off & 3) * 8;
+        match size {
+            1 => (slot_val >> shift) & 0xFF,
+            2 => (slot_val >> shift) & 0xFFFF,
+            _ => slot_val,
         }
     }
 
@@ -128,18 +200,47 @@ impl Aica {
         self.raw32(MCIPD)
     }
 
+    /// True when any enabled AICA interrupt source is pending for the SH-4.
+    pub fn sh4_irq(&self) -> bool {
+        (self.raw32(MCIEB) & self.raw32(MCIPD) & 0x7FF) != 0
+    }
+
     /// Lettura dalla finestra dei registri (1, 2 o 4 byte).
-    pub fn read(&self, off: u32, size: u32) -> u32 {
+    pub fn read(&mut self, off: u32, size: u32) -> u32 {
         let off = off & 0x7FFF;
-        // Il registro L visto dall'ARM7 vale il livello dell'interrupt.
-        if off == REG_L {
-            return self.arm_level as u32;
-        }
-        // I timer restituiscono il conteggio corrente, non il valore
-        // scritto (dc-recomp, Aica::read16: kTimerA).
-        if off == TIMER_A || off == TIMER_B || off == TIMER_C {
-            let index = ((off - TIMER_A) / 4) as usize;
-            return (self.raw32(off) & 0x0700) | self.timers[index].count as u32;
+        let slot = off & !3;
+        match slot {
+            0x2800 => {
+                let v = ((self.reg16(0x2800) & 0xFF0F) | 0x0010) as u32;
+                return Self::extract_lane(v, off, size);
+            }
+            0x2808 => return Self::extract_lane(0x0900, off, size),
+            0x2810 => {
+                let ch = ((self.reg16(0x280C) >> 8) & 63) as usize;
+                let c = &mut self.channels[ch];
+                let eg = if c.active {
+                    ((c.eg >> 16) as u32) << 3
+                } else {
+                    0x1FFF
+                };
+                let v = (if c.looped { 0x8000 } else { 0 })
+                    | ((c.state as u32) << 13)
+                    | (eg & 0x1FFF);
+                c.looped = false;
+                return Self::extract_lane(v, off, size);
+            }
+            0x2814 => {
+                let ch = ((self.reg16(0x280C) >> 8) & 63) as usize;
+                let v = self.channels[ch].pos & 0xFFFF;
+                return Self::extract_lane(v, off, size);
+            }
+            TIMER_A | TIMER_B | TIMER_C => {
+                let index = ((slot - TIMER_A) / 4) as usize;
+                let v = ((self.reg16(slot) & 0x0700) as u32) | self.timers[index].count as u32;
+                return Self::extract_lane(v, off, size);
+            }
+            REG_L => return self.arm_level as u32,
+            _ => {}
         }
         let o = self.offset_for(off, size as usize);
         match size {
@@ -159,15 +260,31 @@ impl Aica {
     /// propagare a chi gestisce l'hardware.
     pub fn write(&mut self, off: u32, size: u32, value: u32) -> u8 {
         let off = off & 0x7FFF;
-        match off {
+        let slot = off & !3;
+        if slot < 0x2000 {
+            self.write_raw(off, size, value);
+            if (slot & 0x7F) == 0 {
+                let v = self.reg16(slot);
+                if (v & 0x8000) != 0 {
+                    let cleared = v & 0x7FFF;
+                    let o = self.offset_for(slot, 2);
+                    self.reg[o..o + 2].copy_from_slice(&cleared.to_le_bytes());
+                    self.key_execute();
+                }
+            }
+            return 0;
+        }
+        match slot {
             SCIEB => {
-                self.set_raw32(SCIEB, value & 0x7FF);
+                self.write_raw(off, size, value);
+                self.set_raw32(SCIEB, self.raw32(SCIEB) & 0x7FF);
                 self.update_arm();
                 0
             }
             SCIPD => {
                 // Gli altri bit sono read-only: si puo' scrivere solo SCPU.
-                if value & (1 << 5) != 0 {
+                let shifted = value << ((off & 3) * 8);
+                if shifted & (1 << 5) != 0 {
                     self.set_bit(SCIPD, 5);
                     self.update_arm();
                 }
@@ -175,16 +292,19 @@ impl Aica {
             }
             SCIRE => {
                 // Scrivere 1 cancella il bit corrispondente di SCIPD.
-                self.clear_bits(SCIPD, value);
+                let shifted = value << ((off & 3) * 8);
+                self.clear_bits(SCIPD, shifted);
                 self.update_arm();
                 0
             }
             MCIEB => {
-                self.set_raw32(MCIEB, value & 0x7FF);
+                self.write_raw(off, size, value);
+                self.set_raw32(MCIEB, self.raw32(MCIEB) & 0x7FF);
                 self.update_sh4()
             }
             MCIPD => {
-                if value & (1 << 5) != 0 {
+                let shifted = value << ((off & 3) * 8);
+                if shifted & (1 << 5) != 0 {
                     self.set_bit(MCIPD, 5);
                     self.update_sh4()
                 } else {
@@ -192,12 +312,14 @@ impl Aica {
                 }
             }
             MCIRE => {
-                self.clear_bits(MCIPD, value);
+                let shifted = value << ((off & 3) * 8);
+                self.clear_bits(MCIPD, shifted);
                 self.update_sh4()
             }
             TIMER_A | TIMER_B | TIMER_C => {
                 self.write_raw(off, size, value);
-                self.timer_write(((off - TIMER_A) / 4) as usize);
+                let index = ((slot - TIMER_A) / 4) as usize;
+                self.timer_write(index, (off & 3) == 0);
                 0
             }
             DMA_CTRL => {
@@ -207,6 +329,9 @@ impl Aica {
             }
             ARMRST => {
                 self.write_raw(off, size, value);
+                if (off & 3) != 0 {
+                    return 0;
+                }
                 // Bit 0: 1 tiene l'ARM7 in reset, 0 lo rilascia (dc-recomp,
                 // Aica::reg_write: kArmRst).
                 let hold = value & 1 != 0;
@@ -225,7 +350,7 @@ impl Aica {
             REG_M => {
                 self.write_raw(off, size, value);
                 // Il bit 0 accetta l'interrupt in attesa.
-                if value & 1 != 0 {
+                if (off & 3) == 0 && value & 1 != 0 {
                     self.arm_interrupt = false;
                 }
                 0
@@ -233,6 +358,163 @@ impl Aica {
             _ => {
                 self.write_raw(off, size, value);
                 0
+            }
+        }
+    }
+
+    fn key_execute(&mut self) {
+        for i in 0..64 {
+            let on = (self.ch_reg16(i, 0) & 0x4000) != 0;
+            if on == self.keyed[i] {
+                continue;
+            }
+            self.keyed[i] = on;
+            if on {
+                self.channels[i] = Channel {
+                    active: true,
+                    looped: false,
+                    state: 0,
+                    pos: 0,
+                    frac: 0,
+                    eg: 0x280 << 16,
+                };
+                self.key_ons += 1;
+            } else if self.channels[i].active {
+                self.channels[i].state = 3;
+            }
+        }
+    }
+
+    fn eg_rate(&self, ch: usize, r: u32) -> usize {
+        if r == 0 {
+            return 0;
+        }
+        let q5 = self.ch_reg16(ch, 0x14) as u32;
+        let q6 = self.ch_reg16(ch, 0x18) as u32;
+        let krs = (q5 >> 10) & 15;
+        let mut rate = (r as i32) * 2;
+        if krs != 15 {
+            let mut oct = ((q6 >> 11) & 15) as i32;
+            if (oct & 8) != 0 {
+                oct -= 16;
+            }
+            rate += (krs as i32 + oct) * 2 + ((q6 >> 9) & 1) as i32;
+        }
+        rate.clamp(0, 63) as usize
+    }
+
+    fn advance_channel_by(&mut self, ch: usize, advances: u64) {
+        if advances == 0 {
+            return;
+        }
+        let q0 = self.ch_reg16(ch, 0x00);
+        let lsa = self.ch_reg16(ch, 0x08) as u32;
+        let lea = self.ch_reg16(ch, 0x0C) as u32;
+        let q5 = self.ch_reg16(ch, 0x14);
+        let looping = (q0 & 0x200) != 0;
+        let c = &mut self.channels[ch];
+        let pos = c.pos;
+        let to_end = if pos < lea { (lea - pos) as u64 } else { 1 };
+
+        if !looping {
+            if advances < to_end {
+                c.pos = pos + advances as u32;
+                if (q5 & 0x4000) != 0 && c.state == 0 && c.pos >= lsa {
+                    c.state = 1;
+                }
+                return;
+            }
+            c.looped = true;
+            c.pos = pos.wrapping_add((to_end - 1) as u32);
+            c.active = false;
+            c.state = 3;
+            c.eg = 0x3FF << 16;
+            return;
+        }
+
+        let (next_pos, wrapped) = if advances < to_end {
+            (pos + advances as u32, false)
+        } else {
+            let loop_start = if lsa < lea { lsa } else { 0 };
+            let loop_len = if lea > loop_start { (lea - loop_start) as u64 } else { 1 };
+            let remaining = advances - to_end;
+            (loop_start + (remaining % loop_len) as u32, true)
+        };
+        c.pos = next_pos;
+        if wrapped {
+            c.looped = true;
+        }
+        if (q5 & 0x4000) != 0 && c.state == 0 && c.pos >= lsa {
+            c.state = 1;
+        }
+    }
+
+    fn envelope_channel(&mut self, ch: usize) {
+        let q4 = self.ch_reg16(ch, 0x10) as u32;
+        let q5 = self.ch_reg16(ch, 0x14) as u32;
+        match self.channels[ch].state {
+            0 => {
+                let coef = self.attack_coef[self.eg_rate(ch, q4 & 31)];
+                let c = &mut self.channels[ch];
+                if coef == 0xFFFF_FFFF {
+                    c.eg = 0;
+                } else {
+                    let delta = ((c.eg as u32 as u64 + (16u64 << 16)) * coef as u64) >> 32;
+                    c.eg = c.eg.wrapping_sub(delta as i32);
+                }
+                if c.eg <= 0 {
+                    c.eg = 0;
+                    if (q5 & 0x4000) == 0 {
+                        c.state = 1;
+                    }
+                }
+                return;
+            }
+            1 => {
+                if ((self.channels[ch].eg >> 21) as u32) >= ((q5 >> 5) & 31) {
+                    self.channels[ch].state = 2;
+                    let step = self.decay_step[self.eg_rate(ch, q4 >> 11)];
+                    self.channels[ch].eg = self.channels[ch].eg.wrapping_add(step as i32);
+                } else {
+                    let step = self.decay_step[self.eg_rate(ch, (q4 >> 6) & 31)];
+                    self.channels[ch].eg = self.channels[ch].eg.wrapping_add(step as i32);
+                }
+            }
+            2 => {
+                let step = self.decay_step[self.eg_rate(ch, q4 >> 11)];
+                self.channels[ch].eg = self.channels[ch].eg.wrapping_add(step as i32);
+            }
+            _ => {
+                let step = self.decay_step[self.eg_rate(ch, q5 & 31)];
+                self.channels[ch].eg = self.channels[ch].eg.wrapping_add(step as i32);
+            }
+        }
+        let c = &mut self.channels[ch];
+        if c.eg >= (0x3FF << 16) {
+            c.eg = 0x3FF << 16;
+            c.active = false;
+            c.state = 3;
+        }
+    }
+
+    fn step_channels(&mut self) {
+        for ch in 0..64 {
+            if !self.channels[ch].active {
+                continue;
+            }
+            let q6 = self.ch_reg16(ch, 0x18) as u32;
+            let mut oct = ((q6 >> 11) & 15) as i32;
+            if (oct & 8) != 0 {
+                oct -= 16;
+            }
+            let shift = (oct + 8).clamp(0, 20) as u32;
+            let step = (1024u32 + (q6 & 0x7FF)).wrapping_shl(shift);
+            let phase = self.channels[ch].frac as u64 + step as u64;
+            let advances = phase >> 18;
+            self.channels[ch].frac = (phase & 0x3FFFF) as u32;
+            self.advance_channel_by(ch, advances);
+            if self.channels[ch].active {
+                self.envelope_channel(ch);
             }
         }
     }
@@ -246,11 +528,14 @@ impl Aica {
         }
     }
 
-    /// Il divisore del timer e' stato cambiato: il passo si riallinea.
-    fn timer_write(&mut self, index: usize) {
+    /// Il divisore e il valore iniziale del timer sono stati aggiornati.
+    fn timer_write(&mut self, index: usize, load_count: bool) {
         let value = self.raw32(TIMER_A + 4 * index as u32);
         let md = ((value >> 8) & 7) as u8;
         let timer = &mut self.timers[index];
+        if load_count {
+            timer.count = (value & 0xFF) as u8;
+        }
         if md != timer.md {
             timer.md = md;
             timer.step = 1u32 << md;
@@ -268,24 +553,29 @@ impl Aica {
         self.arm_level = if pending != 0 { self.level(pending) } else { 0 };
     }
 
-    /// Livello L del primo interrupt in attesa (SCILV0/1/2).
+    /// Livello L massimo fra gli interrupt in attesa (SCILV0/1/2).
+    /// Le sorgenti >= 7 condividono il bit 7 (dc-recomp, src/aica/aica.cpp).
     fn level(&self, pending: u32) -> u8 {
+        let mut best = 0u8;
         for bit in 0..11u32 {
             if pending & (1 << bit) != 0 {
-                let mut level = 0;
-                if self.raw32(SCILV0) & (1 << bit) != 0 {
+                let b = bit.min(7);
+                let mut level = 0u8;
+                if self.raw32(SCILV0) & (1 << b) != 0 {
                     level |= 1;
                 }
-                if self.raw32(SCILV1) & (1 << bit) != 0 {
+                if self.raw32(SCILV1) & (1 << b) != 0 {
                     level |= 2;
                 }
-                if self.raw32(SCILV2) & (1 << bit) != 0 {
+                if self.raw32(SCILV2) & (1 << b) != 0 {
                     level |= 4;
                 }
-                return level;
+                if level > best {
+                    best = level;
+                }
             }
         }
-        0
+        best
     }
 
     /// Se un interrupt AICA e' abilitato verso la SH4 va consegnato.
@@ -299,6 +589,7 @@ impl Aica {
 
     /// Un campione audio: i timer avanzano e si segnala la fine del campione.
     pub fn tick_sample(&mut self) -> u8 {
+        self.step_channels();
         for index in 0..3 {
             self.step_timer(index);
         }
@@ -391,5 +682,68 @@ mod tests {
         assert_ne!(a.raw32(SCIPD) & (1 << 10), 0);
         a.write(SCIRE, 4, 1 << 10);
         assert_eq!(a.raw32(SCIPD) & (1 << 10), 0);
+    }
+
+    #[test]
+    fn kyonex_starts_channel_advances_ca_and_sets_lp_on_loop_or_oneshot() {
+        let mut a = Aica::new();
+        // Configure channel 2: loop enabled, LEA=4, LSA=1, OCT=0, FNS=0 (1 sample/tick).
+        let ch = 2u32 * 0x80;
+        a.write(ch + 0x08, 2, 1); // LSA
+        a.write(ch + 0x0C, 2, 4); // LEA
+        a.write(ch + 0x10, 2, 0x001F); // fast AR
+        a.write(ch + 0x14, 2, 0x001F); // fast RR
+        a.write(ch + 0x18, 2, 0); // OCT=0, FNS=0
+        // 1-byte write to +1 sets KYONB (0x40) | LPCTL (0x02) | KYONEX (0x80).
+        a.write(ch + 0x01, 1, 0xC2);
+        assert_eq!(a.key_ons, 1);
+        assert!(a.channels[2].active);
+
+        // Select channel 2 via 1-byte write to MSLC high byte (0x280D).
+        a.write(0x280D, 1, 2);
+        assert_eq!(a.read(0x2814, 2), 0);
+        a.tick_sample();
+        a.tick_sample();
+        assert_eq!(a.read(0x2814, 2), 2);
+        a.tick_sample();
+        a.tick_sample(); // wraps 3 -> LSA (1) and sets LP
+        assert_eq!(a.read(0x2814, 2), 1);
+        let lp_status = a.read(0x2810, 2);
+        assert_ne!(lp_status & 0x8000, 0);
+        // LP clears on read.
+        assert_eq!(a.read(0x2810, 2) & 0x8000, 0);
+
+        // Key-off moves channel to release state (3) and eventually stops it.
+        a.write(ch + 0x01, 1, 0x80);
+        assert_eq!(a.channels[2].state, 3);
+
+        // One-shot channel stops cleanly at LEA.
+        let ch3 = 3u32 * 0x80;
+        a.write(ch3 + 0x0C, 2, 2); // LEA=2
+        a.write(ch3 + 0x18, 2, 0);
+        a.write(ch3 + 0x01, 1, 0xC0); // KYONB | KYONEX, no loop
+        a.write(0x280D, 1, 3);
+        a.tick_sample();
+        a.tick_sample();
+        assert!(!a.channels[3].active);
+        assert_ne!(a.read(0x2810, 2) & 0x8000, 0);
+        assert_eq!(a.read(0x2810, 2) & 0x1FFF, 0x1FFF);
+    }
+
+    #[test]
+    fn timer_write_loads_initial_count_and_scilv_shares_bit7() {
+        let mut a = Aica::new();
+        a.write(TIMER_A, 2, 0x00F0);
+        assert_eq!(a.read(TIMER_A, 2) & 0xFF, 0xF0);
+        // High byte write must not clobber loaded count.
+        a.write(TIMER_A + 1, 1, 0x02);
+        assert_eq!(a.read(TIMER_A, 2), 0x02F0);
+
+        // Source 10 (sample interrupt) shares bit 7 of SCILV0/1/2.
+        a.write(SCILV0, 2, 1 << 7);
+        a.write(SCILV2, 2, 1 << 7);
+        a.write(SCIEB, 4, 1 << 10);
+        a.tick_sample();
+        assert_eq!(a.read(REG_L, 1), 5);
     }
 }

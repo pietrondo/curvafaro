@@ -110,12 +110,20 @@ impl Cpu {
     /// `level` is the priority level and only IRL9/11/13 are modeled here.
     /// Returns false without changing state when masked or unsupported.
     pub fn enter_interrupt(&mut self, level: u8) -> bool {
-        let (imask, event) = match level {
-            6 => (9u32, 0x320),
-            4 => (11u32, 0x360),
-            2 => (13u32, 0x3A0),
+        let event = match level {
+            6 => 0x320,
+            4 => 0x360,
+            2 => 0x3A0,
             _ => return false,
         };
+        self.enter_interrupt_event(level, event)
+    }
+
+    /// Accept an interrupt event with its SH-4 priority and INTEVT code.
+    pub fn enter_interrupt_event(&mut self, level: u8, event: u32) -> bool {
+        if level == 0 || level > 15 {
+            return false;
+        }
         if self.sr & 0x1000_0000 != 0 || level as u32 <= ((self.sr >> 4) & 0xF) {
             return false;
         }
@@ -393,18 +401,42 @@ impl Cpu {
             }
             Op::Div1 => self.div1(m, n),
             // ---- scorrimenti ----
-            Op::Shll => self.r[n] <<= 1,
-            Op::Shlr => self.r[n] >>= 1,
+            Op::Shll => {
+                let v = r!(n);
+                self.set_t(v & 0x8000_0000 != 0);
+                self.r[n] = v << 1;
+            }
+            Op::Shlr => {
+                let v = r!(n);
+                self.set_t(v & 1 != 0);
+                self.r[n] = v >> 1;
+            }
             Op::Shll2 => self.r[n] <<= 2,
             Op::Shlr2 => self.r[n] >>= 2,
             Op::Shll8 => self.r[n] <<= 8,
             Op::Shlr8 => self.r[n] >>= 8,
             Op::Shll16 => self.r[n] <<= 16,
             Op::Shlr16 => self.r[n] >>= 16,
-            Op::Shal => self.r[n] = ((r!(n) as i32) << 1) as u32,
-            Op::Shar => self.r[n] = ((r!(n) as i32) >> 1) as u32,
-            Op::Rotl => self.r[n] = r!(n).rotate_left(1),
-            Op::Rotr => self.r[n] = r!(n).rotate_right(1),
+            Op::Shal => {
+                let v = r!(n);
+                self.set_t(v & 0x8000_0000 != 0);
+                self.r[n] = v << 1;
+            }
+            Op::Shar => {
+                let v = r!(n);
+                self.set_t(v & 1 != 0);
+                self.r[n] = ((v as i32) >> 1) as u32;
+            }
+            Op::Rotl => {
+                let v = r!(n);
+                self.set_t(v & 0x8000_0000 != 0);
+                self.r[n] = v.rotate_left(1);
+            }
+            Op::Rotr => {
+                let v = r!(n);
+                self.set_t(v & 1 != 0);
+                self.r[n] = v.rotate_right(1);
+            }
             Op::Rotcl => {
                 let carry = r!(n) & 0x8000_0000 != 0;
                 self.r[n] = (r!(n) << 1) | self.t() as u32;
@@ -417,18 +449,24 @@ impl Cpu {
             }
             Op::Shad => {
                 let s = r!(m) as i32;
-                self.r[n] = if s < 0 {
-                    ((r!(n) as i32) >> (((!r!(m)) & 0x1F) + 1)) as u32
+                let amt = r!(m) & 0x1F;
+                self.r[n] = if s >= 0 {
+                    r!(n) << amt
+                } else if amt == 0 {
+                    if (r!(n) as i32) < 0 { 0xFFFF_FFFF } else { 0 }
                 } else {
-                    r!(n) << (r!(m) & 0x1F)
+                    ((r!(n) as i32) >> (32 - amt)) as u32
                 };
             }
             Op::Shld => {
                 let s = r!(m) as i32;
-                self.r[n] = if s < 0 {
-                    r!(n) >> (((!r!(m)) & 0x1F) + 1)
+                let amt = r!(m) & 0x1F;
+                self.r[n] = if s >= 0 {
+                    r!(n) << amt
+                } else if amt == 0 {
+                    0
                 } else {
-                    r!(n) << (r!(m) & 0x1F)
+                    r!(n) >> (32 - amt)
                 };
             }
             // ---- confronti ----
@@ -960,5 +998,153 @@ mod tas_tests {
         cpu.aot_tas(1);
         assert!(!cpu.t());
         assert_eq!(cpu.mem.read8(0x8C00_1000), 0xFF);
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::Cpu;
+    use crate::sh4::decode::decode;
+
+    fn exec_raw(cpu: &mut Cpu, raw: u16) {
+        let insn = decode(raw, cpu.pc);
+        let _ = cpu.exec(&insn);
+    }
+
+    #[test]
+    fn shift_and_rotate_by_one_update_t_flag() {
+        let mut cpu = Cpu::new();
+
+        // SHLL R0 (0x4000): MSB -> T
+        cpu.r[0] = 0x8000_0001;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4000);
+        assert_eq!(cpu.r[0], 0x0000_0002);
+        assert!(cpu.t());
+        exec_raw(&mut cpu, 0x4000);
+        assert_eq!(cpu.r[0], 0x0000_0004);
+        assert!(!cpu.t());
+
+        // SHLR R0 (0x4001): LSB -> T
+        cpu.r[0] = 0x8000_0003;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4001);
+        assert_eq!(cpu.r[0], 0x4000_0001);
+        assert!(cpu.t());
+        cpu.r[0] = 0x0000_0002;
+        exec_raw(&mut cpu, 0x4001);
+        assert_eq!(cpu.r[0], 0x0000_0001);
+        assert!(!cpu.t());
+
+        // SHAL R0 (0x4020): MSB -> T
+        cpu.r[0] = 0x8000_0005;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4020);
+        assert_eq!(cpu.r[0], 0x0000_000A);
+        assert!(cpu.t());
+        exec_raw(&mut cpu, 0x4020);
+        assert_eq!(cpu.r[0], 0x0000_0014);
+        assert!(!cpu.t());
+
+        // SHAR R0 (0x4021): LSB -> T, sign-extends
+        cpu.r[0] = 0x8000_0003;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4021);
+        assert_eq!(cpu.r[0], 0xC000_0001);
+        assert!(cpu.t());
+        cpu.r[0] = 0x8000_0002;
+        exec_raw(&mut cpu, 0x4021);
+        assert_eq!(cpu.r[0], 0xC000_0001);
+        assert!(!cpu.t());
+
+        // ROTL R0 (0x4004): MSB -> T & LSB
+        cpu.r[0] = 0x8000_0000;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4004);
+        assert_eq!(cpu.r[0], 0x0000_0001);
+        assert!(cpu.t());
+        exec_raw(&mut cpu, 0x4004);
+        assert_eq!(cpu.r[0], 0x0000_0002);
+        assert!(!cpu.t());
+
+        // ROTR R0 (0x4005): LSB -> T & MSB
+        cpu.r[0] = 0x0000_0001;
+        cpu.set_t(false);
+        exec_raw(&mut cpu, 0x4005);
+        assert_eq!(cpu.r[0], 0x8000_0000);
+        assert!(cpu.t());
+        exec_raw(&mut cpu, 0x4005);
+        assert_eq!(cpu.r[0], 0x4000_0000);
+        assert!(!cpu.t());
+    }
+
+    #[test]
+    fn shad_and_shld_handle_positive_negative_and_minus_32() {
+        let mut cpu = Cpu::new();
+
+        // SHAD R0, R1 (0x401C)
+        cpu.r[0] = 0x0000_0003;
+        cpu.r[1] = 4;
+        exec_raw(&mut cpu, 0x401C);
+        assert_eq!(cpu.r[0], 0x0000_0030);
+
+        cpu.r[0] = 0x8000_0000;
+        cpu.r[1] = (-1i32) as u32;
+        exec_raw(&mut cpu, 0x401C);
+        assert_eq!(cpu.r[0], 0xC000_0000);
+
+        cpu.r[0] = 0x8000_0000;
+        cpu.r[1] = (-31i32) as u32;
+        exec_raw(&mut cpu, 0x401C);
+        assert_eq!(cpu.r[0], 0xFFFF_FFFF);
+
+        cpu.r[0] = 0x8000_0001;
+        cpu.r[1] = 0xFFFF_FFE0; // -32
+        exec_raw(&mut cpu, 0x401C);
+        assert_eq!(cpu.r[0], 0xFFFF_FFFF);
+
+        cpu.r[0] = 0x7FFF_FFFF;
+        cpu.r[1] = 0xFFFF_FFE0; // -32
+        exec_raw(&mut cpu, 0x401C);
+        assert_eq!(cpu.r[0], 0);
+
+        // SHLD R0, R1 (0x401D)
+        cpu.r[0] = 0x0000_0003;
+        cpu.r[1] = 4;
+        exec_raw(&mut cpu, 0x401D);
+        assert_eq!(cpu.r[0], 0x0000_0030);
+
+        cpu.r[0] = 0x8000_0000;
+        cpu.r[1] = (-1i32) as u32;
+        exec_raw(&mut cpu, 0x401D);
+        assert_eq!(cpu.r[0], 0x4000_0000);
+
+        cpu.r[0] = 0x8000_0000;
+        cpu.r[1] = (-31i32) as u32;
+        exec_raw(&mut cpu, 0x401D);
+        assert_eq!(cpu.r[0], 0x0000_0001);
+
+        cpu.r[0] = 0x8000_0001;
+        cpu.r[1] = 0xFFFF_FFE0; // -32
+        exec_raw(&mut cpu, 0x401D);
+        assert_eq!(cpu.r[0], 0);
+    }
+
+    #[test]
+    fn signed_modulo_fixup_sequence_preserves_even_remainders() {
+        // Reproduces SH-4 __smodsi3 tail at 0x8c0cad90:
+        // div0s r0, r3; shar r3; div1 r0, r3
+        // Before 0x8c0cad90, r3 holds the unadjusted negative remainder (rem - divisor).
+        let divisor = 0x0007_1000u32;
+        for rem in [0x0007_0800u32, 0x0000_0000u32, 0x0007_0801u32] {
+            let mut cpu = Cpu::new();
+            cpu.r[0] = divisor;
+            cpu.r[3] = rem.wrapping_sub(divisor);
+            cpu.set_t((rem & 1) == 0); // stale opposite T must be overwritten by SHAR
+            exec_raw(&mut cpu, 0x2307); // DIV0S R0, R3
+            exec_raw(&mut cpu, 0x4321); // SHAR R3
+            exec_raw(&mut cpu, 0x3304); // DIV1 R0, R3
+            assert_eq!(cpu.r[3], rem);
+        }
     }
 }
