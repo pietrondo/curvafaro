@@ -18,7 +18,8 @@ This file summarizes the current state and remaining milestones.
 
 ## In Progress
 - [ ] `pietr-uuew.5` — Native AOT verification (`--prepare` regeneration with `Op::Pref` + rebuild) and Maple input toward Title / Menu / Race.
-- [ ] `pietr-c8e1` — Fix/investigate `0x8E5A_0000..=0x8E5B_FFFF` accesses between 1.2B (`MPEG Sofdec`, `unmapped=8,089`) and 2.0B (`PC 0x8C143B9C`, `unmapped=37,641`): uniform `1,046`–`1,700` hits across `0x8E5AA000`..`0x8E5BB000` (Area 3 RAM mirror missing in `Memory::ram_offset`, which only maps `0x0C`/`0x8C`/`0xAC`, or a guest heap pointer with `+0x0200_0000` offset). Verify against Flycast Area 3 mirror semantics (`0x0C..=0x0F`, `0x8C..=0x8F`, `0xAC..=0xAF` → `a & 0x00FF_FFFF`) and check the game screen past 2.0B.
+- [ ] Investigate steady-state empty loop at 2.0B–2.8B (`PC 0x8C143C94`, `frame=503→703`, `render=317→517`, `SQ=5507→5907`, `TA dma=801→1201`, `last={polys=2 tris=0}`) — likely waiting on a Sofdec/FMV/GD-ROM/audio event or next BIOS call (log cap is 200 entries).
+- [x] `pietr-c8e1` — Implemented Dreamcast Area 3 RAM mirroring (`0x0C..=0x0F`, `0x8C..=0x8F`, `0xAC..=0xAF` → `& 0x00FF_FFFF`, Flycast `addrspace.cpp:453`): dropped 2.0B `unmapped` from `37,641 → 16,131` (−21,510).
 
 ## Next Milestones
 - [ ] Reach and capture authentic Sega GT Title / `PRESS START` screen and advance into Main Menu with Maple `START`.

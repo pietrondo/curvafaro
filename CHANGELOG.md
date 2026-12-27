@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **G2 DMA interface** (`26a849f`): RAM↔AICA/VRAM transfers with per-channel Holly IRQ bits (`15 + channel`).
 
 ### Fixed (2026-12-27)
+- Area 3 RAM mirroring (`0x0C..=0x0F`, `0x8C..=0x8F`, `0xAC..=0xAF` → `& 0x00FF_FFFF`, matching Flycast `core/hw/mem/addrspace.cpp:453`) in `src/dc/mem.rs` and `src/game.rs` (`pietr-c8e1`): eliminated `21,510` unmapped accesses at 2.0B (`37,641 → 16,131`).
 - `area0()` routing hijack in `src/dc/mem.rs` (`5051c1a`): restricted to P0/P1/P2 Area 0 so P4 Store Queue writes no longer dump Kamui TA buffers into AICA wave memory.
 - Interpreter `FMOV.D` and `aot_fmov_reg` wide/alternate `XD` bank handling in `src/dc/fpu.rs` (`5051c1a`).
 - Maple button polarity in `src/dc/mem.rs` (`dba9f89`): fixed active-low encoding (`(!buttons) | 0xF901`), eliminating the forced `A+B+X+Y+START` soft-reset at 176.7M instructions.

@@ -26,8 +26,8 @@ Il runtime dell'hardware deriva da questi progetti, entrambi GPL-2.0:
 - `bwalsh321/dc-recomp` — HLE BIOS GD-ROM (`src/machine/bios.cpp`, conteggio byte in `status[2]`),
   interleaving VRAM 32/64 bit (`include/dcrecomp/pvr/pvr.h`), lettura framebuffer (`src/pvr/fb.cpp`)
   e parser/rasterizer software PVR2 (`src/pvr/scene.cpp`, `src/pvr/render.cpp`).
-- Flycast (`flyinghead/flycast`) — Store Queue SH-4 (`QACR0`/`QACR1`, `PREF`)
-  (`core/hw/sh4/storeq.cpp`, `core/hw/sh4/modules/ccn.cpp`).
+- Flycast (`flyinghead/flycast`) — Store Queue SH-4 (`QACR0`/`QACR1`, `PREF`) e mirror RAM Area 3
+  (`core/hw/sh4/storeq.cpp`, `core/hw/sh4/modules/ccn.cpp`, `core/hw/mem/addrspace.cpp`).
 - `phobos665/dream-recomp` — documentazione e convenzioni PVR2/TA/HLE (`docs/runtime-pvr.md`,
   `docs/runtime-hle.md`, `docs/runtime-aica.md`).
 - `sp00nznet/dcrecomp` — riferimento per parser dei pacchetti TA da 32/64 byte

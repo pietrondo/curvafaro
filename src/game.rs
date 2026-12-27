@@ -286,7 +286,7 @@ impl Game {
             }
             if !matches!(
                 pc,
-                0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF | 0xAC00_0000..=0xACFF_FFFF
+                0x0C00_0000..=0x0FFF_FFFF | 0x8C00_0000..=0x8FFF_FFFF | 0xAC00_0000..=0xAFFF_FFFF
             ) {
                 self.stopped = Some(format!("PC fuori dalla RAM: 0x{pc:08x}"));
                 return;
@@ -333,7 +333,7 @@ impl Game {
             }
             if self.bad_pr.is_none() {
                 let pr = self.cpu.pr;
-                let in_ram = matches!(pr, 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF | 0xAC00_0000..=0xACFF_FFFF);
+                let in_ram = matches!(pr, 0x0C00_0000..=0x0FFF_FFFF | 0x8C00_0000..=0x8FFF_FFFF | 0xAC00_0000..=0xAFFF_FFFF);
                 if pr != 0 && !in_ram {
                     self.bad_pr = Some((pc, pr, self.cpu.r[15]));
                 }

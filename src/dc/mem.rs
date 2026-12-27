@@ -815,7 +815,7 @@ impl Memory {
                 }
             }
             addr = addr.wrapping_add((2 + plen) * 4);
-            if last || addr < 0x0C00_0000 || addr > 0x0CFF_FFFF {
+            if last || addr < 0x0C00_0000 || addr > 0x0FFF_FFFF {
                 break;
             }
         }
@@ -929,13 +929,14 @@ impl Memory {
         v
     }
 
-    /// Offset nella RAM principale, se l'indirizzo cade in una delle sue finestre.
+    /// Offset nella RAM principale, se l'indirizzo cade in una delle finestre
+    /// dell'Area 3 (16 MB + 3 mirror su 64 MB, Flycast addrspace.cpp:453).
     #[inline]
     fn ram_offset(a: u32) -> Option<usize> {
         match a {
-            0x8C00_0000..=0x8CFF_FFFF | 0xAC00_0000..=0xACFF_FFFF | 0x0C00_0000..=0x0CFF_FFFF => {
-                Some((a & 0x00FF_FFFF) as usize)
-            }
+            0x8C00_0000..=0x8FFF_FFFF
+            | 0xAC00_0000..=0xAFFF_FFFF
+            | 0x0C00_0000..=0x0FFF_FFFF => Some((a & 0x00FF_FFFF) as usize),
             _ => None,
         }
     }
@@ -2289,6 +2290,18 @@ mod tests {
         assert_eq!(mem.read32(0xA400_1000), 0xDEAD_BEEF);
         assert_eq!(unmapped_before, 0);
         assert_eq!(mem.unmapped_total, unmapped_after_init);
+    }
+
+    #[test]
+    fn area3_ram_mirrors_alias_16mb_main_ram() {
+        let mut mem = Memory::new();
+        mem.write32(0x8C5B_0000, 0x1357_9BDF);
+        for alias in [0x8D5B_0000u32, 0x8E5B_0000, 0x8F5B_0000, 0xAE5B_0000, 0x0E5B_0000] {
+            assert_eq!(mem.read32(alias), 0x1357_9BDF, "alias {alias:#x}");
+        }
+        mem.write32(0x8E5B_0004, 0x2468_ACE0);
+        assert_eq!(mem.read32(0x8C5B_0004), 0x2468_ACE0);
+        assert_eq!(mem.unmapped_total, 0);
     }
 
     #[test]
