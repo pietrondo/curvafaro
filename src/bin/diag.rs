@@ -77,8 +77,11 @@ fn disasm(g: &mut game::Game, addr: u32, len: u32) {
 fn print_watch(g: &game::Game) {
     if let Some(a) = g.watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
-        for (pc, value) in &g.watch_hits {
-            println!("  da 0x{pc:08x} valore 0x{value:08x}");
+        for (pc, value, pr) in &g.watch_hits {
+            println!(
+                "  PC osservato 0x{pc:08x} valore 0x{value:08x} PR osservato 0x{pr:08x} callsite JSR candidato 0x{:08x} (in AOT PC=inizio blocco e PR=fine blocco)",
+                pr.wrapping_sub(4)
+            );
         }
     }
 }

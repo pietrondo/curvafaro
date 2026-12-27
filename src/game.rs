@@ -33,8 +33,10 @@ pub struct Game {
     pub stopped: Option<String>,
     /// Indirizzo da sorvegliare: chi lo scrive e con che valore.
     pub watch: Option<u32>,
-    /// (istruzione che ha scritto, valore scritto).
-    pub watch_hits: Vec<(u32, u32)>,
+    /// (PC osservato, valore osservato, PR osservato). In AOT il PC è quello
+    /// d'ingresso al blocco e PR è letto dopo, quindi possono non coincidere
+    /// con il singolo store.
+    pub watch_hits: Vec<(u32, u32, u32)>,
     /// Blocchi di codice tradotto eseguiti in nativo.
     pub native_blocks: u64,
     /// Ordered host-visible boot events (BIOS calls and delivered IRQs only).
@@ -363,7 +365,7 @@ impl Game {
             if let (Some(a), Some(before)) = (self.watch, before) {
                 let now = self.cpu.mem.read32(a);
                 if now != before && self.watch_hits.len() < 20 {
-                    self.watch_hits.push((pc, now));
+                    self.watch_hits.push((pc, now, self.cpu.pr));
                 }
             }
             if self.cpu.pc == last_pc {

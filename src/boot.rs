@@ -148,8 +148,11 @@ pub fn diagnostic(
     );
     if let Some(a) = watch {
         println!("scritture su 0x{a:08x} ({}):", g.watch_hits.len());
-        for (pc, value) in &g.watch_hits {
-            println!("  da 0x{pc:08x} valore 0x{value:08x}");
+        for (pc, value, pr) in &g.watch_hits {
+            println!(
+                "  PC osservato 0x{pc:08x} valore 0x{value:08x} PR osservato 0x{pr:08x} callsite JSR candidato 0x{:08x} (in AOT PC=inizio blocco e PR=fine blocco)",
+                pr.wrapping_sub(4)
+            );
         }
     }
     if let Some((a, len)) = dump {
