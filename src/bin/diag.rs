@@ -103,6 +103,7 @@ fn main() {
     let mut start = false;
     let mut start_after: Option<u64> = None;
     let mut static_disasm: Option<String> = None;
+    let mut static_xrefs: Option<String> = None;
     let mut dumps_after: Vec<String> = Vec::new();
     let mut print_state = false;
     let mut window_mode = false;
@@ -131,7 +132,19 @@ fn main() {
                 i += 2;
             }
             "--static-disasm" => {
-                static_disasm = args.get(i + 1).cloned();
+                let Some(spec) = args.get(i + 1).filter(|value| !value.starts_with("--")) else {
+                    eprintln!("--static-disasm richiede indirizzo[:lunghezza]");
+                    std::process::exit(2);
+                };
+                static_disasm = Some(spec.clone());
+                i += 2;
+            }
+            "--static-xrefs" => {
+                let Some(target) = args.get(i + 1).filter(|value| !value.starts_with("--")) else {
+                    eprintln!("--static-xrefs richiede un indirizzo");
+                    std::process::exit(2);
+                };
+                static_xrefs = Some(target.clone());
                 i += 2;
             }
             "--dump-after" => {
@@ -166,6 +179,10 @@ fn main() {
         eprintln!("serve --disc <percorso del disco>");
         std::process::exit(1);
     }
+    if static_disasm.is_some() && static_xrefs.is_some() {
+        eprintln!("--static-disasm e --static-xrefs non si possono combinare");
+        std::process::exit(2);
+    }
     let started = std::time::Instant::now();
     let begin = started;
     std::thread::spawn(move || loop {
@@ -194,6 +211,57 @@ fn main() {
             let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
             let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
             dump_ram(&mut g, addr, len);
+        }
+        return;
+    }
+    if let Some(spec) = static_xrefs {
+        let Ok(mut g) = game::Game::boot(&disc) else {
+            eprintln!("disco non aperto");
+            std::process::exit(1);
+        };
+        let Ok(target) = u32::from_str_radix(spec.trim_start_matches("0x"), 16) else {
+            eprintln!("indirizzo non valido per --static-xrefs: {spec}");
+            std::process::exit(2);
+        };
+        let mut found = 0;
+        for pc in (0x8C01_0000u32..0x8C1E_0000).step_by(2) {
+            let raw = u16::from_le_bytes([g.cpu.mem.read8(pc), g.cpu.mem.read8(pc + 1)]);
+            if raw & 0xF000 == 0xD000 {
+                let literal = ((pc.wrapping_add(4)) & !3).wrapping_add(((raw & 0xFF) as u32) * 4);
+                if g.cpu.mem.read32(literal) == target {
+                    let register = (raw >> 8) & 0xF;
+                    let call = (pc.wrapping_add(2)..pc.wrapping_add(0x22))
+                        .step_by(2)
+                        .find(|at| {
+                            let next = u16::from_le_bytes([
+                                g.cpu.mem.read8(*at),
+                                g.cpu.mem.read8(at.wrapping_add(1)),
+                            ]);
+                            next & 0xF0FF == 0x400B && (next >> 8) & 0xF == register
+                        });
+                    if let Some(call_pc) = call {
+                        println!(
+                            "candidate: 0x{pc:08x} loads 0x{target:08x} into R{register}; 0x{call_pc:08x} has a nearby JSR @R{register} (control flow not verified)"
+                        );
+                    } else {
+                        println!(
+                            "0x{pc:08x}: MOV.L @(PC,disp),R{register} loads 0x{target:08x} from 0x{literal:08x}"
+                        );
+                    }
+                    found += 1;
+                }
+            }
+            if raw & 0xF000 == 0xB000 {
+                let disp = (((raw & 0x0FFF) as i16) << 4) >> 4;
+                let destination = pc.wrapping_add(4).wrapping_add((disp as i32 * 2) as u32);
+                if destination == target {
+                    println!("0x{pc:08x}: BSR 0x{target:08x}");
+                    found += 1;
+                }
+            }
+        }
+        if found == 0 {
+            println!("nessun riferimento statico diretto a 0x{target:08x}");
         }
         return;
     }
