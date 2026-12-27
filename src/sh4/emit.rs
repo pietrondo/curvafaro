@@ -256,7 +256,8 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         Op::LdsFpul => format!("cpu.fpul = cpu.r[{n}];"),
         Op::LdsFpscr => format!("cpu.fpscr = cpu.r[{n}];"),
         Op::Fsca => format!("crate::dc::fpu::aot_fsca(cpu, {n});"),
-        Op::Ocbi | Op::Ocbp | Op::Ocbwb | Op::Icbi | Op::Pref | Op::Synco | Op::Ldtlb
+        Op::Pref => format!("cpu.mem.pref(cpu.r[{n}]);"),
+        Op::Ocbi | Op::Ocbp | Op::Ocbwb | Op::Icbi | Op::Synco | Op::Ldtlb
         | Op::Sleep | Op::Nop => String::new(),
         // Unsupported guest instructions must stop AOT execution at this PC;
         // generated code must never silently fall back to the interpreter.

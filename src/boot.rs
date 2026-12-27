@@ -87,8 +87,13 @@ pub fn diagnostic(
         )
     );
     println!(
-        "CH2 texture DMA: count={} bytes={}",
-        g.cpu.mem.ta_tex_dma_count, g.cpu.mem.ta_tex_bytes
+        "CH2 texture DMA: count={} bytes={} | SQ flushes={}",
+        g.cpu.mem.ta_tex_dma_count, g.cpu.mem.ta_tex_bytes, g.cpu.mem.sq_flush_count
+    );
+    let rs = g.cpu.mem.last_render_stats;
+    println!(
+        "PVR2 render: count={} last={{polys={} sprites={} tris={} culled={} textures={} bad={}}}",
+        g.cpu.mem.render_count, rs.polys, rs.sprites, rs.tris, rs.culled, rs.textures, rs.bad_params
     );
     // Configurazione del display e del render scritta dal guest: serve a
     // capire se l'indirizzo del framebuffer e' letto con l'unita' giusta.

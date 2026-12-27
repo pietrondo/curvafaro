@@ -223,9 +223,13 @@ pub(crate) fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
 
 pub(crate) fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
     if is_wide(cpu) {
-        let b = bank(cpu);
-        b[n & 14] = b[m & 14];
-        b[(n & 14) + 1] = b[(m & 14) + 1];
+        let (lo, hi) = {
+            let src = transfer_bank(cpu, m);
+            (src[m & 14], src[(m & 14) + 1])
+        };
+        let dst = transfer_bank(cpu, n);
+        dst[n & 14] = lo;
+        dst[(n & 14) + 1] = hi;
     } else {
         let v = bank(cpu)[m & 15];
         bank(cpu)[n & 15] = v;
@@ -320,9 +324,7 @@ pub fn exec(cpu: &mut Cpu, insn: &Insn) -> Flow {
             aot_fmov_load_r0(cpu, n, m);
         }
         Op::FmovStoreRn => {
-            let a = cpu.r[n];
-            let v = bank(cpu)[m & 15];
-            cpu.mem.write32(a, v);
+            aot_fmov_store_rn(cpu, n, m);
         }
         Op::FmovStoreDec => {
             aot_fmov_store_dec(cpu, n, m);
@@ -331,14 +333,7 @@ pub fn exec(cpu: &mut Cpu, insn: &Insn) -> Flow {
             aot_fmov_store_r0(cpu, n, m);
         }
         Op::FmovReg => {
-            if is_wide(cpu) {
-                let b = bank(cpu);
-                b[n & 14] = b[m & 14];
-                b[(n & 14) + 1] = b[(m & 14) + 1];
-            } else {
-                let v = bank(cpu)[m & 15];
-                bank(cpu)[n & 15] = v;
-            }
+            aot_fmov_reg(cpu, n, m);
         }
         Op::Fldi0 => set_f(cpu, n, 0.0),
         Op::Fldi1 => set_f(cpu, n, 1.0),
@@ -803,5 +798,44 @@ mod float_tests {
         aot_fsca(&mut cpu, 10);
         assert!((get_f(&mut cpu, 10) - 1.0).abs() < 1e-6);
         assert!(get_f(&mut cpu, 11).abs() < 1e-6);
+    }
+
+    #[test]
+    fn interpreter_fmov_store_rn_and_reg_handle_wide_xd_banks() {
+        let mut cpu = Cpu::new();
+        cpu.fpscr = SZ;
+        cpu.fr[2] = 0x1122_3344;
+        cpu.fr[3] = 0x5566_7788;
+        cpu.xf[4] = 0x99AA_BBCC;
+        cpu.xf[5] = 0xDDEE_FF00;
+        cpu.r[8] = 0x8C00_4000;
+        cpu.r[9] = 0x8C00_4010;
+
+        // FMOV DR2, @R8 (0xF82A)
+        let store_dr = crate::sh4::decode::decode(0xF82A, 0x8C01_0000);
+        assert_eq!(store_dr.op, Op::FmovStoreRn);
+        exec(&mut cpu, &store_dr);
+        assert_eq!(cpu.mem.read32(0x8C00_4000), 0x1122_3344);
+        assert_eq!(cpu.mem.read32(0x8C00_4004), 0x5566_7788);
+
+        // FMOV XD4, @R9 (0xF95A -> m=5 means alternate bank XD4)
+        let store_xd = crate::sh4::decode::decode(0xF95A, 0x8C01_0002);
+        assert_eq!(store_xd.op, Op::FmovStoreRn);
+        exec(&mut cpu, &store_xd);
+        assert_eq!(cpu.mem.read32(0x8C00_4010), 0x99AA_BBCC);
+        assert_eq!(cpu.mem.read32(0x8C00_4014), 0xDDEE_FF00);
+
+        // FMOV XD4, DR6 (0xF74C -> n=7 XD6, m=4 DR4) and FMOV DR2, XD4 (0xF25C)
+        let dr_to_xd = crate::sh4::decode::decode(0xF72C, 0x8C01_0004);
+        assert_eq!(dr_to_xd.op, Op::FmovReg);
+        exec(&mut cpu, &dr_to_xd);
+        assert_eq!(cpu.xf[6], 0x1122_3344);
+        assert_eq!(cpu.xf[7], 0x5566_7788);
+
+        let xd_to_dr = crate::sh4::decode::decode(0xF25C, 0x8C01_0006);
+        assert_eq!(xd_to_dr.op, Op::FmovReg);
+        exec(&mut cpu, &xd_to_dr);
+        assert_eq!(cpu.fr[2], 0x99AA_BBCC);
+        assert_eq!(cpu.fr[3], 0xDDEE_FF00);
     }
 }

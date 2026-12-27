@@ -94,6 +94,7 @@ fn main() {
     let mut frame: Option<String> = None;
     let mut dumps: Vec<String> = Vec::new();
     let mut watch: Option<u32> = None;
+    let mut start = false;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
     while i < args.len() {
@@ -109,6 +110,10 @@ fn main() {
             "--frame" => {
                 frame = args.get(i + 1).cloned();
                 i += 2;
+            }
+            "--start" => {
+                start = true;
+                i += 1;
             }
             "--dump" => {
                 if let Some(spec) = args.get(i + 1) {
@@ -175,13 +180,16 @@ fn main() {
         return;
     }
     let Some(path) = frame else {
-        boot::diagnostic(&disc, steps, watch, None, false, true, None, false, 0);
+        boot::diagnostic(&disc, steps, watch, None, false, true, None, start, 0);
         return;
     };
     let Ok(mut g) = game::Game::boot(&disc) else {
         eprintln!("disco non aperto");
         std::process::exit(1);
     };
+    if start {
+        g.cpu.mem.pad.buttons |= 0x08;
+    }
     g.run(steps);
     for line in g.status_lines() {
         println!("{line}");

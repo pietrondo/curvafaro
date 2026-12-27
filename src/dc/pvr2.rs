@@ -74,14 +74,17 @@ pub fn display_frame(mem: &Memory) -> Option<Frame> {
     let size = reg(mem, FB_DISPLAY_SIZE);
     let words = ((size & 0x3FF) + 1) as usize;
     let height = (((size >> 10) & 0x3FF) + 1) as usize;
+    let modulus = ((size >> 20) & 0x3FF) as usize;
+    let stride_bytes = (words + modulus.saturating_sub(1)) * 4;
     let base = (reg(mem, FB_DISPLAY_ADDR1) & 0xFFFF_FFFC) as usize * FB_UNIT;
     let format = (cfg >> DEPTH_SHIFT) & 3;
     let sixteen = format < 2;
     let width = if sixteen { words * 2 } else { words };
     let mut pixels = Vec::with_capacity(width * height);
     for y in 0..height {
+        let row_base = base + y * stride_bytes;
         for w in 0..words {
-            let off = base + (y * words + w) * 4;
+            let off = crate::dc::mem::vram32_offset((row_base + w * 4) as u32);
             let word = if off + 4 <= mem.vram.len() {
                 u32::from_le_bytes([
                     mem.vram[off],

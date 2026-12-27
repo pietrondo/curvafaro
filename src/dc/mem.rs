@@ -26,15 +26,26 @@ const CCN_INTEVT_MASK: u32 = 0x0000_0FFF;
 // translucent modifier, and punch-through completion, respectively.
 const TA_LIST_END_BITS: [u8; 5] = [7, 8, 9, 10, 21];
 
-/// TA command recognition sufficient for Sega GT's flat, untextured boot lists.
-/// Do not infer completion of unrecognized formats: words of the second half
-/// of a 64-byte parameter are payload, not a new PCW.
-#[derive(Clone, Copy)]
-enum BootTaState {
+/// PowerVR2 Tile Accelerator packet-framing state across DMA/SQ boundaries.
+/// Tracks the active list and whether the next 32-byte packet is the second
+/// half of a 64-byte polygon header or 64-byte vertex.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TaState {
     Disabled,
-    Idle,
-    List { list: u8, skip_vertex_tail: bool },
+    Active {
+        list: Option<u8>,
+        vertex_64: bool,
+        skip_next: bool,
+    },
     Unknown,
+}
+
+/// Convert a 32-bit VRAM address into the native 64-bit interleaved byte offset.
+/// Derived from bwalsh321/dc-recomp (`include/dcrecomp/pvr/pvr.h`, GPL-2.0).
+#[inline]
+pub fn vram32_offset(addr: u32) -> usize {
+    let a = addr & 0x007F_FFFF;
+    (((a & 0x3F_FFFC) << 1) | ((a & 0x40_0000) >> 20) | (a & 3)) as usize
 }
 
 /// Controller Maple sul porto A. I bit dei tasti sono quelli della console
@@ -149,8 +160,18 @@ pub struct Memory {
     pub spg_revision: u32,
     pub startrender_write: Option<u32>,
     pub render_done_pending: bool,
-    /// TA packets accepted through SH-4 channel-2 DMA, in submission order.
+    /// TA packets accepted through SH-4 channel-2 DMA or Store Queues, in submission order.
     pub ta_fifo: Vec<(u32, [u8; 32])>,
+    /// Double-buffered TA packet streams keyed by `TA_ISP_BASE` / `PARAM_BASE`.
+    pub ta_streams: std::collections::BTreeMap<u32, Vec<[u8; 32]>>,
+    ta_current_isp_base: u32,
+    /// SH-4 Store Queues (64 bytes, 2 x 32-byte bursts) and QACR0/QACR1.
+    sq: [u8; 64],
+    qacr0: u32,
+    qacr1: u32,
+    pub sq_flush_count: u64,
+    pub render_count: u64,
+    pub last_render_stats: crate::dc::pvr2_ta::RenderStats,
     /// Registri PVR2 che il guest ha scritto, per capire la configurazione
     /// del display e del render: (indirizzo, valore).
     pub pvr_writes: Vec<(u32, u32)>,
@@ -162,7 +183,7 @@ pub struct Memory {
     pub stat_ta_pkgs: u64,
     pub stat_hw_reads: u64,
     pub stat_hw_writes: u64,
-    boot_ta: BootTaState,
+    ta_state: TaState,
     pub ta_dma_count: u64,
     pub ta_tex_dma_count: u64,
     pub ta_tex_bytes: u64,
@@ -376,13 +397,21 @@ impl Memory {
             startrender_write: None,
             render_done_pending: false,
             ta_fifo: Vec::new(),
+            ta_streams: std::collections::BTreeMap::new(),
+            ta_current_isp_base: 0,
+            sq: [0; 64],
+            qacr0: 0,
+            qacr1: 0,
+            sq_flush_count: 0,
+            render_count: 0,
+            last_render_stats: crate::dc::pvr2_ta::RenderStats::default(),
             pvr_writes: Vec::new(),
             stat_video_iters: 0,
             stat_maple_iters: 0,
             stat_ta_pkgs: 0,
             stat_hw_reads: 0,
             stat_hw_writes: 0,
-            boot_ta: BootTaState::Disabled,
+            ta_state: TaState::Disabled,
             ta_dma_count: 0,
             ta_tex_dma_count: 0,
             ta_tex_bytes: 0,
@@ -491,7 +520,7 @@ impl Memory {
         }
     }
 
-    fn pvr_reg(&self, phys: u32) -> u32 {
+    pub fn pvr_reg(&self, phys: u32) -> u32 {
         let p4 = phys | 0xA000_0000;
         self.regs.get(&p4).or_else(|| self.regs.get(&phys)).copied().unwrap_or(0)
     }
@@ -509,25 +538,31 @@ impl Memory {
             .unwrap_or(0)
     }
 
-    fn accept_boot_ta_packet(&mut self, packet: &[u8; 32]) {
-        use BootTaState::*;
+    fn submit_ta_packet(&mut self, dst: u32, packet: [u8; 32]) {
+        self.stat_ta_pkgs += 1;
+        self.ta_fifo.push((dst, packet));
+        self.ta_streams.entry(self.ta_current_isp_base).or_default().push(packet);
+        self.accept_ta_packet(&packet);
+    }
+
+    fn accept_ta_packet(&mut self, packet: &[u8; 32]) {
+        use TaState::*;
+        let (active_list, vertex_64, skip_next) = match self.ta_state {
+            Disabled | Unknown => return,
+            Active { list, vertex_64, skip_next } => (list, vertex_64, skip_next),
+        };
+        if skip_next {
+            self.ta_state = Active { list: active_list, vertex_64, skip_next: false };
+            return;
+        }
         let pcw = u32::from_le_bytes(packet[..4].try_into().unwrap());
         let parameter = pcw >> 29;
         let packet_list = ((pcw >> 24) & 7) as u8;
-        let previous_list = match self.boot_ta {
-            Disabled | Unknown => return,
-            Idle => None,
-            List { list, skip_vertex_tail: true } => {
-                self.boot_ta = List { list, skip_vertex_tail: false };
-                return;
-            }
-            List { list, skip_vertex_tail: false } => Some(list),
-        };
         match parameter {
             // The PCW of an EOL following a header is allowed to be zero:
             // the active list, not the EOL packet's list bits, determines its IRQ.
             0 => {
-                let list = previous_list.or_else(|| {
+                let list = active_list.or_else(|| {
                     (pcw == (packet_list as u32) << 24
                         && packet[4..].iter().all(|&b| b == 0)).then_some(packet_list)
                 });
@@ -539,20 +574,47 @@ impl Memory {
                         eprintln!("TA EOL pc={:08x} list={list} irq_bit={bit} status={:08x}", self.pc, self.istnrm);
                     }
                 }
-                self.boot_ta = Idle;
+                self.ta_state = Active { list: None, vertex_64: false, skip_next: false };
             }
             1 | 2 => {} // 32-byte tile-clip and object-list-set controls
-            4 if pcw & 0x7F == 0 && (packet_list as usize) < TA_LIST_END_BITS.len() => {
-                self.boot_ta = List { list: previous_list.unwrap_or(packet_list), skip_vertex_tail: false };
+            4 => {
+                let list = active_list.unwrap_or(packet_list);
+                if (list as usize) >= TA_LIST_END_BITS.len() {
+                    self.ta_state = Unknown;
+                    return;
+                }
+                if list == 1 || list == 3 {
+                    self.ta_state = Active { list: Some(list), vertex_64: true, skip_next: false };
+                    return;
+                }
+                let col = (pcw >> 4) & 3;
+                let off = (pcw & 4) != 0;
+                let tex = (pcw & 8) != 0;
+                let vol = (pcw & 0x40) != 0;
+                if vol && col == 1 {
+                    self.ta_state = Unknown;
+                    return;
+                }
+                let header_64 = (!vol && col == 2 && off) || (vol && col >= 2);
+                let v64 = tex && ((!vol && col == 1) || vol);
+                self.ta_state = Active { list: Some(list), vertex_64: v64, skip_next: header_64 };
+            }
+            5 => {
+                let list = active_list.unwrap_or(packet_list);
+                if list == 1 || list == 3 || list > 4 {
+                    self.ta_state = Unknown;
+                    return;
+                }
+                self.ta_state = Active { list: Some(list), vertex_64: true, skip_next: false };
             }
             7 => {
-                if let Some(list) = previous_list {
-                    self.boot_ta = List { list, skip_vertex_tail: list == 1 || list == 3 };
+                if active_list.is_some() {
+                    self.ta_state = Active { list: active_list, vertex_64, skip_next: vertex_64 };
                 } else {
-                    self.boot_ta = Unknown;
+                    self.ta_state = Unknown;
                 }
             }
-            _ => self.boot_ta = Unknown,
+            _ => self.ta_state = Unknown,
         }
     }
 
@@ -604,7 +666,6 @@ impl Memory {
             if self.dma_trace { eprintln!("C2 not handled: texture=true dst={destination_register:08x}"); }
             return;
         }
-        self.stat_ta_pkgs += (length / 32) as u64;
         for packet_index in 0..(length / 32) {
             let mut packet = [0; 32];
             let packet_offset = (source_offset + packet_index * 32) & (RAM_SIZE - 1);
@@ -617,8 +678,7 @@ impl Memory {
                 });
                 eprintln!("TA packet pc={:08x} index={} src={:08x} dst={destination:08x} words={words:08x?}", self.pc, packet_index, source.wrapping_add((packet_index * 32) as u32));
             }
-            self.ta_fifo.push((destination, packet));
-            self.accept_boot_ta_packet(&packet);
+            self.submit_ta_packet(destination, packet);
         }
 
         self.ta_dma_count += 1;
@@ -883,26 +943,32 @@ impl Memory {
     #[inline]
     fn vram_offset(a: u32) -> Option<usize> {
         match a {
-            0xA400_0000..=0xA47F_FFFF
-            | 0xA500_0000..=0xA57F_FFFF
+            // 64-bit interleaved native VRAM view (textures, CH2 DMA, direct access).
+            0xA400_0000..=0xA47F_FFFF | 0x0400_0000..=0x047F_FFFF => {
+                Some((a & 0x007F_FFFF) as usize)
+            }
+            // 32-bit de-interleaved VRAM view (framebuffer, ISP/background tags).
+            0xA500_0000..=0xA57F_FFFF
             | 0xA600_0000..=0xA67F_FFFF
-            | 0x0400_0000..=0x047F_FFFF
-            | 0x0500_0000..=0x057F_FFFF => Some((a & 0x007F_FFFF) as usize),
+            | 0x0500_0000..=0x057F_FFFF => Some(vram32_offset(a)),
             _ => None,
         }
     }
 
-    /// Indirizzo di area 0: le finestre hardware si raggiungono anche
-    /// dagli alias P4 (Flycast, sb_mem.cpp: paddr & 0x01FFFFFF), per esempio
-    /// ARMRST a 0xA0702C00.
+    /// Area 0 physical address for P0 (0x00/0x01), P1 (0x80/0x81), and P2
+    /// (0xA0/0xA1) windows only. P4 addresses such as Store Queues
+    /// (0xE000_0000..=0xE3FF_FFFF) must never alias AICA/Area 0.
     #[inline]
-    fn area0(a: u32) -> u32 {
-        a & 0x01FF_FFFF
+    fn area0(a: u32) -> Option<u32> {
+        match a >> 25 {
+            0x00 | 0x40 | 0x50 => Some(a & 0x01FF_FFFF),
+            _ => None,
+        }
     }
 
     #[inline]
     fn aica_offset(a: u32) -> Option<usize> {
-        match Self::area0(a) {
+        match Self::area0(a)? {
             // Wave memory (Flycast, sb_mem.cpp: 0x00800000-0x00FFFFFF).
             0x0080_0000..=0x00FF_FFFF => Some((a & 0x001F_FFFF) as usize),
             _ => None,
@@ -913,7 +979,7 @@ impl Memory {
     /// (core/hw/holly/sb_mem.cpp: "AICA- Sound Cntr. Reg.").
     #[inline]
     fn aica_reg_offset(a: u32) -> Option<usize> {
-        match Self::area0(a) {
+        match Self::area0(a)? {
             0x0070_0000..=0x0070_7FFF => Some((a & 0x7FFF) as usize),
             _ => None,
         }
@@ -1229,6 +1295,108 @@ impl Memory {
     }
 
     #[inline]
+    fn is_store_queue(addr: u32) -> bool {
+        (0xE000_0000..=0xE3FF_FFFF).contains(&addr)
+    }
+
+    #[inline]
+    fn qacr_read(&self, addr: u32) -> Option<u32> {
+        match addr & 0x1FFF_FFFC {
+            0x1F00_0038 => Some(self.qacr0),
+            0x1F00_003C => Some(self.qacr1),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn qacr_write(&mut self, addr: u32, value: u32) -> bool {
+        match addr & 0x1FFF_FFFC {
+            0x1F00_0038 => {
+                self.qacr0 = value & 0x1C;
+                true
+            }
+            0x1F00_003C => {
+                self.qacr1 = value & 0x1C;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Flush one 32-byte SH-4 Store Queue burst on `PREF @Rn`.
+    /// Derived from flyinghead/flycast (`core/hw/sh4/storeq.cpp`, `ccn.cpp`, GPL-2.0).
+    pub fn pref(&mut self, addr: u32) {
+        if (addr & 0xFC00_0000) != 0xE000_0000 {
+            return;
+        }
+        let idx = ((addr >> 5) & 1) as usize;
+        let qacr = if idx == 0 { self.qacr0 } else { self.qacr1 };
+        let area = (qacr >> 2) & 7;
+        let dst = (area << 26) | (addr & 0x03FF_FFE0);
+        let mut packet = [0u8; 32];
+        packet.copy_from_slice(&self.sq[idx * 32..(idx + 1) * 32]);
+        self.sq_flush_count += 1;
+        match area {
+            3 => {
+                let base = (dst & 0x00FF_FFFF) as usize;
+                for (i, &b) in packet.iter().enumerate() {
+                    self.ram[(base + i) & (RAM_SIZE - 1)] = b;
+                }
+            }
+            4 => {
+                let sub = dst & 0x0180_0000;
+                if sub == 0x0000_0000 {
+                    self.submit_ta_packet(dst & 0x01FF_FFE0, packet);
+                } else if sub == 0x0100_0000 {
+                    let base = (dst & 0x007F_FFE0) as usize;
+                    for (i, &b) in packet.iter().enumerate() {
+                        self.vram[(base + i) & (VRAM_SIZE - 1)] = b;
+                    }
+                    self.ta_tex_bytes += 32;
+                } else if sub == 0x0180_0000 {
+                    for i in 0..8u32 {
+                        let word = u32::from_le_bytes(
+                            packet[(i as usize) * 4..(i as usize) * 4 + 4]
+                                .try_into()
+                                .unwrap(),
+                        );
+                        let off = vram32_offset(dst.wrapping_add(i * 4));
+                        self.vram[off..off + 4].copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+            }
+            1 => {
+                if (dst & 0x0100_0000) == 0 {
+                    let base = (dst & 0x007F_FFE0) as usize;
+                    for (i, &b) in packet.iter().enumerate() {
+                        self.vram[(base + i) & (VRAM_SIZE - 1)] = b;
+                    }
+                } else {
+                    for i in 0..8u32 {
+                        let word = u32::from_le_bytes(
+                            packet[(i as usize) * 4..(i as usize) * 4 + 4]
+                                .try_into()
+                                .unwrap(),
+                        );
+                        let off = vram32_offset(dst.wrapping_add(i * 4));
+                        self.vram[off..off + 4].copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+            }
+            _ => {
+                for i in 0..8u32 {
+                    let word = u32::from_le_bytes(
+                        packet[(i as usize) * 4..(i as usize) * 4 + 4]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    self.write32(dst.wrapping_add(i * 4), word);
+                }
+            }
+        }
+    }
+
+    #[inline]
     fn rtc_read(&self, phys: u32) -> Option<u32> {
         if !(0x0071_0000..=0x0071_000F).contains(&phys) {
             return None;
@@ -1266,6 +1434,9 @@ impl Memory {
         let a = addr & 0xFFFF_FFFF;
         if Self::is_oc_address_array(a) {
             return 0;
+        }
+        if Self::is_store_queue(a) {
+            return self.sq[(a & 0x3F) as usize];
         }
         if let Some(o) = Self::ram_offset(a) {
             return self.ram[o];
@@ -1311,6 +1482,10 @@ impl Memory {
         if Self::is_oc_address_array(a) {
             return 0;
         }
+        if Self::is_store_queue(a) {
+            let o = (a & 0x3E) as usize;
+            return u16::from_le_bytes([self.sq[o], self.sq[o + 1]]);
+        }
         if let Some(o) = Self::ram_offset(a) {
             return u16::from_le_bytes([self.ram[o], self.ram[o + 1]]);
         }
@@ -1354,6 +1529,13 @@ impl Memory {
         let a = addr & !3;
         if Self::is_oc_address_array(a) {
             return 0;
+        }
+        if Self::is_store_queue(a) {
+            let o = (a & 0x3C) as usize;
+            return u32::from_le_bytes([self.sq[o], self.sq[o + 1], self.sq[o + 2], self.sq[o + 3]]);
+        }
+        if let Some(v) = self.qacr_read(a) {
+            return v;
         }
         if let Some(o) = Self::ram_offset(a) {
             return u32::from_le_bytes([self.ram[o], self.ram[o + 1], self.ram[o + 2], self.ram[o + 3]]);
@@ -1467,6 +1649,10 @@ impl Memory {
         if Self::is_oc_address_array(a) {
             return;
         }
+        if Self::is_store_queue(a) {
+            self.sq[(a & 0x3F) as usize] = v;
+            return;
+        }
         if let Some(o) = Self::ram_offset(a) {
             self.ram[o] = v;
             return;
@@ -1517,6 +1703,11 @@ impl Memory {
     pub fn write16(&mut self, addr: u32, v: u16) {
         let a = addr & !1;
         if Self::is_oc_address_array(a) {
+            return;
+        }
+        if Self::is_store_queue(a) {
+            let o = (a & 0x3E) as usize;
+            self.sq[o..o + 2].copy_from_slice(&v.to_le_bytes());
             return;
         }
         if let Some(o) = Self::ram_offset(a) {
@@ -1574,6 +1765,14 @@ impl Memory {
         if Self::is_oc_address_array(a) {
             return;
         }
+        if Self::is_store_queue(a) {
+            let o = (a & 0x3C) as usize;
+            self.sq[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            return;
+        }
+        if self.qacr_write(a, v) {
+            return;
+        }
         if let Some(o) = Self::ram_offset(a) {
             self.ram[o..o + 4].copy_from_slice(&v.to_le_bytes());
             return;
@@ -1619,14 +1818,31 @@ impl Memory {
         // TA_LIST_INIT and TA_LIST_CONT start a fresh registration context.
         // SOFTRESET clears it without acknowledging pending Holly interrupts.
         match phys {
-            0x005F_8144 if v & 0x8000_0000 != 0 => self.boot_ta = BootTaState::Idle,
-            0x005F_8160 => self.boot_ta = BootTaState::Idle,
-            0x005F_8008 if v & 1 != 0 => self.boot_ta = BootTaState::Disabled,
+            0x005F_8144 if v & 0x8000_0000 != 0 => {
+                self.ta_state = TaState::Active { list: None, vertex_64: false, skip_next: false };
+                let isp_base = self.pvr_reg(0x005F_8128) & 0x00FF_FFFC;
+                self.ta_current_isp_base = isp_base;
+                self.ta_streams.entry(isp_base).or_default().clear();
+            }
+            0x005F_8160 => {
+                self.ta_state = TaState::Active { list: None, vertex_64: false, skip_next: false };
+            }
+            0x005F_8008 if v & 1 != 0 => self.ta_state = TaState::Disabled,
             _ => {}
         }
         if phys == 0x005F_8014 {
             if self.dma_trace { eprintln!("STARTRENDER pc={:08x} value={v:08x}", self.pc); }
             self.startrender_write = Some(v);
+            let param_base = self.pvr_reg(0x005F_8020) & 0x00FF_FFFC;
+            let packets = self
+                .ta_streams
+                .get(&param_base)
+                .cloned()
+                .or_else(|| (self.ta_streams.len() == 1).then(|| self.ta_streams.values().next().cloned()).flatten())
+                .unwrap_or_default();
+            let stats = crate::dc::pvr2_ta::render_frame(self, &packets);
+            self.last_render_stats = stats;
+            self.render_count += 1;
             // Writing STARTRENDER schedules Holly normal bits 0, 1, 2
             // (RENDER_DONE_vd | RENDER_DONE_isp | RENDER_DONE), matching
             // Flycast (core/hw/pvr/pvr_regs.cpp, spg.cpp, holly_intc.h) and
@@ -1917,7 +2133,10 @@ mod tests {
         mem.write32(0xA05F_7834, 1);
         mem.write32(0xA05F_7838, 1);
 
-        assert_eq!(&mem.vram[0x0100..0x0100 + payload.len()], &payload);
+        let got: Vec<u8> = (0..payload.len() as u32)
+            .map(|i| mem.read8(0x0500_0100 + i))
+            .collect();
+        assert_eq!(got, payload);
         assert_eq!(mem.istnrm & (1 << 16), 1 << 16);
     }
 
@@ -2005,5 +2224,98 @@ mod tests {
         );
         assert_eq!(mem.read32(0xA459_F000), 0x1234_5678);
         assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn vram32_offset_separates_64bit_and_32bit_views_and_preserves_words() {
+        use super::vram32_offset;
+        let mut mem = Memory::new();
+        // Texture at 64-bit 0xA460_0000 must not collide with framebuffer at 32-bit 0xA560_0000.
+        mem.write32(0xA460_0000, 0xAAAA_BBBB);
+        mem.write32(0xA560_0000, 0x1122_3344);
+        assert_eq!(mem.read32(0xA460_0000), 0xAAAA_BBBB);
+        assert_eq!(mem.read32(0xA560_0000), 0x1122_3344);
+        assert_eq!(vram32_offset(0x0020_0000), 0x0040_0000);
+        assert_eq!(vram32_offset(0x0060_0000), 0x0040_0004);
+        assert_eq!(vram32_offset(0x0020_0004), 0x0040_0008);
+        assert_eq!(vram32_offset(0x0020_0001), 0x0040_0001);
+        assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn area0_does_not_hijack_store_queue_addresses_into_aica() {
+        let mut mem = Memory::new();
+        mem.write32(0xE0F7_B2C0, 0xCAFE_BABE);
+        assert_eq!(mem.read32(0xE0F7_B2C0), 0xCAFE_BABE);
+        assert!(mem.aica.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn store_queue_pref_flushes_to_ram_ta_and_vram64() {
+        let mut mem = Memory::new();
+        // QACR0 = area 3 (RAM: 0x0C)
+        mem.write32(0xFF00_0038, 0x0C);
+        for i in 0..8u32 {
+            mem.write32(0xE000_2000 + i * 4, 0x100 + i);
+        }
+        mem.pref(0xE000_2000);
+        assert_eq!(mem.sq_flush_count, 1);
+        assert_eq!(mem.read32(0x8C00_2000), 0x100);
+        assert_eq!(mem.read32(0x8C00_201C), 0x107);
+
+        // QACR1 = area 4 (TA FIFO: 0x10)
+        let unmapped_before = mem.unmapped_total;
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        let unmapped_after_init = mem.unmapped_total;
+        mem.write32(0xFF00_003C, 0x10);
+        mem.write32(0xE000_0020, 0x8000_0000); // opaque polygon header
+        for i in 1..8u32 {
+            mem.write32(0xE000_0020 + i * 4, 0);
+        }
+        mem.pref(0xE000_0020);
+        assert_eq!(mem.ta_fifo.len(), 1);
+
+        // QACR0 = area 4 (64-bit VRAM: 0x1100_0000)
+        mem.write32(0xFF00_0038, 0x10);
+        mem.write32(0xE100_1000, 0xDEAD_BEEF);
+        mem.pref(0xE100_1000);
+        assert_eq!(mem.read32(0xA400_1000), 0xDEAD_BEEF);
+        assert_eq!(unmapped_before, 0);
+        assert_eq!(mem.unmapped_total, unmapped_after_init);
+    }
+
+    #[test]
+    fn ta_framing_handles_textured_headers_sprites_and_double_buffer() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+        // Frame 0 into ISP_BASE = 0x0000_0000
+        mem.write32(0xA05F_8128, 0x0000_0000);
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        // Textured sprite (para 5, bit 3) + 64-byte vertex + EOL
+        submit_ta_fixture(&mut mem, &[
+            [0xA000_0008, 0, 0, 0, 0, 0, 0, 0],
+            [0xF000_0000, 0, 0, 0, 0, 0, 0, 0],
+            [0; 8], // 2nd half of 64B sprite vertex (must not fire EOL)
+        ]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 0);
+        submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
+        mem.write32(istnrm, ch2 | (1 << 7));
+
+        // Frame 1 into ISP_BASE = 0x0040_0000 must not erase frame 0 stream.
+        mem.write32(0xA05F_8128, 0x0040_0000);
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        assert_eq!(mem.ta_streams.get(&0x0000_0000).map(Vec::len), Some(4));
+        assert_eq!(mem.ta_streams.get(&0x0040_0000).map(Vec::len), Some(0));
+
+        // 64-byte intensity+offset polygon header (col=2, off=1 -> 0x24) followed by 0 EOL
+        submit_ta_fixture(&mut mem, &[
+            [0x8000_0024, 0, 0, 0, 0, 0, 0, 0],
+            [0; 8], // 2nd half of 64B header (must not fire EOL)
+        ]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 0);
+        submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
     }
 }

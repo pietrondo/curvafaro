@@ -677,7 +677,8 @@ impl Cpu {
             Op::Movca => self.mem.write32(r!(n), r!(0)),
             Op::Movua => self.r[0] = self.mem.read32(r!(n)),
             Op::Trapa => return Flow::Branch(self.vbr.wrapping_add(d as u32 * 4)),
-            Op::Nop | Op::Sleep | Op::Ldtlb | Op::Synco | Op::Pref | Op::Ocbi | Op::Ocbp
+            Op::Pref => self.mem.pref(r!(n)),
+            Op::Nop | Op::Sleep | Op::Ldtlb | Op::Synco | Op::Ocbi | Op::Ocbp
             | Op::Ocbwb | Op::Icbi => {}
             // ---- virgola mobile ----
             _ => return self.exec_fpu(insn),

@@ -7,6 +7,7 @@ pub mod g2;
 pub mod gdrom_ata;
 pub mod mem;
 pub mod pvr2;
+pub mod pvr2_ta;
 
 #[allow(unused_imports)]
 pub use cpu::{Cpu, Flow};
