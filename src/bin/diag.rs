@@ -86,6 +86,26 @@ fn print_watch(g: &game::Game) {
     }
 }
 
+fn print_ta_packet_tail(label: &str, packets: &[[u8; 32]], count: usize) {
+    println!("{label} packets={}", packets.len());
+    let first = packets.len().saturating_sub(count);
+    for (index, packet) in packets.iter().enumerate().skip(first) {
+        let words: [u32; 8] = std::array::from_fn(|word| {
+            let offset = word * 4;
+            u32::from_le_bytes([
+                packet[offset],
+                packet[offset + 1],
+                packet[offset + 2],
+                packet[offset + 3],
+            ])
+        });
+        println!(
+            "  packet[{index}] pcw=0x{:08x} words={:08x?}",
+            words[0], words
+        );
+    }
+}
+
 fn stage_name(stage: u32) -> &'static str {
     match stage {
         0 => "ciclo completo",
@@ -282,7 +302,8 @@ fn main() {
         return;
     }
     let disasm_spec = std::env::var("DIAG_DISASM").ok();
-    let needs_post_run = print_state || !dumps_after.is_empty() || start_after.is_some();
+    let needs_post_run =
+        print_state || !dumps_after.is_empty() || start_after.is_some() || ta_tail.is_some();
     if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_none()) {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
@@ -440,24 +461,17 @@ fn main() {
         dump_ram(&mut g, addr, len);
     }
     if let Some(count) = ta_tail {
+        if g.cpu.mem.render_count == 0 {
+            println!("no STARTRENDER observed");
+        } else {
+            print_ta_packet_tail(
+                "last STARTRENDER packet snapshot",
+                &g.cpu.mem.last_render_packets,
+                count,
+            );
+        }
         for (&base, packets) in &g.cpu.mem.ta_streams {
-            println!("TA stream base=0x{base:08x} packets={}", packets.len());
-            let first = packets.len().saturating_sub(count);
-            for (index, packet) in packets.iter().enumerate().skip(first) {
-                let words: [u32; 8] = std::array::from_fn(|word| {
-                    let offset = word * 4;
-                    u32::from_le_bytes([
-                        packet[offset],
-                        packet[offset + 1],
-                        packet[offset + 2],
-                        packet[offset + 3],
-                    ])
-                });
-                println!(
-                    "  packet[{index}] pcw=0x{:08x} words={:08x?}",
-                    words[0], words
-                );
-            }
+            print_ta_packet_tail(&format!("live TA stream base=0x{base:08x}"), packets, count);
         }
     }
     print_watch(&g);

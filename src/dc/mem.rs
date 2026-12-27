@@ -185,6 +185,8 @@ pub struct Memory {
     pub ta_fifo: Vec<(u32, [u8; 32])>,
     /// Double-buffered TA packet streams keyed by `TA_ISP_BASE` / `PARAM_BASE`.
     pub ta_streams: std::collections::BTreeMap<u32, Vec<[u8; 32]>>,
+    /// Exact packet vector consumed by the most recent STARTRENDER write.
+    pub last_render_packets: Vec<[u8; 32]>,
     ta_current_isp_base: u32,
     /// SH-4 Store Queues (64 bytes, 2 x 32-byte bursts) and QACR0/QACR1.
     sq: [u8; 64],
@@ -437,6 +439,7 @@ impl Memory {
             render_done_pending: false,
             ta_fifo: Vec::new(),
             ta_streams: std::collections::BTreeMap::new(),
+            last_render_packets: Vec::new(),
             ta_current_isp_base: 0,
             sq: [0; 64],
             qacr0: 0,
@@ -2165,6 +2168,7 @@ impl Memory {
                 .cloned()
                 .or_else(|| (self.ta_streams.len() == 1).then(|| self.ta_streams.values().next().cloned()).flatten())
                 .unwrap_or_default();
+            self.last_render_packets.clone_from(&packets);
             let stats = crate::dc::pvr2_ta::render_frame(self, &packets);
             self.last_render_stats = stats;
             self.render_count += 1;
