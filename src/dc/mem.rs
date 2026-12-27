@@ -1510,6 +1510,11 @@ impl Memory {
         if phys == 0x005F_8014 {
             if self.dma_trace { eprintln!("STARTRENDER pc={:08x} value={v:08x}", self.pc); }
             self.startrender_write = Some(v);
+            // Writing STARTRENDER schedules Holly normal bits 0, 1, 2
+            // (RENDER_DONE_vd | RENDER_DONE_isp | RENDER_DONE), matching
+            // Flycast (core/hw/pvr/pvr_regs.cpp, spg.cpp, holly_intc.h) and
+            // phobos665/dream-recomp (docs/runtime-pvr.md).
+            self.render_done_pending = true;
         }
         if self.ccn_write(a, v, u32::MAX, 0) {
             return;
@@ -1719,7 +1724,11 @@ mod tests {
 
         mem.write32(0xA05F_8014, 0xFFFF_FFFF);
         assert_eq!(mem.startrender_write, Some(0xFFFF_FFFF));
+        assert!(mem.render_done_pending);
+
+        mem.tick_video(1);
         assert!(!mem.render_done_pending);
+        assert_eq!(mem.istnrm & 0x7, 0x7);
     }
 
     #[test]

@@ -294,7 +294,7 @@ pub fn diagnostic(
     );
     if !g.bios.log.is_empty() {
         println!("registro del BIOS ({} voci):", g.bios.log.len());
-        for line in g.bios.log.iter().take(30) {
+        for line in g.bios.log.iter().take(100) {
             println!("  {line}");
         }
     }
