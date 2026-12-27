@@ -8,7 +8,7 @@
       "id": "game",
       "role": "game",
       "label": "Your own European Sega GT Dreamcast .nrg disc image",
-      "help": "Easy Setup verifies 1ST_READ.BIN. Keep your image after setup; no game files are included.",
+      "help": "Easy Setup verifies 1ST_READ.BIN (sega-gt-eu-1.000). Keep your image after setup; no game files are included.",
       "formats": [
         {
           "type": "file",
@@ -21,10 +21,10 @@
   ],
   "prepare": {
     "program": [
-      "segagt.exe"
+      "curvafaro-launcher.exe"
     ],
     "args": [
-      "--launcher-prepare",
+      "prepare",
       "--disc={input:game}"
     ],
     "label": "Verifying the disc and compiling Sega GT locally",
@@ -35,18 +35,173 @@
   },
   "start": {
     "program": [
-      "segagt.exe"
+      "curvafaro-launcher.exe"
     ],
     "args": [
-      "--launcher-start",
+      "play",
       "--disc={input:game}"
-    ]
+    ],
+    "opens": "game"
   },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [
+        {
+          "path": "{data}/settings.toml"
+        }
+      ],
+      "game_path": "disc_path",
+      "ensure": {
+        "ui_language": "\"en\"",
+        "game_resolution": "\"auto\"",
+        "screen_mode": "\"windowed\"",
+        "runtime_backend": "\"auto\""
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "runtime_backend",
+      "label": "Runtime backend",
+      "help": "Auto runs the prepared native AOT build when ready, or falls back to the interpreter preview window.",
+      "group": "Runtime",
+      "choices": [
+        {
+          "label": "Auto (Recommended)",
+          "set": {
+            "runtime_backend": "\"auto\""
+          }
+        },
+        {
+          "label": "Native AOT (segagt)",
+          "set": {
+            "runtime_backend": "\"native\""
+          }
+        },
+        {
+          "label": "Interpreter preview (diag)",
+          "set": {
+            "runtime_backend": "\"interpreter\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "game_resolution",
+      "label": "Window resolution",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Auto (960x720)",
+          "set": {
+            "game_resolution": "\"auto\""
+          }
+        },
+        {
+          "label": "640x480 (Native Dreamcast)",
+          "set": {
+            "game_resolution": "\"640x480\""
+          }
+        },
+        {
+          "label": "1280x720",
+          "set": {
+            "game_resolution": "\"1280x720\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "screen_mode",
+      "label": "Screen mode",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "screen_mode": "\"windowed\""
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "screen_mode": "\"fullscreen\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "ui_language",
+      "label": "Launcher language",
+      "group": "Launcher",
+      "advanced": true,
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "ui_language": "\"en\""
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "ui_language": "\"it\""
+          }
+        }
+      ]
+    }
+  ],
   "folders": {
     "game": [
       {
         "path": "{data}/cache/native-build"
       }
+    ],
+    "saves": [
+      {
+        "path": "{data}/saves"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
     ]
+  },
+  "saves": [
+    "{data}/saves",
+    "{data}/settings.toml"
+  ],
+  "actions": [
+    {
+      "id": "open_saves",
+      "label": "Open Saves Folder",
+      "help": "Opens the VMU saves and launcher settings directory.",
+      "open": "saves"
+    },
+    {
+      "id": "open_logs",
+      "label": "Open Logs Folder",
+      "help": "Opens launcher and runtime logs for troubleshooting.",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "1": "Curvafaro could not start. Check the log in the Logs folder or re-run Easy Setup."
+  },
+  "mods": false,
+  "system": {
+    "windows": {
+      "version": "10",
+      "minimum": {
+        "os": "Windows 10 (64-bit)",
+        "ram": "4 GB",
+        "storage": "2 GB free space (plus your Sega GT .nrg image)"
+      }
+    },
+    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and the Windows C++ build tools. No SEGA assets or generated code are shipped."
   }
 }

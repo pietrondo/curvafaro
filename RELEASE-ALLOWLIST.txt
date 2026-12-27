@@ -19,6 +19,13 @@ TODO.md
 assets/branding/curvafaro.png
 assets/progress.svg
 build.rs
+crates/curvafaro-launcher/Cargo.lock
+crates/curvafaro-launcher/Cargo.toml
+crates/curvafaro-launcher/src/config.rs
+crates/curvafaro-launcher/src/gui.rs
+crates/curvafaro-launcher/src/i18n.rs
+crates/curvafaro-launcher/src/main.rs
+crates/curvafaro-launcher/src/runner.rs
 docs/pvr2-renderer.md
 docs/runtime-performance.md
 docs/tool-ecosystem.md
