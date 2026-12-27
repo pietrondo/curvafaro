@@ -94,6 +94,8 @@ impl Arm7 {
     pub fn reset(&mut self) {
         self.r = [0; 16];
         self.r[13] = 0x0300_7F00;
+        self.bank = [0; 16];
+        self.bank[13] = 0x0300_7F00;
         self.flags = 0;
         self.fiq_masked = true;
         self.irq_masked = true;
@@ -104,15 +106,15 @@ impl Arm7 {
         self.trace_count = 0;
     }
 
-    /// Cambio di modalita': in modalita' FIQ (0x11) i registri r8-r14 e
-    /// r13/r14 hanno un banco separato (ARMv4T), quindi il ritorno
-    /// all'eccezione deve scambiare i due banchi.
+    /// Cambio di modalita': in modalita' FIQ (0x11) i registri r8-r14 hanno un
+    /// banco separato (ARMv4T), mentre r0-r7 restano condivisi fra tutte le
+    /// modalita'.
     fn set_mode(&mut self, mode: u32) {
         let fiq = mode == 0x11;
         if fiq != (self.mode == 0x11) {
-            let current = self.r;
-            self.r = self.bank;
-            self.bank = current;
+            for reg in 8..15 {
+                std::mem::swap(&mut self.r[reg], &mut self.bank[reg]);
+            }
         }
         self.mode = mode;
     }
@@ -248,13 +250,9 @@ impl Arm7 {
     /// Il FIQ salta al vettore 0x1C e torna con r14.
     fn take_fiq(&mut self) {
         self.spsr = self.cpsr();
-        // Il FIQ porta il processore in modalita' FIQ: r8-r14, r13 e r14
-        // passano al banco FIQ (ARMv4T). Il banco FIQ all'avvio non e'
-        // definito: gli si da' lo stesso stack del reset, cosi' l'handler
-        // del driver del suono puo' pushare e poppare senza corrodere la
-        // wave memory.
+        // Il FIQ porta il processore in modalita' FIQ: r8-r14 passano al banco
+        // FIQ (ARMv4T), preservando SP_fiq gia' configurato.
         self.set_mode(0x11);
-        self.r[13] = 0x0300_7F00;
         self.r[14] = self.pc.wrapping_add(4);
         self.fiq_masked = true;
         self.pc = FIQ_VECTOR;
@@ -517,6 +515,7 @@ impl Arm7 {
     /// Trasferimento multiplo di registri.
     fn block_transfer(&mut self, insn: u32, mem: &mut Memory) {
         let rn = ((insn >> 16) & 0xF) as usize;
+        let pre = insn & 0x0100_0000 != 0;
         let up = insn & 0x0080_0000 != 0;
         let writeback = insn & 0x0020_0000 != 0;
         let load = insn & 0x0010_0000 != 0;
@@ -526,11 +525,13 @@ impl Arm7 {
         let list = insn & 0xFFFF;
         let count = list.count_ones();
         let base = self.r[rn];
-        let mut addr = if up {
-            base
-        } else {
-            base.wrapping_sub(4 * count)
+        let mut addr = match (up, pre) {
+            (true, false) => base,
+            (true, true) => base.wrapping_add(4),
+            (false, false) => base.wrapping_sub(4 * count).wrapping_add(4),
+            (false, true) => base.wrapping_sub(4 * count),
         };
+        let mut loaded_pc = None;
         for reg in 0..16 {
             if list & (1 << reg) == 0 {
                 continue;
@@ -538,10 +539,7 @@ impl Arm7 {
             if load {
                 let value = mem.arm7_read32(addr);
                 if reg == 15 {
-                    self.pc = value & !3;
-                    if restore {
-                        self.restore_cpsr(self.spsr);
-                    }
+                    loaded_pc = Some(value & !3);
                 } else {
                     self.r[reg] = value;
                 }
@@ -555,12 +553,18 @@ impl Arm7 {
             }
             addr = addr.wrapping_add(4);
         }
-        if writeback {
+        if writeback && !(load && (list & (1 << rn)) != 0) {
             self.r[rn] = if up {
                 base.wrapping_add(4 * count)
             } else {
                 base.wrapping_sub(4 * count)
             };
+        }
+        if let Some(next_pc) = loaded_pc {
+            self.pc = next_pc;
+            if restore {
+                self.restore_cpsr(self.spsr);
+            }
         }
     }
 
@@ -826,6 +830,64 @@ mod tests {
         arm7.step(&mut mem);
         assert_eq!(arm7.r[13], 0x0000_1234);
         assert_eq!(arm7.r[14], 0x0000_5678);
+    }
+
+    /// Il ritorno dal FIQ con LDMIA sp!, {pc}^ (S=1, W=1) deve aggiornare il
+    /// solo SP_fiq prima di cambiare banco: scrivere il writeback dopo
+    /// restore_cpsr corrompe SP_svc con lo stack del FIQ.
+    #[test]
+    fn ldm_fiq_return_writeback_preserves_svc_sp() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.r[13] = 0x0000_B000;
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+
+        // Enter FIQ at 0x1C.
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, FIQ_VECTOR);
+        // FIQ sets its own stack to 0x03AC, pushes return address 0x2000 at 0x03A8,
+        // and returns via LDMIA sp!, {pc}^ (0xE8FD_8000).
+        arm7.r[13] = 0x0000_03A8;
+        mem.arm7_write32(0x0000_03A8, 0x0000_2000);
+        mem.arm7_write32(FIQ_VECTOR, 0xE8FD_8000);
+        arm7.step(&mut mem);
+
+        assert_eq!(arm7.pc, 0x0000_2000);
+        assert!(!arm7.fiq_masked);
+        assert_eq!(arm7.r[13], 0x0000_B000, "SVC sp must not be clobbered by FIQ writeback");
+    }
+
+    #[test]
+    fn fiq_banks_only_r8_to_r14_and_shares_r0_to_r7() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        arm7.r[0] = 0x1111_2222;
+        arm7.r[8] = 0x8888_9999;
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[0], 0x1111_2222, "r0..r7 are shared across SVC and FIQ");
+        assert_ne!(arm7.r[8], 0x8888_9999, "r8..r14 are banked in FIQ");
+    }
+
+    #[test]
+    fn block_transfer_respects_pre_index_bit_for_ldmda() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        // LDMDA sp, {pc}^ (0xE85D_8000): P=0, U=0, S=1, W=0, L=1 -> reads [sp] directly.
+        arm7.fiq_masked = false;
+        mem.aica_regs.arm_interrupt = true;
+        arm7.step(&mut mem);
+        arm7.r[13] = 0x0000_0240;
+        mem.arm7_write32(0x0000_0240, 0x0000_1234);
+        mem.arm7_write32(FIQ_VECTOR, 0xE85D_8000);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.pc, 0x0000_1234);
     }
 
     /// Il FIQ dell'AICA deve portare l'ARM7 al vettore 0x1C.
