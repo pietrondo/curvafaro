@@ -102,6 +102,9 @@ fn main() {
     let mut watch: Option<u32> = None;
     let mut start = false;
     let mut start_after: Option<u64> = None;
+    let mut static_disasm: Option<String> = None;
+    let mut dumps_after: Vec<String> = Vec::new();
+    let mut print_state = false;
     let mut window_mode = false;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
@@ -126,6 +129,20 @@ fn main() {
             "--start-after" => {
                 start_after = args.get(i + 1).and_then(|v| v.parse().ok());
                 i += 2;
+            }
+            "--static-disasm" => {
+                static_disasm = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--dump-after" => {
+                if let Some(spec) = args.get(i + 1) {
+                    dumps_after.push(spec.clone());
+                }
+                i += 2;
+            }
+            "--state" => {
+                print_state = true;
+                i += 1;
             }
             "--window" => {
                 window_mode = true;
@@ -163,23 +180,50 @@ fn main() {
             stage_name(stage)
         );
     });
-    if let Some(spec) = std::env::var("DIAG_DISASM").ok() {
+    if let Some(spec) = static_disasm {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
             std::process::exit(1);
         };
+        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "64"));
+        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(64);
+        disasm(&mut g, addr, len);
+        for spec in &dumps {
+            let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "100"));
+            let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
+            dump_ram(&mut g, addr, len);
+        }
+        return;
+    }
+    let disasm_spec = std::env::var("DIAG_DISASM").ok();
+    let needs_post_run = print_state || !dumps_after.is_empty() || start_after.is_some();
+    if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_none()) {
+        let Ok(mut g) = game::Game::boot(&disc) else {
+            eprintln!("disco non aperto");
+            std::process::exit(1);
+        };
+        g.watch = watch;
         g.run(steps);
         // Piu' tratti separati da virgola: codice e chiamante nella stessa
         // esecuzione, per non pagare due boot.
         for part in spec.split(',') {
             let (addr_s, len_s) = part.trim().split_once(':').unwrap_or((part.trim(), "64"));
             let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
-            let len = u32::from_str_radix(len_s, 16).unwrap_or(64);
+            let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(64);
             disasm(&mut g, addr, len);
         }
+        for spec in &dumps {
+            let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "100"));
+            let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
+            dump_ram(&mut g, addr, len);
+        }
+        print_watch(&g);
         return;
     }
-    if !dumps.is_empty() {
+    if !dumps.is_empty() && !needs_post_run {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
             std::process::exit(1);
@@ -227,14 +271,15 @@ fn main() {
         }
         return;
     }
-    let Some(path) = frame else {
+    if frame.is_none() && !needs_post_run {
         boot::diagnostic(&disc, steps, watch, None, false, true, None, start, 0);
         return;
-    };
+    }
     let Ok(mut g) = game::Game::boot(&disc) else {
         eprintln!("disco non aperto");
         std::process::exit(1);
     };
+    g.watch = watch;
     if start {
         g.cpu.mem.pad.buttons |= 0x08;
     }
@@ -284,14 +329,52 @@ fn main() {
         g.cpu.mem.istext,
         g.cpu.mem.maple_dma_count
     );
+    println!(
+        "PVR display cfg=0x{:08x} addr1=0x{:08x} size=0x{:08x}",
+        g.cpu.mem.read32(0xA05F_8044),
+        g.cpu.mem.read32(0xA05F_8050),
+        g.cpu.mem.read32(0xA05F_805C)
+    );
+    if print_state {
+        println!("SH-4 registers: {:?}", g.cpu.r);
+        println!("SH-4 PR=0x{:08x} SR=0x{:08x} GBR=0x{:08x}", g.cpu.pr, g.cpu.sr, g.cpu.gbr);
+        println!(
+            "recent PCs: {}",
+            g.recent.iter().map(|pc| format!("0x{pc:08x}")).collect::<Vec<_>>().join(" ")
+        );
+    }
+    for spec in &dumps {
+        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "100"));
+        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
+        dump_ram(&mut g, addr, len);
+    }
+    for spec in &dumps_after {
+        let (addr_s, len_s) = spec.split_once(':').unwrap_or((spec.as_str(), "100"));
+        let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
+        dump_ram(&mut g, addr, len);
+    }
+    print_watch(&g);
     for ev in &g.bios.recent_gdrom {
         println!("  {ev}");
     }
-    match &g.frame {
-        Some(f) => match png::save(&path, f.width, f.height, &f.pixels) {
+    if let Some(spec) = disasm_spec.as_deref() {
+        // With --start-after, disassemble the same post-input guest state that
+        // the summary above describes, rather than doing a separate cold run.
+        for part in spec.split(',') {
+            let (addr_s, len_s) = part.trim().split_once(':').unwrap_or((part.trim(), "64"));
+            let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
+            let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(64);
+            disasm(&mut g, addr, len);
+        }
+    }
+    match (frame.as_deref(), &g.frame) {
+        (Some(path), Some(f)) => match png::save(path, f.width, f.height, &f.pixels) {
             Ok(()) => println!("frame salvato in {path} ({}x{})", f.width, f.height),
             Err(e) => eprintln!("frame non salvato: {e}"),
         },
-        None => println!("nessun frame del guest da salvare"),
+        (None, _) => println!("nessun frame richiesto"),
+        (Some(_), None) => println!("nessun frame del guest da salvare"),
     }
 }
