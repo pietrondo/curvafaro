@@ -109,6 +109,7 @@ fn main() {
     let mut static_xrefs: Option<String> = None;
     let mut dumps_after: Vec<String> = Vec::new();
     let mut print_state = false;
+    let mut ta_tail: Option<usize> = None;
     let mut window_mode = false;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
@@ -154,6 +155,18 @@ fn main() {
                 if let Some(spec) = args.get(i + 1) {
                     dumps_after.push(spec.clone());
                 }
+                i += 2;
+            }
+            "--ta-tail" => {
+                let Some(value) = args.get(i + 1) else {
+                    eprintln!("--ta-tail richiede un conteggio di pacchetti");
+                    std::process::exit(2);
+                };
+                let Ok(count) = value.parse() else {
+                    eprintln!("--ta-tail richiede un conteggio di pacchetti valido");
+                    std::process::exit(2);
+                };
+                ta_tail = Some(count);
                 i += 2;
             }
             "--state" => {
@@ -425,6 +438,27 @@ fn main() {
         let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
         let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(256);
         dump_ram(&mut g, addr, len);
+    }
+    if let Some(count) = ta_tail {
+        for (&base, packets) in &g.cpu.mem.ta_streams {
+            println!("TA stream base=0x{base:08x} packets={}", packets.len());
+            let first = packets.len().saturating_sub(count);
+            for (index, packet) in packets.iter().enumerate().skip(first) {
+                let words: [u32; 8] = std::array::from_fn(|word| {
+                    let offset = word * 4;
+                    u32::from_le_bytes([
+                        packet[offset],
+                        packet[offset + 1],
+                        packet[offset + 2],
+                        packet[offset + 3],
+                    ])
+                });
+                println!(
+                    "  packet[{index}] pcw=0x{:08x} words={:08x?}",
+                    words[0], words
+                );
+            }
+        }
     }
     print_watch(&g);
     for ev in &g.bios.recent_gdrom {
