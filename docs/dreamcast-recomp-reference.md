@@ -1,0 +1,46 @@
+# Dreamcast Recompilation Reference
+
+Use this note as a symptom-first map for future Sega GT recompilation debugging. The most useful immediate lead for the current black capture is to check the display blanking state and the bytes actually selected for scanout; the available checkpoint does not establish a root cause.
+
+## Quick take
+
+- Treat “rendered into a PVR framebuffer” and “displayed by scanout” as separate milestones. Blue Stinger’s runtime publishes a display frame at guest VBlank and handles host presentation separately.
+- In `segagt-2`, `display_frame` reads `FB_DISPLAY_CFG`, `FB_DISPLAY_SIZE`, and `FB_DISPLAY_ADDR1`, then reads guest VRAM. It returns `None` when config bit 0 is clear, but does not check `VO_CONTROL` blanking.
+- The captured 640×480 frame at 1.62B was all black while `FB_DISPLAY_CFG=0x00800005` (bit 0 set). The framebuffer bytes and `VO_CONTROL` value at that checkpoint have not been examined. A blanking or scanout-state mismatch is therefore a hypothesis, not a confirmed cause.
+
+## Verified project map
+
+| Project | Evidence-backed reference |
+|---|---|
+| Blue Stinger | Static SH-4-to-C++ recompilation with separate tool, runtime, and game layers; incremental comparison against the original in Flycast. Its scanout function reads framebuffer registers, handles interlace, and outputs black when framebuffer read is disabled or `VO_CONTROL` blanking is set. Guest VBlank notification and frame read/presentation are separate interfaces. [Project](https://github.com/DCRecomp/BlueStingerRecomp) · [PVR video source](https://raw.githubusercontent.com/DCRecomp/BlueStingerRecomp/master/runtime/pvr/pvr_video.cpp) · [header](https://raw.githubusercontent.com/DCRecomp/BlueStingerRecomp/master/runtime/pvr/pvr_video.h) |
+| Crazy Taxi 2 / CAB2 | README and changelog report a playable game and 99.8% of 2,865 functions translated. The project documents F5–F7 diagnostic toggles and F12 frame dumps/replay. It records texture-format/filter issues, trace-and-replay PVR renderer debugging, missed AICA key-ons from 32-bit writes, and a DSP reverb register decoding bug. [Repository](https://github.com/Thiago86/CAB2) · [changelog](https://github.com/Thiago86/CAB2/blob/main/docs/CHANGELOG.md) |
+| Street Fighter Alpha 3 | SH-4-to-C with native runtime and Vulkan rendering; documents exact region/revision/boot hash, executable and 111 character overlays, SDL3 input/audio, and setup validation before compilation. [Repository](https://github.com/irnutsmurt/Street-Alpha-3-Dreamcast-Recomp) |
+| dreamcomp | Framework layers include disc tooling, translator, runtime (Holly/PVR2 TA/SPG, AICA/ARM7, GD-ROM, Maple), Vulkan renderer, and port hooks. Its docs emphasize determinism, reports/screenshots, and pinned engine changes. [Repository](https://github.com/danielgomesvieira2000/dreamcomp) · [architecture](https://github.com/danielgomesvieira2000/dreamcomp/blob/main/docs/ARCHITECTURE.md) · [porting guide](https://github.com/danielgomesvieira2000/dreamcomp/blob/main/docs/PORTING-GUIDE.md) · [playbook](https://github.com/danielgomesvieira2000/dreamcomp/blob/main/docs/playbook/README.md) |
+| Other catalog examples | Frame Gride is described as dreamcomp-based, native SH-4/Vulkan, with render scaling and modem bypass ([page](https://recomplauncher.com/game/frame-gride-recomp)); Project Justice as SH-4-to-C++/Vulkan ([page](https://recomplauncher.com/game/projectjusticerecomp)); Spawn as dreamcomp ([page](https://recomplauncher.com/game/spawn-demon-recomp)); STILLBLEED/Illbleed ([page](https://recomplauncher.com/game/stillbleed)); Yuki no Hi/D2 ([page](https://recomplauncher.com/game/yuki-no-hi)); and E-R/Power Stone 1 & 2 ([page](https://recomplauncher.com/game/energy-rocks)). These are catalog leads, not equivalent evidence of implementation maturity. |
+
+The RecompLauncher catalog mixes platforms. Sega GT Online is an Original Xbox entry, not a Dreamcast reference ([page](https://recomplauncher.com/game/sega-gt-online-recomp)); Skies of Arcadia Legends is GameCube, not Dreamcast ([repository](https://github.com/ogdanimal/SkiesOfArcadiaLegends-Recomp)). Verify platform and target before borrowing a project as a technical analogue. Other relevant Dreamcast catalog entries include [Blue Stinger](https://recomplauncher.com/game/bluestingerrecomp), [Crazy Taxi 2](https://recomplauncher.com/game/cab2), and [SFA3](https://recomplauncher.com/game/street-alpha-3-dreamcast-recomp).
+
+## Reusable debugging methods
+
+1. **Record target identity first.** Preserve product, region/revision, boot hash, SDK/overlay facts, and the exact runtime/build checkpoint. Do not compare unlike revisions as if they were the same target.
+2. **Close translation and mapping gaps.** The dreamcomp porting guide recommends iterating reports until untranslated targets and unmapped accesses are zero; inspect PVR renders, AICA key-ons, GD-ROM sectors, and Maple polls.
+3. **Capture the whole path.** Record guest writes and register snapshots, framebuffer contents, guest VBlank publication, and host presentation. A successful render does not prove a visible scanout.
+4. **Use differential and replay evidence.** Blue Stinger compares incrementally with Flycast; CAB2 documents trace plus dump/replay for renderer issues. Keep a reproducible capture tied to its exact checkpoint.
+5. **Keep symptom-specific traps in view.** The dreamcomp playbook calls out AICA key-on handling for 32-bit channel writes, copied VBR exception stubs needing RAM relocations, and interpreter-versus-translator differential issues.
+
+## Immediate `segagt-2` application: black-frame hypothesis
+
+At the same capture checkpoint, inspect:
+
+- `FB_DISPLAY_CFG`, `FB_DISPLAY_SIZE`, and `FB_DISPLAY_ADDR1`, including computed base, stride, pixel format, and dimensions;
+- the selected guest VRAM range and a small set of decoded pixels, checking whether the bytes themselves are black or the decoder is reading the wrong range/format;
+- `VO_CONTROL` at `0xA05F_80E8`, especially its blanking bit (bit 3 per the Blue Stinger implementation);
+- guest VBlank/display publication separately from host presentation.
+
+The current local gate only checks bit 0 of `FB_DISPLAY_CFG`; the observed value `0x00800005` passes that gate. This does **not** show that scanout is unblanked, that the selected bytes are non-black, or that address/stride/format are correct. If `VO_CONTROL` indicates blanking, compare against the Blue Stinger behavior; if VRAM is black or the selected range is wrong, follow producer writes and buffer flips before changing display code. Do not label either result the cause until the checkpoint evidence is captured.
+
+Separate format caveat: local `display_frame` treats format 2 as one 32-bit pixel per word, while Blue Stinger treats format 2 as packed 24-bit RGB. The observed `0x00800005` selects format 1 (RGB565), so this mismatch does not explain that specific capture; verify format semantics before relying on format-2 output elsewhere.
+
+## Evidence limits and source links
+
+The project descriptions above are limited to the linked project pages, repositories, and documents supplied for this memo. Catalog presence is not independent validation of a port. The local code facts refer to `src/dc/pvr2.rs`; the black capture’s bytes and `VO_CONTROL` were not available for inspection in this research brief. Recheck upstream docs and local code when using this note later, and keep observation, inference, and unknowns distinct.
