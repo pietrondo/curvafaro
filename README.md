@@ -25,69 +25,45 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: the original binary runs, but its picture and input are not there yet
+## Status: the original binary renders authentic splash frames; menu and race are next
 
 ![Curvafaro: 3.995 Routine Rust in tabella, 49.000 Indirizzi SH-4 unici in tabella, 6 Trasferimenti DMA al TA](assets/progress.svg)
 
-**The original game does not reach its menu or a race yet.** The latest verified strict native
-boot runs a 120M-instruction ceiling with no AOT-missing stop. The channel-2 TA handler is now
-boot-verified: the guest's transfer is dispatched to the tile accelerator (6 transfers, 12
-queued 32-byte packets) and the guest writes STARTRENDER, the render trigger Flycast also
-records. No authentic framebuffer, menu, or Start response has been verified yet. The run now
-waits on data the runtime does not deliver: the guest's sector reads (GD-ROM command `0x11`,
-DMAREAD) are served for the PVD and the root directory, while the version query it issues next
-(command `0x28`, GET_VERS in the KallistiOS command table) has no payload in the runtime; the
-guest ends up polling the `0xA05F7000` register page.
+**The original game renders authentic 640×480 PowerVR2 splash frames, but does not reach its
+menu or a race yet.** With SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`), 32/64-bit VRAM
+interleaving, the `area0()` routing fix, the `FMOV.D`/`XD` bank fix, and the software PVR2 TA
+rasterizer in place, the optimized `diag` build advances cleanly through the real Dreamcast boot
+sequence:
+
+- **350M–700M instructions**: `Presented by SEGA®` (640×480, `frame=178`, `render=77`, `polys=9`, `tris=16`, `textures=2`, `bad=0`)
+- **1.2B instructions**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=140`, `polys=8`, `tris=12`, `textures=4`, `SQ=4610`, `bad=0`)
+- **2.0B instructions (`--start-after 1250000000`)**: exits the splash loop into main game code (`PC 0x8C143B9C`, `frame=503`, `render=317`, `SQ=5507`, `TA dma=801 pkgs=7109`, `unmapped=37641`, fade-to-black transition)
 
 | Step | State | Evidence |
 | --- | --- | --- |
 | Reads your copy (`.nrg`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000`, 1,956,804 bytes |
-| Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions in 4,415 local modules; bounded BRAF tables and hash-bound callback entries are represented |
-| Runs the recompiled program | partial | Strict PAL boot runs a 120M instruction ceiling to the end (120,000,001 total) at PC 0x8C1B1BE8; the channel-2 TA transfer is dispatched (6 transfers, 12 queued packets) and STARTRENDER is written; no presented frame verified |
-| Reads the disc from the original code | partial | GD-ROM command `0x11`: PVD at FAD `0x32185` and root directory at `0x3218C` read into RAM; command `0x28` (sector read) is refused, so the guest spins on the drive registers (952,542 reads of `0xA05F7000` in the 120M run) |
-| Controller (Maple bus) | partial | register-level Maple DMA and a standard controller reply are implemented; the original sets the bus up but never starts a transfer, so no input reaches it yet |
-| Reaches the menu / a race (original binary) | **blocked** | 120M-instruction strict boot completes its budget without a menu or verified original framebuffer; the guest is waiting for GD-ROM data that the runtime does not deliver |
+| Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions in 4,415 local modules; rebuild needed to pick up `Op::Pref` |
+| Runs the recompiled program | partial | `diag` (interpreter) reaches 2.0B instructions cleanly past both splash screens; `segagt` native AOT still needs `--prepare` regeneration + rebuild (`pietr-uuew.5`) |
+| Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
+| PVR2 / TA software rasterizer | partial | 32/64-bit VRAM interleaving (`vram32_offset`), CH2 texture DMA (`0x1100_0000`), SH-4 Store Queues, double-buffered TA streams, twiddled/VQ/palette decode, alpha test/blend — renders `Presented by SEGA®` and `MPEG Sofdec` cleanly (`bad=0`) |
+| ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with CPSR/FIQ banking, AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
+| Controller (Maple bus) | partial | active-low controller reply fixed (no forced soft-reset); live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
+| Reaches the menu / a race (original binary) | **in progress** | exits splash loop at 2.0B (`PC 0x8C143B9C`); diagnosing the new unmapped accesses (`37,641`) between 1.2B and 2.0B |
 | Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
-| Audio, saves | unverified | depends on the steps above |
+| Host audio, VMU saves | unverified | depends on the steps above |
 
-The program runs the original `1ST_READ.BIN`; the window shows the live state of that
-binary (instructions, PC, video frame, disc reads, BIOS calls) with a clear note that the
-original menu and race cannot be shown yet. There is no Godot remake. The practice race is
-a declared fallback for the core loop: it is not the original code path, and it is the only
-thing the start-up does not run.
+Unit tests: `cargo test --bin diag` passes **157/157** (0 failures).
 
-Latest strict native checkpoint (PAL EU, boot file SHA-256
-`8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`): the isolated `boot-test`
-build ran strict `--native --hw` with a 120,000,000-instruction ceiling and completed the budget
-at 120,000,001 instructions, PC `0x8C1B1BE8`, PR `0x8C1945BE`, SR `0x400000F0`, with no
-AOT-missing stop. The channel-2 TA handler is boot-verified: 6 transfers, 12 queued 32-byte
-packets, and the guest writes STARTRENDER (`0xFFFFFFFF`) at `0xA05F8014`, the render trigger
-Flycast also records. No presented frame is verified: a STARTRENDER write is not a rendered
-frame, and presentation is still not tracked.
-
-Two AOT discovery defects were fixed to get here, both with regression tests in
-`src/sh4/discover.rs`. The first dropped every pending literal target after a call, although
-the SH-4 ABI keeps R8-R14 callee-saved; the second classified only part of the opcode set, so
-an immediate compare such as `CMP/EQ #imm` discarded the pending target as well. With both
-fixed, the runtime render callback at `0x8C1942EC` -- reached through a literal in R11 across a
-compare and a branch -- is translated.
-
-The next blocker is the GD-ROM: command `0x28` (sector read) is refused -- the BIOS log
-shows `GDROM_SEND_COMMAND id=2 codice=0x28 parametri=0x8c00f354` followed by `GDROM 0x28 payload
-unsupported; destination left untouched` -- so the guest polls the GD-ROM registers
-(`0xA05F7000`, 952,542 reads) and a second GD-ROM window (`0xA05F6000`, 252,480 reads) waiting
-for data that never arrives. Build output and traces stay local and are not part of this
-repository.
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
 
 **Cosa manca al rilascio**
 
-1. Presentare il primo fotogramma originale e rendere utilizzabile il menu.
-2. Completare una gara e verificare grafica, audio e comandi rispetto all'originale.
-3. Verificare la progressione, i salvataggi e l'installazione da zero su Windows e Linux.
+1. Diagnosticare gli accessi hardware emersi oltre 1.2B e raggiungere schermata titolo / `PRESS START` / menu / prima gara.
+2. Rigenerare e ricompilare il modulo AOT nativo `segagt` (`--prepare` con supporto `Op::Pref`).
+3. Verificare grafica, audio host, comandi, progressione, salvataggi VMU e installazione pulita su Windows e Linux.
 
-Una data di rilascio non è ancora stimabile: il boot non ha raggiunto il menu.
+Una data di rilascio non è ancora stimabile: il boot ha superato gli splash ma non ha ancora raggiunto il menu.
 
 ## Your copy
 
@@ -139,9 +115,28 @@ Linux:
 ./target/release/segagt --screenshot shots/now.png --self-test shots/self-test.json
 ```
 
-For repeated local native boot tests, use `cargo build --profile boot-test`. It
+For the fast local test loop (interpreter + PVR2 software rasterizer, ~5s build, no `src/gen/` recompile):
+
+```powershell
+cargo test --bin diag
+cargo build --bin diag --release
+.\target\release\diag.exe --disc "C:\path\to\Sega GT.nrg" --window
+```
+
+Keyboard → Dreamcast Maple controls in `--window` (and interactive `segagt`):
+- `Enter`: START · `Z`/`Space`: A · `X`/`Backspace`: B · `A`: X · `S`: Y
+- Arrow keys: D-pad / steering · `W`/`Right Shift`: right trigger (gas) · `Q`/`Left Shift`: left trigger (brake) · `Esc`: quit
+
+Quick headless frame capture:
+
+```powershell
+.\target\release\diag.exe --disc "C:\path\to\Sega GT.nrg" --boot 1200000000 --frame shots\sofdec.png
+.\target\release\diag.exe --disc "C:\path\to\Sega GT.nrg" --boot 2000000000 --start-after 1250000000 --frame shots\after-start.png
+```
+
+For repeated local native AOT boot tests, use `cargo build --profile boot-test`. It
 keeps the release runtime checks, skips optimization, and caches unchanged work.
-The executable is in `target/boot-test/`. The first build can still take time.
+The executable is in `target/boot-test/`. The first build compiles `src/gen/` and takes longer.
 Use the release build for packaging and final validation.
 
 The copy is found through `SEGAGT_DISC`, then in the current folder, then in your home
@@ -157,7 +152,8 @@ and no game file is ever copied into the project.
 | `--mechanics` | read the game's options, tables and constants off the disc |
 | `--prepare [--max N]` | translate the SH-4 code into `src/gen/` (then `cargo build --release`) |
 | `--setup` | headless preparation for RecompLauncher: verify the copy, record it under `RECOMPLAUNCHER_DATA`, compile nothing |
-| `--boot <N> [--native]` | diagnostic boot up to N instructions: TA counters and render request, without presenting video |
+| `--window` (`diag` only) | open an interactive Win32 window (960×720) with live keyboard→Maple controls |
+| `--boot <N> [--native] [--start \| --start-after M] [--frame f]` | diagnostic boot up to N instructions; optional START press and PNG frame capture |
 | `--trace <N> --every M --trace-out f` | regression trace (PC, registers, RAM, frames) |
 | `--check-trace f` | compare against a reference from the same copy |
 | `--audit-release [dir]` | pre-publication check: allowed files and git history |
@@ -270,22 +266,18 @@ flow is adapted, not assumed.
   launcher the path is passed for you.
 - **`--prepare` says to run cargo.** That is expected: the developer step writes Rust
   modules, then you compile them. Players use `--setup`, which does not compile.
-- **No original frame yet.** The latest strict boot ran a 120M-instruction ceiling without an
-  AOT-missing stop, dispatched the channel-2 TA transfer and recorded the guest's STARTRENDER
-  write. PowerVR2 rendering and end-to-end controller input remain unverified, and the guest is
-  still waiting for GD-ROM data the runtime does not deliver.
+- **Black frame around 200M or 2.0B.** Expected on transitions: `Presented by SEGA®` appears around 350M–700M, `MPEG Sofdec` around 1.2B, and the splash loop exits into a fade-to-black transition near 2.0B. Use `--window` or capture past the transition to inspect subsequent screens.
 - **No window on Linux.** Known: the Linux backend draws offscreen only; the other
   commands work and `--screenshot` writes the frame.
 
 ## Limits
 
-- The original binary does not reach its menu or a race yet. PVR output and end-to-end
-  controller input are not verified; the latest strict boot is budget-limited and ends waiting
-  for GD-ROM data. The program is a work in progress, not yet a playable game.
+- The original binary renders splash screens (`Presented by SEGA®`, `MPEG Sofdec`) and exits into main game code at 2.0B, but does not reach its menu or a race yet.
+- The native AOT `segagt` binary has not yet been regenerated/rebuilt after adding `Op::Pref` for Store Queues.
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
 - One revision is verified; `.iso` is untested; all other disc formats are unsupported.
-- Audio and saves are not implemented or not verified.
+- Host audio output and VMU saves are not implemented or not verified.
 - The launcher integration is prepared but unproven until the checklist above passes.
 
 ## Pubblicazione
