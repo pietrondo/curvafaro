@@ -95,6 +95,22 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
         .or_else(|| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone()))
 }
 
+fn arg_values(args: &[String], name: &str) -> Vec<String> {
+    let prefix = format!("{name}=");
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(val) = args[i].strip_prefix(&prefix) {
+            out.push(val.to_owned());
+        } else if args[i] == name && i + 1 < args.len() {
+            out.push(args[i + 1].clone());
+            i += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
 fn self_test_failure_json(detail: &str) -> String {
     let detail = detail.replace('\\', "\\\\").replace('"', "'").replace('\n', " ");
     format!(
@@ -1453,7 +1469,24 @@ fn main() {
                 u32::from_str_radix(len.trim_start_matches("0x"), 16).ok()?,
             ))
         });
-        boot::diagnostic(&disc, n, watch, dump, args.iter().any(|a| a == "--native"), args.iter().any(|a| a == "--hw"), arg_value(&args, "--bp").and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok()), args.iter().any(|a| a == "--start"), arg_value(&args, "--buttons").and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok()).unwrap_or(0));
+        let start_after: Vec<u64> = arg_values(&args, "--start-after")
+            .into_iter()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let frame = arg_value(&args, "--frame");
+        boot::diagnostic(
+            &disc,
+            n,
+            watch,
+            dump,
+            args.iter().any(|a| a == "--native"),
+            args.iter().any(|a| a == "--hw"),
+            arg_value(&args, "--bp").and_then(|w| u32::from_str_radix(w.trim_start_matches("0x"), 16).ok()),
+            args.iter().any(|a| a == "--start"),
+            arg_value(&args, "--buttons").and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
+            &start_after,
+            frame.as_deref(),
+        );
         return;
     }
     let seeds = arg_value(&args, "--functions");

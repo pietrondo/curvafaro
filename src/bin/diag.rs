@@ -351,7 +351,12 @@ fn main() {
             eprintln!("disco non aperto");
             std::process::exit(1);
         };
-        let Some(w) = win::Window::open("Curvafaro - Sega GT", 960, 720, false) else {
+        let (win_w, win_h) = match std::env::var("SEGAGT_RESOLUTION").ok().as_deref() {
+            Some("640x480") => (640, 480),
+            Some("1280x720") => (1280, 720),
+            _ => (960, 720),
+        };
+        let Some(w) = win::Window::open("Curvafaro - Sega GT", win_w, win_h, false) else {
             eprintln!("finestra non creata");
             std::process::exit(1);
         };
@@ -379,7 +384,7 @@ fn main() {
         return;
     }
     if frame.is_none() && !needs_post_run {
-        boot::diagnostic(&disc, steps, watch, None, false, true, None, start, 0);
+        boot::diagnostic(&disc, steps, watch, None, false, true, None, start, 0, &start_after, None);
         return;
     }
     let Ok(mut g) = game::Game::boot(&disc) else {

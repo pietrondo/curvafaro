@@ -48,6 +48,8 @@ pub fn diagnostic(
     bp: Option<u32>,
     start: bool,
     buttons: u16,
+    start_after: &[u64],
+    frame_path: Option<&str>,
 ) {
     if let Ok(program) = verify::load(disc_path) {
         println!("copia: {} ({})", program.revision, program.sha256);
@@ -69,13 +71,60 @@ pub fn diagnostic(
         pad |= 0x08;
     }
     g.cpu.mem.pad.buttons |= pad;
-    if native {
-        g.run_native(max_steps);
+    let run_chunk = |game: &mut game::Game, chunk: u64| {
+        if native {
+            game.run_native(chunk);
+        } else {
+            game.run(chunk);
+        }
+    };
+    if !start_after.is_empty() {
+        let mut sorted = start_after.to_vec();
+        sorted.sort_unstable();
+        let mut done = 0u64;
+        for at in sorted {
+            if g.stopped.is_some() || done >= max_steps {
+                break;
+            }
+            let target = at.min(max_steps);
+            if target > done {
+                run_chunk(&mut g, target - done);
+                done = target;
+            }
+            if done < max_steps && g.stopped.is_none() {
+                let pulse = 15_000_000u64.min(max_steps - done);
+                g.cpu.mem.pad.buttons |= 0x08;
+                run_chunk(&mut g, pulse);
+                g.cpu.mem.pad.buttons &= !0x08;
+                done += pulse;
+            }
+        }
+        if done < max_steps && g.stopped.is_none() {
+            run_chunk(&mut g, max_steps - done);
+        }
     } else {
-        g.run(max_steps);
+        run_chunk(&mut g, max_steps);
     }
     for line in g.status_lines() {
         println!("{line}");
+    }
+    println!(
+        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={}",
+        g.bios.gdrom_reads,
+        g.bios.gdrom_sectors,
+        g.bios.gdrom_cmd_counts,
+        g.bios.gdrom_r7_counts,
+        g.cpu.mem.aica_irq_count,
+        g.cpu.mem.istext,
+        g.cpu.mem.maple_dma_count,
+    );
+    match (frame_path, &g.frame) {
+        (Some(path), Some(f)) => match crate::png::save(path, f.width, f.height, &f.pixels) {
+            Ok(()) => println!("frame salvato in {path} ({}x{})", f.width, f.height),
+            Err(e) => eprintln!("frame non salvato: {e}"),
+        },
+        (Some(_), None) => println!("nessun frame del guest da salvare"),
+        (None, _) => {}
     }
     println!(
         "{}",
