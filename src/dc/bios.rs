@@ -46,10 +46,23 @@ pub struct Bios {
     pub system_reset: bool,
 }
 
+const FLASH_PARTS: [(u32, u32); 5] = [
+    (0x1A000, 0x2000),
+    (0x18000, 0x2000),
+    (0x1C000, 0x4000),
+    (0x10000, 0x8000),
+    (0x00000, 0x10000),
+];
+const MAX_READ_SECTORS: u32 = 8192;
+
 impl Bios {
     pub fn new() -> Bios {
+        let mut flash = vec![0xFF; 128 * 1024];
+        // EU PAL factory record (matching bwalsh321/dc-recomp src/machine/bios.cpp:128-132).
+        flash[0x1A000..0x1A010].copy_from_slice(b"00211Dreamcast  ");
+        flash[0x1A056..0x1A05E].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0]);
         Bios {
-            flash: vec![0xFF; 128 * 1024],
+            flash,
             requests: Vec::new(),
             next_id: 1,
             handlers: [0; 8],
@@ -119,7 +132,11 @@ impl Bios {
         match r7 {
             0 => {
                 // SYSINFO_INIT: prepara i dati di sistema in 8C000068-8C00007F
-                for i in 0..6u32 {
+                // copiando l'ID di 8 byte dalla FlashROM (offset 0x1A056).
+                for i in 0..8usize {
+                    cpu.mem.write8(0x8C00_0068 + i as u32, self.flash[0x1A056 + i]);
+                }
+                for i in 2..6u32 {
                     cpu.mem.write32(0x8C00_0068 + i * 4, 0);
                 }
                 cpu.r[0] = 0;
@@ -150,27 +167,31 @@ impl Bios {
         match r7 {
             0 => {
                 // FLASHROM_INFO: r4 = partizione, r5 = due interi (offset, dimensione)
-                let part = cpu.r[4];
+                let part = cpu.r[4] as usize;
                 let out = cpu.r[5];
-                if part <= 4 {
-                    cpu.mem.write32(out, part * 0x1_0000);
-                    cpu.mem.write32(out + 4, 0x1_0000);
+                if let Some(&(off, size)) = FLASH_PARTS.get(part) {
+                    cpu.mem.write32(out, off);
+                    cpu.mem.write32(out + 4, size);
                     cpu.r[0] = 0;
                 } else {
                     cpu.r[0] = 0xFFFF_FFFF;
                 }
             }
             1 => {
-                // FLASHROM_READ: r4 = posizione, r5 = destinazione, r6 = byte
+                // FLASHROM_READ: r4 = posizione, r5 = destinazione, r6 = byte.
+                // 0 = successo (bwalsh321/dc-recomp src/machine/bios.cpp:213-215):
+                // qualsiasi altro valore induce il gioco a cancellare e riscrivere la partizione.
                 let start = cpu.r[4] as usize;
                 let dst = cpu.r[5];
                 let len = cpu.r[6] as usize;
-                let mut done = 0usize;
-                while done < len && start + done < self.flash.len() {
-                    cpu.mem.write8(dst + done as u32, self.flash[start + done]);
-                    done += 1;
+                if start.saturating_add(len) <= self.flash.len() {
+                    for i in 0..len {
+                        cpu.mem.write8(dst.wrapping_add(i as u32), self.flash[start + i]);
+                    }
+                    cpu.r[0] = 0;
+                } else {
+                    cpu.r[0] = 0xFFFF_FFFF;
                 }
-                cpu.r[0] = done as u32;
             }
             2 => {
                 // FLASHROM_WRITE: r4 = posizione, r5 = origine, r6 = byte
@@ -188,13 +209,13 @@ impl Bios {
             }
             3 => {
                 // FLASHROM_DELETE: r4 = inizio partizione
-                let start = cpu.r[4] as usize;
-                for i in 0..0x1_0000usize {
-                    if start + i < self.flash.len() {
-                        self.flash[start + i] = 0xFF;
-                    }
+                let start = cpu.r[4];
+                if let Some(&(off, size)) = FLASH_PARTS.iter().find(|&&(o, _)| o == start) {
+                    self.flash[off as usize..(off + size) as usize].fill(0xFF);
+                    cpu.r[0] = 0;
+                } else {
+                    cpu.r[0] = 0xFFFF_FFFF;
                 }
-                cpu.r[0] = 0;
             }
             _ => {
                 self.note(format!("FLASHROM non implementata: r7={r7}"));
@@ -361,7 +382,7 @@ impl Bios {
             // Lettura di settori PIO (0x10) e DMA (0x11): FAD, quanti, destinazione.
             0x10 | 0x11 => {
                 let fad = words[0];
-                let count = words[1].min(256);
+                let count = words[1].min(MAX_READ_SECTORS);
                 let dest = words[2];
                 if fad < 150 {
                     self.note(format!("GDROM READ: FAD non valido 0x{fad:08x}"));
@@ -453,5 +474,69 @@ mod tests {
         bios.gdrom(&mut cpu, &mut disc, 1);
         assert_eq!(cpu.r[0], 2);
         assert_eq!(cpu.mem.read32(status_out + 8), 28);
+    }
+
+    #[test]
+    fn flashrom_info_and_read_return_zero_on_success_and_real_partitions() {
+        let mut cpu = Cpu::new();
+        let mut bios = Bios::new();
+        let out = 0x8C00_F000;
+        let expected_parts = [
+            (0x1A000u32, 0x2000u32),
+            (0x18000u32, 0x2000u32),
+            (0x1C000u32, 0x4000u32),
+            (0x10000u32, 0x8000u32),
+            (0x00000u32, 0x10000u32),
+        ];
+        for (part, &(off, size)) in expected_parts.iter().enumerate() {
+            cpu.r[4] = part as u32;
+            cpu.r[5] = out;
+            cpu.r[7] = 0; // FLASHROM_INFO
+            bios.flashrom(&mut cpu);
+            assert_eq!(cpu.r[0], 0);
+            assert_eq!(cpu.mem.read32(out), off);
+            assert_eq!(cpu.mem.read32(out + 4), size);
+        }
+        cpu.r[4] = 5;
+        cpu.r[7] = 0;
+        bios.flashrom(&mut cpu);
+        assert_eq!(cpu.r[0], 0xFFFF_FFFF);
+
+        // FLASHROM_READ factory record at 0x1A000 returns 0 on success.
+        let dst = 0x8C00_F100;
+        cpu.r[4] = 0x1A000;
+        cpu.r[5] = dst;
+        cpu.r[6] = 16;
+        cpu.r[7] = 1;
+        bios.flashrom(&mut cpu);
+        assert_eq!(cpu.r[0], 0);
+        let read_back: Vec<u8> = (0..16).map(|i| cpu.mem.read8(dst + i)).collect();
+        assert_eq!(&read_back, b"00211Dreamcast  ");
+
+        // Out-of-bounds read returns -1.
+        cpu.r[4] = 0x1FFF0;
+        cpu.r[5] = dst;
+        cpu.r[6] = 64;
+        cpu.r[7] = 1;
+        bios.flashrom(&mut cpu);
+        assert_eq!(cpu.r[0], 0xFFFF_FFFF);
+
+        // FLASHROM_DELETE only accepts real partition bases.
+        cpu.r[4] = 0x12345;
+        cpu.r[7] = 3;
+        bios.flashrom(&mut cpu);
+        assert_eq!(cpu.r[0], 0xFFFF_FFFF);
+
+        cpu.r[4] = 0x1A000;
+        cpu.r[7] = 3;
+        bios.flashrom(&mut cpu);
+        assert_eq!(cpu.r[0], 0);
+        assert_eq!(bios.flash[0x1A000], 0xFF);
+    }
+
+    #[test]
+    fn gdrom_read_cap_covers_large_sega_gt_reads() {
+        assert_eq!(MAX_READ_SECTORS, 8192);
+        assert!(MAX_READ_SECTORS > 0x2a6);
     }
 }
