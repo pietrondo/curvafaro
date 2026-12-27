@@ -124,7 +124,7 @@ fn main() {
     let mut dumps: Vec<String> = Vec::new();
     let mut watch: Option<u32> = None;
     let mut start = false;
-    let mut start_after: Option<u64> = None;
+    let mut start_after: Vec<u64> = Vec::new();
     let mut static_disasm: Option<String> = None;
     let mut static_xrefs: Option<String> = None;
     let mut dumps_after: Vec<String> = Vec::new();
@@ -152,7 +152,9 @@ fn main() {
                 i += 1;
             }
             "--start-after" => {
-                start_after = args.get(i + 1).and_then(|v| v.parse().ok());
+                if let Some(at) = args.get(i + 1).and_then(|v| v.parse().ok()) {
+                    start_after.push(at);
+                }
                 i += 2;
             }
             "--static-disasm" => {
@@ -303,8 +305,8 @@ fn main() {
     }
     let disasm_spec = std::env::var("DIAG_DISASM").ok();
     let needs_post_run =
-        print_state || !dumps_after.is_empty() || start_after.is_some() || ta_tail.is_some();
-    if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_none()) {
+        print_state || !dumps_after.is_empty() || !start_after.is_empty() || ta_tail.is_some();
+    if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_empty()) {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
             std::process::exit(1);
@@ -388,18 +390,28 @@ fn main() {
     if start {
         g.cpu.mem.pad.buttons |= 0x08;
     }
-    if let Some(at) = start_after {
-        let first = at.min(steps);
-        g.run(first);
-        if steps > first && g.stopped.is_none() {
-            let pulse = 15_000_000u64.min(steps - first);
-            g.cpu.mem.pad.buttons |= 0x08;
-            g.run(pulse);
-            g.cpu.mem.pad.buttons &= !0x08;
-            let rem = steps - first - pulse;
-            if rem > 0 && g.stopped.is_none() {
-                g.run(rem);
+    if !start_after.is_empty() {
+        start_after.sort_unstable();
+        let mut done = 0u64;
+        for at in start_after {
+            if g.stopped.is_some() || done >= steps {
+                break;
             }
+            let target = at.min(steps);
+            if target > done {
+                g.run(target - done);
+                done = target;
+            }
+            if done < steps && g.stopped.is_none() {
+                let pulse = 15_000_000u64.min(steps - done);
+                g.cpu.mem.pad.buttons |= 0x08;
+                g.run(pulse);
+                g.cpu.mem.pad.buttons &= !0x08;
+                done += pulse;
+            }
+        }
+        if done < steps && g.stopped.is_none() {
+            g.run(steps - done);
         }
     } else {
         g.run(steps);

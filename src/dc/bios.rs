@@ -437,6 +437,37 @@ impl Bios {
                 self.note(msg);
                 read_sectors * 2048
             }
+            // GDCC_GETTOC2 (0x13): writes 102 native LE 32-bit TOC entries
+            // (99 tracks + first + last + leadout), matching Flycast
+            // core/reios/gdrom_hle.cpp:GDROM_HLE_ReadTOC (GPL-2.0).
+            0x13 => {
+                let dest = words[1];
+                let disc_toc = disc.toc();
+                let mut toc = [0xFFFF_FFFFu32; 102];
+                for track in &disc_toc.tracks {
+                    if (1..=99).contains(&track.number) {
+                        let attr = ((track.ctrl as u32) << 4) | 1;
+                        toc[(track.number - 1) as usize] =
+                            (attr << 24) | (track.start_fad & 0x00FF_FFFF);
+                    }
+                }
+                if let (Some(first), Some(last)) = (disc_toc.tracks.first(), disc_toc.tracks.last()) {
+                    let first_attr = ((first.ctrl as u32) << 4) | 1;
+                    let last_attr = ((last.ctrl as u32) << 4) | 1;
+                    toc[99] = (first_attr << 24) | ((first.number as u32) << 16);
+                    toc[100] = (last_attr << 24) | ((last.number as u32) << 16);
+                    toc[101] = (last_attr << 24) | (disc_toc.leadout_fad & 0x00FF_FFFF);
+                }
+                for (i, &word) in toc.iter().enumerate() {
+                    cpu.mem.write32(dest.wrapping_add((i as u32) * 4), word);
+                }
+                self.note(format!(
+                    "GDROM GETTOC2 (0x13) area={} tracks={} -> 0x{dest:08x}",
+                    words[0],
+                    disc_toc.tracks.len()
+                ));
+                (toc.len() * 4) as u32
+            }
             // TOC and session information: this copy's geometry is known.
             0x18 => {
                 self.note(format!("GDROM comando 0x{code:02x} accettato"));
@@ -560,6 +591,48 @@ mod tests {
         bios.flashrom(&mut cpu);
         assert_eq!(cpu.r[0], 0);
         assert_eq!(bios.flash[0x1A000], 0xFF);
+    }
+
+    #[test]
+    fn gdrom_gettoc2_populates_102_word_toc_and_reports_408_bytes() {
+        let disc_path = std::env::temp_dir().join(format!("segagt-gettoc2-{}.nrg", std::process::id()));
+        std::fs::write(&disc_path, []).unwrap();
+        let mut disc = Disc::open(disc_path.to_str().unwrap()).unwrap();
+        let mut cpu = Cpu::new();
+        let mut bios = Bios::new();
+        let params = 0x8C00_F000;
+        let dest = 0x8C00_F100;
+        let status_out = 0x8C00_F300;
+        cpu.mem.write32(params, 0); // area 0
+        cpu.mem.write32(params + 4, dest);
+
+        cpu.r[4] = 0x13; // GDCC_GETTOC2
+        cpu.r[5] = params;
+        bios.gdrom(&mut cpu, &mut disc, 0);
+        let req_id = cpu.r[0];
+        bios.gdrom(&mut cpu, &mut disc, 2);
+
+        let _ = std::fs::remove_file(&disc_path);
+
+        // First track entry must have valid FAD >= 150 and ADR=1.
+        let track1 = cpu.mem.read32(dest);
+        assert_eq!((track1 >> 24) & 0xF, 1);
+        assert!(track1 & 0x00FF_FFFF >= 150);
+        // Unused track slot must be 0xFFFF_FFFF.
+        assert_eq!(cpu.mem.read32(dest + 50 * 4), 0xFFFF_FFFF);
+        // First/last track entries (99, 100) and leadout (101) must be populated.
+        let first_info = cpu.mem.read32(dest + 99 * 4);
+        let last_info = cpu.mem.read32(dest + 100 * 4);
+        let leadout = cpu.mem.read32(dest + 101 * 4);
+        assert_eq!((first_info >> 16) & 0xFF, 1);
+        assert!(((last_info >> 16) & 0xFF) >= 1);
+        assert!(leadout & 0x00FF_FFFF > (track1 & 0x00FF_FFFF));
+
+        cpu.r[4] = req_id;
+        cpu.r[5] = status_out;
+        bios.gdrom(&mut cpu, &mut disc, 1);
+        assert_eq!(cpu.r[0], 2);
+        assert_eq!(cpu.mem.read32(status_out + 8), 408);
     }
 
     #[test]
