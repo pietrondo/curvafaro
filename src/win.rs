@@ -10,10 +10,13 @@ pub type Hdc = *mut c_void;
 pub type Hinstance = *mut c_void;
 
 const WS_POPUP: u32 = 0x8000_0000;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 const SW_SHOWNOACTIVATE: i32 = 4;
+const SW_SHOW: i32 = 5;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOACTIVATE: u32 = 0x0010;
@@ -47,6 +50,14 @@ struct Msg {
     lparam: isize,
     time: u32,
     pt: [i32; 2],
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 #[repr(C)]
@@ -100,6 +111,7 @@ extern "system" {
     fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
     fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -144,8 +156,63 @@ pub fn key_down(key: i32) -> bool {
     unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
 }
 
+/// Maps Windows keyboard state onto Dreamcast Maple controller bits
+/// (verified against `flyinghead/flycast/core/input/gamepad.h`, GPL-2.0).
+pub fn poll_pad_from_keyboard(pad: &mut crate::dc::mem::Pad) {
+    let mut buttons: u16 = 0;
+    if key_down(0x0D) {
+        buttons |= 0x0008; // Enter -> START
+    }
+    if key_down(0x5A) || key_down(0x20) {
+        buttons |= 0x0004; // Z / Space -> A
+    }
+    if key_down(0x58) || key_down(0x08) {
+        buttons |= 0x0002; // X / Backspace -> B
+    }
+    if key_down(0x41) {
+        buttons |= 0x0400; // A -> X
+    }
+    if key_down(0x53) {
+        buttons |= 0x0200; // S -> Y
+    }
+    let up = key_down(0x26);
+    let down = key_down(0x28);
+    let left = key_down(0x25);
+    let right = key_down(0x27);
+    if up {
+        buttons |= 0x0010;
+    }
+    if down {
+        buttons |= 0x0020;
+    }
+    if left {
+        buttons |= 0x0040;
+    }
+    if right {
+        buttons |= 0x0080;
+    }
+    pad.buttons = buttons;
+    pad.joy_x = if left && !right {
+        0
+    } else if right && !left {
+        255
+    } else {
+        128
+    };
+    pad.joy_y = if up && !down {
+        0
+    } else if down && !up {
+        255
+    } else {
+        128
+    };
+    pad.right_trigger = if key_down(0x57) || key_down(0xA1) { 255 } else { 0 };
+    pad.left_trigger = if key_down(0x51) || key_down(0xA0) { 255 } else { 0 };
+    pad.connected = true;
+}
+
 impl Window {
-    /// Apre la finestra senza attivarla e la mette in fondo allo stack.
+    /// Apre la finestra; se `background` è true non ruba il focus.
     pub fn open(title: &str, width: i32, height: i32, background: bool) -> Option<Window> {
         unsafe {
             let instance = GetModuleHandleW(null_mut());
@@ -166,18 +233,18 @@ impl Window {
             };
             RegisterClassExW(&wc);
             let title_w = wide(title);
-            let ex = if background {
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            let (ex, style, x, y, show_cmd) = if background {
+                (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, WS_POPUP | WS_VISIBLE, 0, 0, SW_SHOWNOACTIVATE)
             } else {
-                0
+                (0, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, SW_SHOW)
             };
             let hwnd = CreateWindowExW(
                 ex,
                 class.as_ptr(),
                 title_w.as_ptr(),
-                WS_POPUP | WS_VISIBLE,
-                0,
-                0,
+                style,
+                x,
+                y,
                 width,
                 height,
                 null_mut(),
@@ -188,7 +255,7 @@ impl Window {
             if hwnd.is_null() {
                 return None;
             }
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindow(hwnd, show_cmd);
             if background {
                 SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
@@ -222,11 +289,24 @@ impl Window {
         if src_w <= 0 || src_h <= 0 || pixels.is_empty() {
             return;
         }
-        let scale = (self.width as f32 / src_w as f32).min(self.height as f32 / src_h as f32);
+        let mut rc = Rect {
+            left: 0,
+            top: 0,
+            right: self.width,
+            bottom: self.height,
+        };
+        let (win_w, win_h) = unsafe {
+            if GetClientRect(self.hwnd, &mut rc) != 0 && rc.right > rc.left && rc.bottom > rc.top {
+                (rc.right - rc.left, rc.bottom - rc.top)
+            } else {
+                (self.width, self.height)
+            }
+        };
+        let scale = (win_w as f32 / src_w as f32).min(win_h as f32 / src_h as f32);
         let dst_w = (src_w as f32 * scale) as i32;
         let dst_h = (src_h as f32 * scale) as i32;
-        let dst_x = (self.width - dst_w) / 2;
-        let dst_y = (self.height - dst_h) / 2;
+        let dst_x = (win_w - dst_w) / 2;
+        let dst_y = (win_h - dst_h) / 2;
         let info = BitmapInfo {
             header: BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,

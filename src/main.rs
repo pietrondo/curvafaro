@@ -1141,8 +1141,33 @@ fn run_app(
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
         let steps = if shot.is_some() || frame_out.is_some() { 500_000 } else { 2_000_000 };
+        if !background {
+            if platform::key_down(0x1B) {
+                break;
+            }
+            platform::poll_pad_from_keyboard(&mut g.cpu.mem.pad);
+        }
         if native_window { g.run_native(steps); } else { g.run(steps); }
-        if let Some(c) = &canvas {
+        if !background {
+            if let Some(w) = &window {
+                if w.pump() {
+                    break;
+                }
+                if let Some(f) = &g.frame {
+                    w.present(&f.pixels, f.width as i32, f.height as i32);
+                } else if let Some(c) = &canvas {
+                    view::draw(c, &g, disc_path);
+                    w.present(&c.pixels(), WIDTH, HEIGHT);
+                }
+                w.set_title(&format!(
+                    "Curvafaro - Sega GT | frame {} | {}M instr | render {} | PC 0x{:08x}",
+                    g.cpu.mem.video.frame,
+                    g.cpu.steps / 1_000_000,
+                    g.cpu.mem.render_count,
+                    g.cpu.pc
+                ));
+            }
+        } else if let Some(c) = &canvas {
             view::draw(c, &g, disc_path);
             // Se il guest ha abilitato il display, il frame originale va in
             // primo piano: e' la via 2D del PVR2 (dalla VRAM allo schermo).

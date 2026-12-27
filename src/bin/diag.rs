@@ -35,6 +35,12 @@ mod verify;
 mod boot;
 #[path = "../png.rs"]
 mod png;
+#[cfg(windows)]
+#[path = "../win.rs"]
+mod win;
+#[cfg(not(windows))]
+#[path = "../win_stub.rs"]
+mod win;
 
 
 /// Scarica un pezzo di RAM del guest in formato esadecimale: serve a
@@ -95,6 +101,8 @@ fn main() {
     let mut dumps: Vec<String> = Vec::new();
     let mut watch: Option<u32> = None;
     let mut start = false;
+    let mut start_after: Option<u64> = None;
+    let mut window_mode = false;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
     while i < args.len() {
@@ -113,6 +121,14 @@ fn main() {
             }
             "--start" => {
                 start = true;
+                i += 1;
+            }
+            "--start-after" => {
+                start_after = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
+            "--window" => {
+                window_mode = true;
                 i += 1;
             }
             "--dump" => {
@@ -179,6 +195,38 @@ fn main() {
         print_watch(&g);
         return;
     }
+    if window_mode {
+        let Ok(mut g) = game::Game::boot(&disc) else {
+            eprintln!("disco non aperto");
+            std::process::exit(1);
+        };
+        let Some(w) = win::Window::open("Curvafaro - Sega GT", 960, 720, false) else {
+            eprintln!("finestra non creata");
+            std::process::exit(1);
+        };
+        loop {
+            if w.pump() || win::key_down(0x1B) {
+                break;
+            }
+            win::poll_pad_from_keyboard(&mut g.cpu.mem.pad);
+            g.run(4_000_000);
+            if let Some(f) = &g.frame {
+                w.present(&f.pixels, f.width as i32, f.height as i32);
+            }
+            w.set_title(&format!(
+                "Curvafaro - Sega GT | frame {} | {}M instr | render {} | PC 0x{:08x}",
+                g.cpu.mem.video.frame,
+                g.cpu.steps / 1_000_000,
+                g.cpu.mem.render_count,
+                g.cpu.pc
+            ));
+            if let Some(why) = &g.stopped {
+                eprintln!("fermato: {why}");
+                break;
+            }
+        }
+        return;
+    }
     let Some(path) = frame else {
         boot::diagnostic(&disc, steps, watch, None, false, true, None, start, 0);
         return;
@@ -190,10 +238,39 @@ fn main() {
     if start {
         g.cpu.mem.pad.buttons |= 0x08;
     }
-    g.run(steps);
+    if let Some(at) = start_after {
+        let first = at.min(steps);
+        g.run(first);
+        if steps > first && g.stopped.is_none() {
+            let pulse = 15_000_000u64.min(steps - first);
+            g.cpu.mem.pad.buttons |= 0x08;
+            g.run(pulse);
+            g.cpu.mem.pad.buttons &= !0x08;
+            let rem = steps - first - pulse;
+            if rem > 0 && g.stopped.is_none() {
+                g.run(rem);
+            }
+        }
+    } else {
+        g.run(steps);
+    }
     for line in g.status_lines() {
         println!("{line}");
     }
+    let rs = g.cpu.mem.last_render_stats;
+    println!(
+        "SQ flushes={} | PVR2 render={} last={{polys={} sprites={} tris={} culled={} textures={} bad={}}} | TA dma={} pkgs={}",
+        g.cpu.mem.sq_flush_count,
+        g.cpu.mem.render_count,
+        rs.polys,
+        rs.sprites,
+        rs.tris,
+        rs.culled,
+        rs.textures,
+        rs.bad_params,
+        g.cpu.mem.ta_dma_count,
+        g.cpu.mem.stat_ta_pkgs
+    );
     match &g.frame {
         Some(f) => match png::save(&path, f.width, f.height, &f.pixels) {
             Ok(()) => println!("frame salvato in {path} ({}x{})", f.width, f.height),

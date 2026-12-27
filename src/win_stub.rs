@@ -13,6 +13,8 @@ pub fn key_down(_key: i32) -> bool {
     false
 }
 
+pub fn poll_pad_from_keyboard(_pad: &mut crate::dc::mem::Pad) {}
+
 impl Window {
     pub fn open(_title: &str, _width: i32, _height: i32, _background: bool) -> Option<Window> {
         None

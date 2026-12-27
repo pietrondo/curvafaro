@@ -2207,6 +2207,13 @@ mod tests {
         mem.pad.buttons = 0x08; // START
         let (_, payload_start) = mem.maple_reply(9, 0x20);
         assert_eq!(u16::from_le_bytes([payload_start[4], payload_start[5]]), 0xFFF7);
+
+        // Verify all mapped Dreamcast controller bits (flycast gamepad.h) encode active-low.
+        for bit in [0x0002u16, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080, 0x0200, 0x0400] {
+            mem.pad.buttons = bit;
+            let (_, payload_btn) = mem.maple_reply(9, 0x20);
+            assert_eq!(u16::from_le_bytes([payload_btn[4], payload_btn[5]]), (!bit) | 0xF901);
+        }
     }
 
     #[test]
