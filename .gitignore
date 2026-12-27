@@ -1,4 +1,5 @@
 /target
+/crates/*/target
 
 # Modulo del gioco: generato sul PC di chi possiede il gioco, mai distribuito.
 /src/gen/

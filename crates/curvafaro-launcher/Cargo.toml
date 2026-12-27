@@ -1,0 +1,21 @@
+[package]
+name = "curvafaro-launcher"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+description = "Desktop GUI and RecompLauncher bridge for Curvafaro (Sega GT Dreamcast recompilation)"
+
+# Standalone workspace so root app/Cargo.toml keeps zero external dependencies
+# for offline local AOT builds of segagt.
+[workspace]
+
+[[bin]]
+name = "curvafaro-launcher"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.31"
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
