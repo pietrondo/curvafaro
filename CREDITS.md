@@ -19,6 +19,15 @@ Il runtime dell'hardware deriva da questi progetti, entrambi GPL-2.0:
 - Flycast (`flyinghead/flycast`) — registri dell'interfaccia G2 e semantica del DMA SH-4 verso
   l'AICA: avvio del trasferimento, sospensione, fine del trasferimento e interrupt relativo
   (`core/hw/aica/aica_if.cpp`, `core/hw/holly/sb.h`).
+- Flycast (`flyinghead/flycast`) — semantica di `STARTRENDER` / `RENDER_DONE` (bit 0/1/2 di
+  `SB_ISTNRM`) e comando GD-ROM `0x28` (`GDCC_GET_VERSION`)
+  (`core/hw/pvr/pvr_regs.cpp`, `core/hw/pvr/spg.cpp`, `core/hw/holly/holly_intc.h`,
+  `core/reios/gdrom_hle.cpp`).
+- `bwalsh321/dc-recomp` — HLE BIOS GD-ROM (`src/machine/bios.cpp`, conteggio byte in `status[2]`).
+- `phobos665/dream-recomp` — documentazione e convenzioni PVR2/TA/HLE (`docs/runtime-pvr.md`,
+  `docs/runtime-hle.md`, `docs/runtime-aica.md`).
+- `sp00nznet/dcrecomp` — riferimento per parser dei pacchetti TA da 32/64 byte
+  (`src/hal/pvr2_ta.c`).
 
 I file con codice derivato portano l'intestazione SPDX e l'attribuzione del progetto di
 origine. Nessun codice di SEGA è incluso.

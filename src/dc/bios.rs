@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Derivato da: flyinghead/flycast (https://github.com/flyinghead/flycast) - GPL-2.0 -
+// payload del comando GD-ROM 0x28 (GDCC_GET_VERSION) in core/reios/gdrom_hle.cpp;
+// bwalsh321/dc-recomp (src/machine/bios.cpp) - GPL-2.0 - conteggio byte trasferiti in status[2].
 //! Chiamate di sistema del BIOS Dreamcast.
 //!
 //! Il BIOS vero riempie quattro vettori all'inizio della RAM con i puntatori ai
@@ -320,8 +324,10 @@ impl Bios {
                     .map(|(i, _)| i)
                     .collect();
                 for i in pending {
-                    let request = &self.requests[i];
-                    self.run_gdrom_command(cpu, disc, request.code, request.parameter_words);
+                    let code = self.requests[i].code;
+                    let words = self.requests[i].parameter_words;
+                    let transferred = self.run_gdrom_command(cpu, disc, code, words);
+                    self.requests[i].status[2] = transferred;
                     self.requests[i].done = true;
                 }
             }
@@ -339,52 +345,69 @@ impl Bios {
         }
     }
 
-    /// Esegue un comando del GD-ROM.
+    /// Esegue un comando del GD-ROM e restituisce il numero di byte trasferiti.
     fn run_gdrom_command(
         &mut self,
         cpu: &mut Cpu,
         disc: &mut Disc,
         code: u32,
         words: [u32; 6],
-    ) {
+    ) -> u32 {
         self.note(format!(
             "esecuzione comando GDROM 0x{code:02x}: [{:08x} {:08x} {:08x} {:08x} {:08x} {:08x}]",
             words[0], words[1], words[2], words[3], words[4], words[5]
         ));
         match code {
-            // Lettura di settori: FAD, quanti, destinazione.
-            0x11 => {
+            // Lettura di settori PIO (0x10) e DMA (0x11): FAD, quanti, destinazione.
+            0x10 | 0x11 => {
                 let fad = words[0];
-                let count = words[1].min(64);
+                let count = words[1].min(256);
                 let dest = words[2];
                 if fad < 150 {
                     self.note(format!("GDROM READ: FAD non valido 0x{fad:08x}"));
-                    return;
+                    return 0;
                 }
                 let lba = fad - 150;
+                let mut read_sectors = 0u32;
                 for i in 0..count {
                     match disc.read_sector(lba + i) {
                         Ok(sector) => {
                             for (j, b) in sector.iter().enumerate() {
                                 cpu.mem.write8(dest.wrapping_add(i * 2048 + j as u32), *b);
                             }
+                            read_sectors += 1;
                         }
                         Err(e) => {
                             self.note(format!("GDROM READ fallita a LBA {lba}: {e}"));
-                            return;
+                            return read_sectors * 2048;
                         }
                     }
                 }
                 self.note(format!(
-                    "GDROM READ ok: FAD 0x{fad:08x} ({count} settori) -> 0x{dest:08x}"
+                    "GDROM READ ok: FAD 0x{fad:08x} ({read_sectors} settori) -> 0x{dest:08x}"
                 ));
+                read_sectors * 2048
             }
             // TOC and session information: this copy's geometry is known.
             0x18 => {
                 self.note(format!("GDROM comando 0x{code:02x} accettato"));
+                0
             }
-            0x28 => self.note("GDROM 0x28 payload unsupported; destination left untouched".into()),
-            _ => {}
+            // GDCC_GET_VERSION (0x28): copia la stringa di versione da 28 byte
+            // come Flycast (core/reios/gdrom_hle.cpp, GPL-2.0).
+            0x28 => {
+                let dest = words[0];
+                let version = b"GDC Version 1.10 1999-03-31\x02";
+                for (i, b) in version.iter().enumerate() {
+                    cpu.mem.write8(dest.wrapping_add(i as u32), *b);
+                }
+                self.note(format!(
+                    "GDROM GET_VERSION (0x28) -> 0x{dest:08x} ({} byte)",
+                    version.len()
+                ));
+                version.len() as u32
+            }
+            _ => 0,
         }
     }
 }
@@ -394,7 +417,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gdrom_get_version_uses_parameters_captured_at_send_time_and_leaves_unknown_payload_untouched() {
+    fn gdrom_get_version_writes_flycast_version_string_using_captured_params() {
         let disc_path = std::env::temp_dir().join(format!("segagt-empty-{}.nrg", std::process::id()));
         std::fs::write(&disc_path, []).unwrap();
         let mut disc = Disc::open(disc_path.to_str().unwrap()).unwrap();
@@ -402,6 +425,7 @@ mod tests {
         let mut bios = Bios::new();
         let params = 0x8C00_F000;
         let destination = 0x8C00_F100;
+        let status_out = 0x8C00_F200;
         cpu.mem.write32(params, destination);
         cpu.mem.write32(params + 4, 0x1122_3344);
         cpu.mem.write32(params + 8, 0x5566_7788);
@@ -410,14 +434,24 @@ mod tests {
         cpu.r[4] = 0x28;
         cpu.r[5] = params;
         bios.gdrom(&mut cpu, &mut disc, 0);
+        let req_id = cpu.r[0];
         for offset in (0..24).step_by(4) {
             cpu.mem.write32(params + offset, 0xDEAD_BEEF);
         }
         bios.gdrom(&mut cpu, &mut disc, 2);
 
-        assert_eq!(cpu.mem.read32(destination), 0xA5A5_5A5A);
+        let expected = b"GDC Version 1.10 1999-03-31\x02";
+        let actual: Vec<u8> = (0..expected.len())
+            .map(|i| cpu.mem.read8(destination + i as u32))
+            .collect();
+        assert_eq!(actual.as_slice(), expected);
         assert_eq!(cpu.mem.read32(params), 0xDEAD_BEEF);
-        assert!(bios.log.iter().any(|entry| entry.contains("GDROM 0x28 payload unsupported")));
-        assert_eq!(bios.requests[0].status, [0; 4]);
+        assert!(bios.log.iter().any(|entry| entry.contains("GDROM GET_VERSION (0x28)")));
+
+        cpu.r[4] = req_id;
+        cpu.r[5] = status_out;
+        bios.gdrom(&mut cpu, &mut disc, 1);
+        assert_eq!(cpu.r[0], 2);
+        assert_eq!(cpu.mem.read32(status_out + 8), 28);
     }
 }
