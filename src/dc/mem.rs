@@ -164,6 +164,11 @@ pub struct Memory {
     pub stat_hw_writes: u64,
     boot_ta: BootTaState,
     pub ta_dma_count: u64,
+    pub ta_tex_dma_count: u64,
+    pub ta_tex_bytes: u64,
+    /// AICA real-time clock (seconds since 1950-01-01) and write-enable latch.
+    pub rtc_secs: u32,
+    pub rtc_write_enable: u32,
     pub dma_trace: bool,
     /// Optional bounded trace of guest writes preceding channel-2 starts.
     dma_setup_trace_remaining: usize,
@@ -379,6 +384,10 @@ impl Memory {
             stat_hw_writes: 0,
             boot_ta: BootTaState::Disabled,
             ta_dma_count: 0,
+            ta_tex_dma_count: 0,
+            ta_tex_bytes: 0,
+            rtc_secs: 0x5E5B_0000,
+            rtc_write_enable: 0,
             dma_trace: std::env::var_os("SEGAGT_DMA_TRACE").is_some(),
             dma_setup_trace_remaining: if std::env::var_os("SEGAGT_DMA_SETUP_TRACE").is_some() { 128 } else { 0 },
         }
@@ -564,14 +573,37 @@ impl Memory {
         let destination = destination_register & 0x01FF_FFE0;
         let length = self.register_value(SB_C2DLEN) as usize;
 
-        // Channel 2's direct-list path reads system RAM and routes destinations
-        // without bit 24 to the TA FIFO. Other channel-2 paths are not modeled here.
-        if source >> 26 != 3 || destination_register & 0x0100_0000 != 0 || length > RAM_SIZE {
-            if self.dma_trace { eprintln!("C2 not handled: ram={} texture={} oversized={}", source >> 26 == 3, destination_register & 0x0100_0000 != 0, length > RAM_SIZE); }
+        // Channel 2 handles both the TA polygon FIFO (bit 24 clear) and
+        // direct VRAM/texture uploads at 0x11000000-0x117FFFFF.
+        if source >> 26 != 3 || length > RAM_SIZE {
+            if self.dma_trace { eprintln!("C2 not handled: ram={} oversized={}", source >> 26 == 3, length > RAM_SIZE); }
             return;
         }
 
         let source_offset = (source & 0x00FF_FFFF) as usize;
+        if (destination_register & 0x1F80_0000) == 0x1100_0000 {
+            let vram_dst = (destination_register & 0x007F_FFE0) as usize;
+            for i in 0..length {
+                let b = self.ram[(source_offset + i) & (RAM_SIZE - 1)];
+                self.vram[(vram_dst + i) & (VRAM_SIZE - 1)] = b;
+            }
+            self.ta_tex_dma_count += 1;
+            self.ta_tex_bytes += length as u64;
+            self.regs.insert(DMAC_SAR2, source.wrapping_add(length as u32));
+            self.regs.insert(DMAC_DMATCR2, 0);
+            let chcr = self.register_value(DMAC_CHCR2);
+            self.regs.insert(DMAC_CHCR2, chcr | 0x2); // TE: transfer complete
+            self.regs.insert(SB_C2DST, 0);
+            self.regs.insert(SB_C2DLEN, 0);
+            self.raise_ist(1 << 19); // Holly channel-2 DMA completion
+            if self.dma_trace { eprintln!("C2 completed route=VRAM dst={vram_dst:06x} bytes={length} completion_status={:08x}", self.istnrm); }
+            return;
+        }
+
+        if destination_register & 0x0100_0000 != 0 {
+            if self.dma_trace { eprintln!("C2 not handled: texture=true dst={destination_register:08x}"); }
+            return;
+        }
         self.stat_ta_pkgs += (length / 32) as u64;
         for packet_index in 0..(length / 32) {
             let mut packet = [0; 32];
@@ -764,7 +796,10 @@ impl Memory {
                 let mut p = Vec::with_capacity(12);
                 p.extend_from_slice(&MFID_INPUT.to_le_bytes());
                 let buttons = if self.pad.connected { self.pad.buttons } else { 0 };
-                p.extend_from_slice(&(buttons | 0xF901).to_le_bytes());
+                // Dreamcast Maple buttons are active-low (0 = pressed, 1 = released).
+                // 0xF901 masks unused bits; omitting bitwise NOT holds A+B+X+Y+START
+                // and triggers the mandatory soft-reset combo.
+                p.extend_from_slice(&((!buttons) | 0xF901).to_le_bytes());
                 p.push(self.pad.right_trigger);
                 p.push(self.pad.left_trigger);
                 p.push(self.pad.joy_x);
@@ -848,7 +883,11 @@ impl Memory {
     #[inline]
     fn vram_offset(a: u32) -> Option<usize> {
         match a {
-            0xA500_0000..=0xA57F_FFFF | 0xA600_0000..=0xA67F_FFFF => Some((a & 0x007F_FFFF) as usize),
+            0xA400_0000..=0xA47F_FFFF
+            | 0xA500_0000..=0xA57F_FFFF
+            | 0xA600_0000..=0xA67F_FFFF
+            | 0x0400_0000..=0x047F_FFFF
+            | 0x0500_0000..=0x057F_FFFF => Some((a & 0x007F_FFFF) as usize),
             _ => None,
         }
     }
@@ -926,12 +965,7 @@ impl Memory {
 
     #[inline]
     fn g2_vram_offset(addr: u32) -> Option<usize> {
-        Self::vram_offset(addr).or_else(|| {
-            let phys = addr & 0x1FFF_FFFF;
-            (0x0500_0000..=0x057F_FFFF)
-                .contains(&phys)
-                .then(|| (phys & 0x007F_FFFF) as usize)
-        })
+        Self::vram_offset(addr)
     }
 
     fn g2_read_byte(&self, addr: u32) -> u8 {
@@ -1189,8 +1223,50 @@ impl Memory {
         self.regs.get(&CCN_INTEVT_PHYSICAL).copied().unwrap_or(0)
     }
 
+    #[inline]
+    fn is_oc_address_array(addr: u32) -> bool {
+        (0xF400_0000..=0xF400_3FFF).contains(&addr)
+    }
+
+    #[inline]
+    fn rtc_read(&self, phys: u32) -> Option<u32> {
+        if !(0x0071_0000..=0x0071_000F).contains(&phys) {
+            return None;
+        }
+        let v = match phys & !3 {
+            0x0071_0000 => (self.rtc_secs >> 16) & 0xFFFF,
+            0x0071_0004 => self.rtc_secs & 0xFFFF,
+            0x0071_0008 => self.rtc_write_enable & 1,
+            _ => 0,
+        };
+        Some(v)
+    }
+
+    #[inline]
+    fn rtc_write(&mut self, phys: u32, value: u32) -> bool {
+        if !(0x0071_0000..=0x0071_000F).contains(&phys) {
+            return false;
+        }
+        match phys & !3 {
+            0x0071_0000 if self.rtc_write_enable & 1 != 0 => {
+                self.rtc_secs = (self.rtc_secs & 0x0000_FFFF) | ((value & 0xFFFF) << 16);
+            }
+            0x0071_0004 if self.rtc_write_enable & 1 != 0 => {
+                self.rtc_secs = (self.rtc_secs & 0xFFFF_0000) | (value & 0xFFFF);
+            }
+            0x0071_0008 => {
+                self.rtc_write_enable = value & 1;
+            }
+            _ => {}
+        }
+        true
+    }
+
     pub fn read8(&mut self, addr: u32) -> u8 {
         let a = addr & 0xFFFF_FFFF;
+        if Self::is_oc_address_array(a) {
+            return 0;
+        }
         if let Some(o) = Self::ram_offset(a) {
             return self.ram[o];
         }
@@ -1216,6 +1292,11 @@ impl Memory {
             return (value >> ((a & 3) * 8)) as u8;
         }
         let phys = a & 0x1FFF_FFFF;
+        if let Some(v) = self.rtc_read(phys) {
+            let b = (v >> ((phys & 3) * 8)) as u8;
+            self.note_hw(a, false, b as u32);
+            return b;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             let v = self.ata.read8(phys);
             self.note_hw(a, false, v as u32);
@@ -1227,6 +1308,9 @@ impl Memory {
 
     pub fn read16(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
+        if Self::is_oc_address_array(a) {
+            return 0;
+        }
         if let Some(o) = Self::ram_offset(a) {
             return u16::from_le_bytes([self.ram[o], self.ram[o + 1]]);
         }
@@ -1252,6 +1336,11 @@ impl Memory {
             return (value >> ((a & 2) * 8)) as u16;
         }
         let phys = a & 0x1FFF_FFFF;
+        if let Some(v) = self.rtc_read(phys) {
+            let w = (v >> ((phys & 2) * 8)) as u16;
+            self.note_hw(a, false, w as u32);
+            return w;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             let v = self.ata.read16(phys);
             self.note_hw(a, false, v as u32);
@@ -1263,6 +1352,9 @@ impl Memory {
 
     pub fn read32(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
+        if Self::is_oc_address_array(a) {
+            return 0;
+        }
         if let Some(o) = Self::ram_offset(a) {
             return u32::from_le_bytes([self.ram[o], self.ram[o + 1], self.ram[o + 2], self.ram[o + 3]]);
         }
@@ -1285,6 +1377,10 @@ impl Memory {
             return v;
         }
         let phys = a & 0x1FFF_FFFF;
+        if let Some(v) = self.rtc_read(phys) {
+            self.note_hw(a, false, v);
+            return v;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             let v = self.ata.read32(phys);
             self.note_hw(a, false, v);
@@ -1368,6 +1464,9 @@ impl Memory {
 
     pub fn write8(&mut self, addr: u32, v: u8) {
         let a = addr & 0xFFFF_FFFF;
+        if Self::is_oc_address_array(a) {
+            return;
+        }
         if let Some(o) = Self::ram_offset(a) {
             self.ram[o] = v;
             return;
@@ -1396,6 +1495,10 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if self.rtc_write(phys, (v as u32) << ((phys & 3) * 8)) {
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             self.ata.write8(phys, v);
             self.note_hw(a, true, v as u32);
@@ -1413,6 +1516,9 @@ impl Memory {
 
     pub fn write16(&mut self, addr: u32, v: u16) {
         let a = addr & !1;
+        if Self::is_oc_address_array(a) {
+            return;
+        }
         if let Some(o) = Self::ram_offset(a) {
             self.ram[o..o + 2].copy_from_slice(&v.to_le_bytes());
             return;
@@ -1441,6 +1547,10 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if self.rtc_write(phys, (v as u32) << ((phys & 2) * 8)) {
+            self.note_hw(a, true, v as u32);
+            return;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             self.ata.write16(phys, v);
             self.note_hw(a, true, v as u32);
@@ -1461,6 +1571,9 @@ impl Memory {
 
     pub fn write32(&mut self, addr: u32, v: u32) {
         let a = addr & !3;
+        if Self::is_oc_address_array(a) {
+            return;
+        }
         if let Some(o) = Self::ram_offset(a) {
             self.ram[o..o + 4].copy_from_slice(&v.to_le_bytes());
             return;
@@ -1486,6 +1599,10 @@ impl Memory {
             return;
         }
         let phys = a & 0x1FFF_FFFF;
+        if self.rtc_write(phys, v) {
+            self.note_hw(a, true, v);
+            return;
+        }
         if crate::dc::gdrom_ata::Ata::owns(phys) {
             self.ata.write32(phys, v);
             self.note_hw(a, true, v);
@@ -1809,5 +1926,84 @@ mod tests {
         let mut mem = Memory::new();
         assert_eq!(mem.read8(0x0000_0000), 0);
         mem.write8(0x0000_0000, 0);
+    }
+
+    #[test]
+    fn channel2_texture_dma_copies_ram_to_vram_and_raises_ch2_irq() {
+        let mut mem = Memory::new();
+        let src = 0xAC00_2000u32;
+        let src_off = (src & 0x00FF_FFFF) as usize;
+        for i in 0..64 {
+            mem.ram[src_off + i] = (i as u8).wrapping_mul(3);
+        }
+        mem.write32(DMAC_DMAOR, 0x0000_8201);
+        mem.write32(DMAC_SAR2, src);
+        mem.write32(SB_C2DSTAT, 0x1152_C000);
+        mem.write32(SB_C2DLEN, 64);
+        mem.write32(SB_C2DST, 1);
+
+        assert_eq!(mem.ta_tex_dma_count, 1);
+        assert_eq!(mem.ta_tex_bytes, 64);
+        assert_eq!(mem.register_value(SB_C2DST), 0);
+        assert_eq!(mem.register_value(SB_C2DLEN), 0);
+        assert_eq!(mem.istnrm & (1 << 19), 1 << 19);
+        assert_eq!(&mem.vram[0x52_C000..0x52_C040], &mem.ram[src_off..src_off + 64]);
+    }
+
+    #[test]
+    fn aica_rtc_reads_and_respects_write_enable() {
+        let mut mem = Memory::new();
+        assert_eq!(mem.read32(0xA071_0000), 0x5E5B);
+        assert_eq!(mem.read32(0xA071_0004), 0x0000);
+        // Write ignored while write-enable is 0.
+        mem.write32(0xA071_0000, 0x1234);
+        mem.write32(0xA071_0004, 0x5678);
+        assert_eq!(mem.rtc_secs, 0x5E5B_0000);
+        // Enable writes and update both halves.
+        mem.write32(0xA071_0008, 1);
+        mem.write32(0xA071_0000, 0x1234);
+        mem.write32(0xA071_0004, 0x5678);
+        assert_eq!(mem.read32(0xA071_0000), 0x1234);
+        assert_eq!(mem.read32(0xA071_0004), 0x5678);
+        assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn oc_address_array_access_is_noop_without_unmapped_noise() {
+        let mut mem = Memory::new();
+        mem.write32(0xF400_0000, 0xDEAD_BEEF);
+        mem.write32(0xF400_3FFC, 0xCAFE_BABE);
+        assert_eq!(mem.read32(0xF400_0000), 0);
+        assert_eq!(mem.read32(0xF400_3FFC), 0);
+        assert_eq!(mem.unmapped_total, 0);
+    }
+
+    #[test]
+    fn maple_reply_encodes_buttons_active_low() {
+        let mut mem = Memory::new();
+        let (code, payload) = mem.maple_reply(9, 0x20);
+        assert_eq!(code, 0x08);
+        assert_eq!(u16::from_le_bytes([payload[4], payload[5]]), 0xFFFF);
+
+        mem.pad.buttons = 0x08; // START
+        let (_, payload_start) = mem.maple_reply(9, 0x20);
+        assert_eq!(u16::from_le_bytes([payload_start[4], payload_start[5]]), 0xFFF7);
+    }
+
+    #[test]
+    fn vram_64bit_window_writes_into_vram_without_unmapped_noise() {
+        let mut mem = Memory::new();
+        mem.write32(0xA459_F000, 0x1234_5678);
+        assert_eq!(
+            u32::from_le_bytes([
+                mem.vram[0x59_F000],
+                mem.vram[0x59_F001],
+                mem.vram[0x59_F002],
+                mem.vram[0x59_F003],
+            ]),
+            0x1234_5678
+        );
+        assert_eq!(mem.read32(0xA459_F000), 0x1234_5678);
+        assert_eq!(mem.unmapped_total, 0);
     }
 }

@@ -86,6 +86,10 @@ pub fn diagnostic(
             g.frame.as_ref().map(|f| (f.width, f.height)),
         )
     );
+    println!(
+        "CH2 texture DMA: count={} bytes={}",
+        g.cpu.mem.ta_tex_dma_count, g.cpu.mem.ta_tex_bytes
+    );
     // Configurazione del display e del render scritta dal guest: serve a
     // capire se l'indirizzo del framebuffer e' letto con l'unita' giusta.
     for (addr, value) in g.cpu.mem.pvr_writes.iter().filter(|(a, _)| {
