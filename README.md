@@ -25,45 +25,47 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: the original binary renders authentic splash frames; menu and race are next
+## Status: authentic Sega GT Title Screen (`PRESS START BUTTON`) reached; Main Menu and race are next
 
-![Curvafaro: 3.995 Routine Rust in tabella, 49.000 Indirizzi SH-4 unici in tabella, 6 Trasferimenti DMA al TA](assets/progress.svg)
+![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.205 Trasferimenti DMA al TA](assets/progress.svg)
 
-**The original game renders authentic 640×480 PowerVR2 splash frames, but does not reach its
-menu or a race yet.** With SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`), 32/64-bit VRAM
-interleaving, the `area0()` routing fix, the `FMOV.D`/`XD` bank fix, and the software PVR2 TA
-rasterizer in place, the optimized `diag` build advances cleanly through the real Dreamcast boot
-sequence:
+**The original game now renders authentic 640×480 PowerVR2 frames all the way to the pulsing
+Sega GT Title Screen (`PRESS START BUTTON`), but does not enter the Main Menu or a race yet.**
+With SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`), Area 3 RAM mirroring, ARM7 FIQ banking/writeback
+fixes, `GDCC_GETTOC2` (`0x13`) from the NRG TOC, 32/64-bit VRAM interleaving, and the software
+PVR2 TA rasterizer in place, the optimized `diag` build advances cleanly through the real
+Dreamcast boot sequence:
 
 - **350M–700M instructions**: `Presented by SEGA®` (640×480, `frame=178`, `render=77`, `polys=9`, `tris=16`, `textures=2`, `bad=0`)
 - **1.2B instructions**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=140`, `polys=8`, `tris=12`, `textures=4`, `SQ=4610`, `bad=0`)
-- **2.0B instructions (`--start-after 1250000000`)**: exits the splash loop into main game code (`PC 0x8C143B9C`, `frame=503`, `render=317`, `SQ=5507`, `TA dma=801 pkgs=7109`, `unmapped=37641`, fade-to-black transition)
+- **3.0B–3.1B instructions**: authentic **Sega GT Title Screen (`PRESS START BUTTON`)** (640×480, `frame=778`, `render=437`, `SQ=44977`, `TA dma=1205 pkgs=45079`, `polys=54`, `tris=104`, `textures=8`, `bad=0`)
 
 | Step | State | Evidence |
 | --- | --- | --- |
 | Reads your copy (`.nrg`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000`, 1,956,804 bytes |
-| Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions in 4,415 local modules; rebuild needed to pick up `Op::Pref` |
-| Runs the recompiled program | partial | `diag` (interpreter) reaches 2.0B instructions cleanly past both splash screens; `segagt` native AOT still needs `--prepare` regeneration + rebuild (`pietr-uuew.5`) |
-| Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
-| PVR2 / TA software rasterizer | partial | 32/64-bit VRAM interleaving (`vram32_offset`), CH2 texture DMA (`0x1100_0000`), SH-4 Store Queues, double-buffered TA streams, twiddled/VQ/palette decode, alpha test/blend — renders `Presented by SEGA®` and `MPEG Sofdec` cleanly (`bad=0`) |
-| ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with CPSR/FIQ banking, AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
-| Controller (Maple bus) | partial | active-low controller reply fixed (no forced soft-reset); live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
-| Reaches the menu / a race (original binary) | **in progress** | exits splash loop at 2.0B (`PC 0x8C143B9C`); diagnosing the new unmapped accesses (`37,641`) between 1.2B and 2.0B |
+| Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions / 113,014 unique SH-4 addresses in 4,380 local modules |
+| Runs the recompiled program | partial | `diag` (interpreter) renders through `PRESS START BUTTON` at 3.1B; `segagt` native AOT (`boot-test`) runs 33.3M native instructions before uncompiled entry `0x8C16AC02` (`pietr-uuew.5`) |
+| Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
+| PVR2 / TA software rasterizer | partial | 32/64-bit VRAM interleaving (`vram32_offset`), CH2 texture DMA (`0x1100_0000`), SH-4 Store Queues, double-buffered TA streams, twiddled/VQ/palette decode, alpha test/blend — renders `Presented by SEGA®`, `MPEG Sofdec`, and `Sega GT — PRESS START BUTTON` cleanly (`bad=0`) |
+| ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with fixed FIQ banking/LDM writeback (`pietr-sg93`), AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
+| Controller (Maple bus) | partial | active-low controller reply fixed and verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
+| Desktop launcher & RecompLauncher SDK | partial | `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`) and schema-validated `recomplauncher.json` (`start.opens = "game"`) |
+| Reaches Main Menu / a race (original binary) | **in progress** | reaches pulsing `PRESS START BUTTON` (`0x8c03af94`); unlocking Start transition (`0x8c2d2d80` / `0x8c2d2db4`) into Main Menu next |
 | Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
 | Host audio, VMU saves | unverified | depends on the steps above |
 
-Unit tests: `cargo test --bin diag` passes **157/157** (0 failures).
+Unit tests: `cargo test --bin diag` passes **171/171** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml` passes **2/2** (0 failures).
 
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
 
 **Cosa manca al rilascio**
 
-1. Diagnosticare gli accessi hardware emersi oltre 1.2B e raggiungere schermata titolo / `PRESS START` / menu / prima gara.
-2. Rigenerare e ricompilare il modulo AOT nativo `segagt` (`--prepare` con supporto `Op::Pref`).
-3. Verificare grafica, audio host, comandi, progressione, salvataggi VMU e installazione pulita su Windows e Linux.
+1. Sbloccare il passaggio da `PRESS START BUTTON` al menu principale e alla prima gara 3D.
+2. Completare la copertura AOT nativa `segagt` (`0x8C16AC02`, `StsPr`/`StsMach`/`StcGbr`, `--prepare` + rebuild).
+3. Verificare grafica, audio host, comandi, progressione, salvataggi VMU e installazione pulita RecompLauncher su Windows e Linux.
 
-Una data di rilascio non è ancora stimabile: il boot ha superato gli splash ma non ha ancora raggiunto il menu.
+Una data di rilascio non è ancora stimabile: il boot raggiunge la schermata titolo `PRESS START BUTTON`, ma non ha ancora raggiunto il menu principale né la gara.
 
 ## Your copy
 
