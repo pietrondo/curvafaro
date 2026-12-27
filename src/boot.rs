@@ -243,6 +243,55 @@ pub fn diagnostic(
             if *write { format!("valore 0x{value:08x}") } else { String::new() }
         );
     }
+    // L'interfaccia G2: i registri dei canali DMA e le scritture del guest.
+    println!("G2 (registri dei canali DMA):");
+    for (index, c) in g.cpu.mem.g2.channels.iter().enumerate() {
+        println!(
+            "  canale {index}: stag=0x{:08x} star=0x{:08x} len=0x{:08x} dir={} en={} st=0x{:08x} susp=0x{:08x}",
+            c.stag, c.star, c.len, c.dir, c.en, c.st, c.susp
+        );
+    }
+    for (addr, value) in g.cpu.mem.g2.writes.iter().take(40) {
+        println!("  scrittura 0x{addr:08x} = 0x{value:08x}");
+    }
+    println!(
+        "  scritture di sospensione con zero: {}",
+        g.cpu.mem.g2.susp_writes
+    );
+    // Cosa aspetta il programma del suono: gli indirizzi dati piu' letti e
+    // scritti (il codice del programma sta sotto 0x2000).
+    let mut reads: Vec<(u32, u64)> = g
+        .cpu
+        .mem
+        .arm7_reads
+        .iter()
+        .filter(|(a, _)| **a >= 0x0000_2000)
+        .map(|(a, c)| (*a, *c))
+        .collect();
+    reads.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("indirizzi dati letti dall'ARM7:");
+    for (addr, count) in reads.iter().take(15) {
+        println!("  0x{addr:08x}  {count}");
+    }
+    let mut writes: Vec<(u32, u64)> = g
+        .cpu
+        .mem
+        .arm7_writes
+        .iter()
+        .filter(|(a, _)| **a >= 0x0000_2000)
+        .map(|(a, c)| (*a, *c))
+        .collect();
+    writes.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("indirizzi dati scritti dall'ARM7:");
+    for (addr, count) in writes.iter().take(15) {
+        println!("  0x{addr:08x}  {count}");
+    }
+    // La parola di handshake: il guest la scrive e aspetta la risposta.
+    let mailbox = 0x0081_2418u32;
+    println!(
+        "parola di handshake 0x{mailbox:08x}: 0x{:08x}",
+        g.cpu.mem.read32(mailbox)
+    );
     if !g.bios.log.is_empty() {
         println!("registro del BIOS ({} voci):", g.bios.log.len());
         for line in g.bios.log.iter().take(30) {

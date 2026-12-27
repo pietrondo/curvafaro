@@ -3,6 +3,7 @@ pub mod arm7;
 pub mod bios;
 pub mod cpu;
 pub mod fpu;
+pub mod g2;
 pub mod gdrom_ata;
 pub mod mem;
 pub mod pvr2;

@@ -70,6 +70,9 @@ pub struct Memory {
     pub aica: Vec<u8>,
     /// Registri dell'AICA (finestra da 32 KB, come in Flycast).
     pub aica_regs: crate::dc::aica::Aica,
+    /// Registri dell'interfaccia G2: i quattro canali DMA (AICA, Ext1,
+    /// Ext2, Dev) che il guest usa per spostare dati audio e video.
+    pub g2: crate::dc::g2::G2,
     /// Il guest ha chiesto il reset dell'ARM7: il ciclo di esecuzione lo fa.
     pub arm_reset_pending: bool,
     /// Il guest tiene l'ARM7 in reset (ARMRST).
@@ -81,6 +84,10 @@ pub struct Memory {
     pub arm_starts: u64,
     /// Registri hardware: scritture e letture tornano indietro.
     pub regs: HashMap<u32, u32>,
+    /// Indirizzi letti e scritti dall'ARM7: dicono cosa aspetta il
+    /// programma del suono (diagnostica, con la traccia hardware).
+    pub arm7_reads: HashMap<u32, u64>,
+    pub arm7_writes: HashMap<u32, u64>,
     /// Interfaccia ATA del drive GD-ROM (bus G1, 0x005F7000-0x005F70FF).
     pub ata: crate::dc::gdrom_ata::Ata,
     /// Accessi a zone non ancora emulate (per capire cosa manca).
@@ -318,11 +325,14 @@ impl Memory {
             vram: vec![0; VRAM_SIZE],
             aica: vec![0; AICA_SIZE],
             aica_regs: crate::dc::aica::Aica::new(),
+            g2: crate::dc::g2::G2::new(),
             arm_reset_pending: false,
             arm_hold_pending: false,
             aica_irq_count: 0,
             arm_starts: 0,
             regs: HashMap::new(),
+            arm7_reads: HashMap::new(),
+            arm7_writes: HashMap::new(),
             ata: crate::dc::gdrom_ata::Ata::new(),
             unmapped: HashMap::new(),
             unmapped_total: 0,
@@ -805,8 +815,7 @@ impl Memory {
         let interesting = (0x005F_0000..=0x005F_FFFF).contains(&phys)
             || (0x1000_0000..=0x107F_FFFF).contains(&phys)
             || (0x0070_0000..=0x0070_FFFF).contains(&phys)
-            || (0x0071_0000..=0x0071_FFFF).contains(&phys)
-            || (0x0080_0000..=0x009F_FFFF).contains(&phys);
+            || (0x0071_0000..=0x0071_FFFF).contains(&phys);
         if !interesting {
             return;
         }
@@ -868,6 +877,87 @@ impl Memory {
         match Self::area0(a) {
             0x0070_0000..=0x0070_7FFF => Some((a & 0x7FFF) as usize),
             _ => None,
+        }
+    }
+
+    /// Offset nella finestra dell'interfaccia G2 (0x005F7800-0x005F78FF),
+    /// dove stanno i registri dei quattro canali DMA.
+    #[inline]
+    fn g2_offset(a: u32) -> Option<u32> {
+        let phys = a & 0x1FFF_FFFF;
+        crate::dc::g2::G2::contains(phys).then(|| phys - crate::dc::g2::BASE)
+    }
+
+    /// Lettura di un registro del G2. Il registro di avvio ha un trucco:
+    /// con l'interrupt del DMA audio ancora in attesa restituisce 1 una
+    /// volta sola (Flycast, Read_SB_ADST), cosi' un gioco che ripete lo
+    /// stesso trasferimento non lo fa due volte.
+    fn g2_read(&mut self, off: u32, size: u32) -> u32 {
+        if size == 4 {
+            if let Some((index, reg)) = crate::dc::g2::G2::split(off & !3) {
+                if reg == crate::dc::g2::ST {
+                    return self.g2.read_st(index, self.istnrm & (1 << (15 + index)) != 0);
+                }
+            }
+        }
+        self.g2.read(off, size)
+    }
+
+    /// Esegue il trasferimento richiesto dal registro di avvio e segnala la
+    /// fine con l'interrupt del canale G2 (bit 15..=18 di SB_ISTNRM).
+    fn g2_run(&mut self) {
+        let Some(transfer) = self.g2.take_transfer() else {
+            return;
+        };
+        self.g2_copy(transfer.src, transfer.dst, transfer.len);
+        self.g2.complete(&transfer);
+        self.raise_ist(1 << (15 + transfer.channel));
+    }
+
+    /// Copia un blocco fra le aree emulate (Flycast,
+    /// WriteMemBlock_nommu_dma): sorgente e destinazione possono essere RAM
+    /// di sistema, VRAM o wave memory dell'AICA.
+    fn g2_copy(&mut self, src: u32, dst: u32, len: u32) {
+        for index in 0..len {
+            let byte = self.g2_read_byte(src.wrapping_add(index));
+            self.g2_write_byte(dst.wrapping_add(index), byte);
+        }
+    }
+
+    #[inline]
+    fn g2_vram_offset(addr: u32) -> Option<usize> {
+        Self::vram_offset(addr).or_else(|| {
+            let phys = addr & 0x1FFF_FFFF;
+            (0x0500_0000..=0x057F_FFFF)
+                .contains(&phys)
+                .then(|| (phys & 0x007F_FFFF) as usize)
+        })
+    }
+
+    fn g2_read_byte(&self, addr: u32) -> u8 {
+        if let Some(o) = Self::ram_offset(addr) {
+            return self.ram[o];
+        }
+        if let Some(o) = Self::g2_vram_offset(addr) {
+            return self.vram[o];
+        }
+        if let Some(o) = Self::aica_offset(addr) {
+            return self.aica[o];
+        }
+        0
+    }
+
+    fn g2_write_byte(&mut self, addr: u32, byte: u8) {
+        if let Some(o) = Self::ram_offset(addr) {
+            self.ram[o] = byte;
+            return;
+        }
+        if let Some(o) = Self::g2_vram_offset(addr) {
+            self.vram[o] = byte;
+            return;
+        }
+        if let Some(o) = Self::aica_offset(addr) {
+            self.aica[o] = byte;
         }
     }
 
@@ -975,6 +1065,7 @@ impl Memory {
     /// memory, da 0x00800000 in poi ci sono i registri AICA (Flycast,
     /// arm_mem.h).
     pub fn arm7_read8(&mut self, addr: u32) -> u8 {
+        self.note_arm7_read(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 1);
@@ -985,6 +1076,7 @@ impl Memory {
     }
 
     pub fn arm7_read16(&mut self, addr: u32) -> u16 {
+        self.note_arm7_read(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 2);
@@ -995,6 +1087,7 @@ impl Memory {
     }
 
     pub fn arm7_read32(&mut self, addr: u32) -> u32 {
+        self.note_arm7_read(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 4);
@@ -1010,6 +1103,7 @@ impl Memory {
     }
 
     pub fn arm7_write8(&mut self, addr: u32, value: u8) {
+        self.note_arm7_write(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 1);
@@ -1020,6 +1114,7 @@ impl Memory {
     }
 
     pub fn arm7_write16(&mut self, addr: u32, value: u16) {
+        self.note_arm7_write(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 2);
@@ -1030,12 +1125,36 @@ impl Memory {
     }
 
     pub fn arm7_write32(&mut self, addr: u32, value: u32) {
+        self.note_arm7_write(addr);
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 4);
             self.aica[o..o + 4].copy_from_slice(&value.to_le_bytes());
         } else {
             self.aica_write(a & 0x7FFF, 4, value);
+        }
+    }
+
+    /// Conta gli indirizzi letti dall'ARM7: dicono cosa aspetta il
+    /// programma del suono (diagnostica, con la traccia hardware).
+    #[inline]
+    fn note_arm7_read(&mut self, addr: u32) {
+        if !self.hw_trace {
+            return;
+        }
+        if self.arm7_reads.len() < 4096 || self.arm7_reads.contains_key(&addr) {
+            *self.arm7_reads.entry(addr).or_insert(0) += 1;
+        }
+    }
+
+    /// Conta gli indirizzi scritti dall'ARM7.
+    #[inline]
+    fn note_arm7_write(&mut self, addr: u32) {
+        if !self.hw_trace {
+            return;
+        }
+        if self.arm7_writes.len() < 4096 || self.arm7_writes.contains_key(&addr) {
+            *self.arm7_writes.entry(addr).or_insert(0) += 1;
         }
     }
 
@@ -1088,6 +1207,11 @@ impl Memory {
             self.note_hw(a, false, v as u32);
             return v;
         }
+        if let Some(off) = Self::g2_offset(a) {
+            let v = self.g2_read(off, 1) as u8;
+            self.note_hw(a, false, v as u32);
+            return v;
+        }
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 3) * 8)) as u8;
         }
@@ -1119,6 +1243,11 @@ impl Memory {
             self.note_hw(a, false, v as u32);
             return v;
         }
+        if let Some(off) = Self::g2_offset(a) {
+            let v = self.g2_read(off, 2) as u16;
+            self.note_hw(a, false, v as u32);
+            return v;
+        }
         if let Some(value) = self.ccn_read(a) {
             return (value >> ((a & 2) * 8)) as u16;
         }
@@ -1147,6 +1276,11 @@ impl Memory {
         }
         if let Some(o) = Self::aica_offset(a) {
             let v = u32::from_le_bytes([self.aica[o], self.aica[o + 1], self.aica[o + 2], self.aica[o + 3]]);
+            self.note_hw(a, false, v);
+            return v;
+        }
+        if let Some(off) = Self::g2_offset(a) {
+            let v = self.g2_read(off, 4);
             self.note_hw(a, false, v);
             return v;
         }
@@ -1252,6 +1386,12 @@ impl Memory {
             self.note_hw(a, true, v as u32);
             return;
         }
+        if let Some(off) = Self::g2_offset(a) {
+            self.g2.write(off, 1, v as u32);
+            self.note_hw(a, true, v as u32);
+            self.g2_run();
+            return;
+        }
         if self.ccn_write(a, v as u32, 0xFF, (a & 3) * 8) {
             return;
         }
@@ -1289,6 +1429,12 @@ impl Memory {
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 2].copy_from_slice(&v.to_le_bytes());
             self.note_hw(a, true, v as u32);
+            return;
+        }
+        if let Some(off) = Self::g2_offset(a) {
+            self.g2.write(off, 2, v as u32);
+            self.note_hw(a, true, v as u32);
+            self.g2_run();
             return;
         }
         if self.ccn_write(a, v as u32, 0xFFFF, (a & 2) * 8) {
@@ -1331,6 +1477,12 @@ impl Memory {
         if let Some(o) = Self::aica_offset(a) {
             self.aica[o..o + 4].copy_from_slice(&v.to_le_bytes());
             self.note_hw(a, true, v);
+            return;
+        }
+        if let Some(off) = Self::g2_offset(a) {
+            self.g2.write(off, 4, v);
+            self.note_hw(a, true, v);
+            self.g2_run();
             return;
         }
         let phys = a & 0x1FFF_FFFF;
@@ -1606,5 +1758,47 @@ mod tests {
         let dopo = mem.read32(0xA05F_810C) & 0x3ff;
         // Due letture ravvicinate: il clock video avanza di una riga sola.
         assert_eq!(dopo, (prima + 1) % 262);
+    }
+
+    #[test]
+    fn g2_dma_copies_ram_to_aica_and_raises_per_channel_irq() {
+        let mut mem = Memory::new();
+        let src = 0x0C00_1000u32;
+        let dst = 0x0080_2000u32;
+        let payload = [0x11u8, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD];
+        mem.ram[0x1000..0x1000 + payload.len()].copy_from_slice(&payload);
+
+        // Channel 0 (AICA): STAG=dst, STAR=src, LEN=8, DIR=0, EN=1, ST=1
+        mem.write32(0xA05F_7800, dst);
+        mem.write32(0xA05F_7804, src);
+        mem.write32(0xA05F_7808, payload.len() as u32);
+        mem.write32(0xA05F_780C, 0);
+        mem.write32(0xA05F_7814, 1);
+        mem.write32(0xA05F_7818, 1);
+
+        assert_eq!(&mem.aica[0x2000..0x2000 + payload.len()], &payload);
+        assert_eq!(mem.g2.channels[0].st, 0);
+        assert_eq!(mem.g2.channels[0].len, 0);
+        assert_eq!(mem.g2.channels[0].susp & crate::dc::g2::SUSP_DONE, crate::dc::g2::SUSP_DONE);
+        assert_eq!(mem.istnrm & (1 << 15), 1 << 15);
+        assert_eq!(mem.istnrm & (1 << 16), 0);
+
+        // Channel 1 (Ext1): raises bit 16
+        mem.write32(0xA05F_7820, 0x0500_0100);
+        mem.write32(0xA05F_7824, src);
+        mem.write32(0xA05F_7828, payload.len() as u32);
+        mem.write32(0xA05F_782C, 0);
+        mem.write32(0xA05F_7834, 1);
+        mem.write32(0xA05F_7838, 1);
+
+        assert_eq!(&mem.vram[0x0100..0x0100 + payload.len()], &payload);
+        assert_eq!(mem.istnrm & (1 << 16), 1 << 16);
+    }
+
+    #[test]
+    fn address_below_g2_base_does_not_underflow() {
+        let mut mem = Memory::new();
+        assert_eq!(mem.read8(0x0000_0000), 0);
+        mem.write8(0x0000_0000, 0);
     }
 }

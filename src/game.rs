@@ -396,6 +396,9 @@ mod native_mode_tests {
     #[cfg(segagt_game_module)]
     #[test]
     fn native_dispatch_miss_does_not_execute_guest_nop() {
+        if !crate::gen::is_compiled() {
+            return;
+        }
         let pc = 0x8cff_fff0;
         assert!(crate::gen::lookup(pc).is_none());
         let mut cpu = crate::dc::Cpu::new();

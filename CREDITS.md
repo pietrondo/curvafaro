@@ -16,6 +16,9 @@ Il runtime dell'hardware deriva da questi progetti, entrambi GPL-2.0:
   DMA interno, layout dei registri, spazio di indirizzamento dell'ARM7 e mappa dell'area 0
   (`core/hw/aica/aica.h`, `core/hw/aica/aica.cpp`, `core/hw/aica/aica_mem.cpp`,
   `core/hw/arm7/arm_mem.h`, `core/hw/arm7/arm_mem.cpp`, `core/hw/holly/sb_mem.cpp`).
+- Flycast (`flyinghead/flycast`) — registri dell'interfaccia G2 e semantica del DMA SH-4 verso
+  l'AICA: avvio del trasferimento, sospensione, fine del trasferimento e interrupt relativo
+  (`core/hw/aica/aica_if.cpp`, `core/hw/holly/sb.h`).
 
 I file con codice derivato portano l'intestazione SPDX e l'attribuzione del progetto di
 origine. Nessun codice di SEGA è incluso.
