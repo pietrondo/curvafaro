@@ -193,12 +193,20 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         Op::StsLPr => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(4); cpu.mem.write32(cpu.r[{n}], cpu.pr);"
         ),
+        Op::StsPr => format!("cpu.r[{n}] = cpu.pr;"),
+        Op::StsMach => format!("cpu.r[{n}] = cpu.mach;"),
         Op::StsMacl => format!("cpu.r[{n}] = cpu.macl;"),
         Op::StsFpul => format!("cpu.r[{n}] = cpu.fpul;"),
+        Op::LdsPr => format!("cpu.pr = cpu.r[{n}];"),
+        Op::LdsMach => format!("cpu.mach = cpu.r[{n}];"),
+        Op::LdsMacl => format!("cpu.macl = cpu.r[{n}];"),
         Op::LdcSr => format!(
             "if cpu.sr & 0x40000000 == 0 {{ cpu.aot_fault = Some({pc:#x}); cpu.pc = {pc:#x}; return; }} cpu.sr = cpu.r[{n}] & 0x700083f3; cpu.sync_bank();"
         ),
+        Op::LdcGbr => format!("cpu.gbr = cpu.r[{n}];"),
+        Op::LdcVbr => format!("cpu.vbr = cpu.r[{n}];"),
         Op::StcSr => format!("cpu.r[{n}] = cpu.sr;"),
+        Op::StcGbr => format!("cpu.r[{n}] = cpu.gbr;"),
         Op::StcVbr => format!("cpu.r[{n}] = cpu.vbr;"),
         Op::LdsLPr => format!(
             "cpu.pr = cpu.mem.read32(cpu.r[{n}]); cpu.r[{n}] = cpu.r[{n}].wrapping_add(4);"
@@ -1156,6 +1164,34 @@ mod tests {
         assert!(generated.contains("cpu.pc = jump_target;"));
         assert!(generated.contains("cpu.mem.pc = 0x8c186522;"));
         assert!(!generated.contains("cpu.pr ="));
+    }
+
+    #[test]
+    fn system_and_control_register_transfers_emit_direct_assignments() {
+        let cases = [
+            (0x032a_u16, "cpu.r[3] = cpu.pr;"),
+            (0x040a_u16, "cpu.r[4] = cpu.mach;"),
+            (0x0512_u16, "cpu.r[5] = cpu.gbr;"),
+            (0x462a_u16, "cpu.pr = cpu.r[6];"),
+            (0x470a_u16, "cpu.mach = cpu.r[7];"),
+            (0x481a_u16, "cpu.macl = cpu.r[8];"),
+            (0x491e_u16, "cpu.gbr = cpu.r[9];"),
+            (0x4a2e_u16, "cpu.vbr = cpu.r[10];"),
+        ];
+        for (raw, expected) in cases {
+            let mut generated = String::new();
+            let insn = crate::sh4::decode::decode(raw, 0x8c0d_6d28);
+            emit_insn(&insn, 0x8c0d_6d28, false, &mut generated);
+            assert!(
+                generated.contains(expected),
+                "raw 0x{raw:04x} ({:?}) emitted:\n{generated}",
+                insn.op
+            );
+            assert!(
+                !generated.contains("aot_fault"),
+                "raw 0x{raw:04x} unexpectedly emitted aot_fault"
+            );
+        }
     }
 
     #[test]
