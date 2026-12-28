@@ -23,11 +23,14 @@ This file summarizes the current state and remaining milestones.
 
 ## In Progress
 - [ ] `pietr-uuew.5` — Native AOT verification (`StsPr`/`StsMach`/`StcGbr`/`Lds*`/`Ldc*` emitted + `0x8c16ac02` added in `75c4e7f`; regenerate via `--prepare` + rebuild `segagt`) and Maple navigation from **`MODE SELECT`** into **Single Race / Time Attack** and the first 3D race frame.
+- [ ] Latest native AOT checkpoint (2026-12-28) is still diagnostic, not playable: at 7.72B instructions the game had one STARTRENDER, 12 TA packets, 2 polygons and 0 triangles; final `FB_R_CTRL=0x00800004` leaves scanout disabled, so no authentic frame is presented. The separate `--play` practice HUD is not Sega GT gameplay. See `docs/dreamcast-recomp-reference.md`.
 
 ## Next Milestones
 - [x] Reach and capture authentic Sega GT Title / `PRESS START BUTTON` (`target/menu-3000.png`), `NEW GAME / CONTINUE` (`target/mainmenu-2700.png`), and **`MODE SELECT` Main Menu** (`target/newgame-3200.png`).
 - [ ] Navigate `MODE SELECT` → `Single race` / `Time attack` → car/track select → render and drive the first in-game 3D race frame; verify physics/HUD/controls against original behavior.
-- [ ] Regenerate `src/gen/` via `--prepare` and verify full native AOT `segagt` boot + performance through `MODE SELECT` and race.
+- [ ] **GPU 3D Hardware Renderer (`wgpu` → D3D12 / Vulkan for NVIDIA GeForce & AMD Radeon)**: replace CPU software PVR2 TA rasterizer + Win32 GDI blit with hardware GPU triangle/strip rendering, VRAM→GPU texture cache, `1/w` depth, fog, translucency, HD/4K scaling, and 60 FPS (architecture in `docs/pvr2-renderer.md` §7).
+- [ ] **F9 In-game Settings Overlay & Launcher Configurator** (`settings.toml` + `recomplauncher.json`): centralize Audio, Graphics, Controls and other options; include keyboard rebinding, native Windows XInput support (sticks/triggers/deadzone), audio volume/latency, resolution/fullscreen/aspect ratio, and renderer/backend selection.
+- [ ] Regenerate `src/gen/` via `--prepare` and verify full native x86-64 AOT `segagt` boot + performance through `MODE SELECT` and race.
 - [ ] Hook up host audio output from AICA wave memory / DSP (and fix remaining ARM7 instruction gaps).
 - [ ] Implement VMU save persistence under `RECOMPLAUNCHER_DATA`.
 - [ ] Complete RecompLauncher clean-PC packaging checklist (Windows + Linux) and pass `--audit-release`.

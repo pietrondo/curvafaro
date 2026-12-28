@@ -187,6 +187,52 @@ impl Arm7 {
         self.set_mode(value & 0x1F);
     }
 
+    /// Advances the ARM7 by `count` instructions, fast-forwarding tight `B .`
+    /// (`0xEAFF_FFFE`) idle loops while preserving 512-cycle AICA sample ticks
+    /// and immediate FIQ wakeup.
+    pub fn advance_steps(&mut self, mem: &mut Memory, mut count: u64) {
+        if mem.arm_hold_pending {
+            mem.arm_hold_pending = false;
+            self.enabled = false;
+        }
+        if mem.arm_reset_pending {
+            mem.arm_reset_pending = false;
+            self.reset();
+        }
+        if !self.enabled || count == 0 {
+            return;
+        }
+        while count > 0 {
+            if !self.fiq_masked && mem.aica_regs.arm_interrupt {
+                self.step(mem);
+                count -= 1;
+                if self.since_sample >= 512 {
+                    self.since_sample -= 512;
+                    mem.tick_aica_sample();
+                }
+                continue;
+            }
+            if mem.arm7_read32(self.pc) == 0xEAFF_FFFE {
+                let to_sample = 512u64.saturating_sub(self.since_sample as u64).max(1);
+                let chunk = count.min(to_sample);
+                self.instructions = self.instructions.wrapping_add(chunk);
+                self.since_sample += chunk as u32;
+                count -= chunk;
+                if self.since_sample >= 512 {
+                    self.since_sample -= 512;
+                    mem.tick_aica_sample();
+                }
+                continue;
+            }
+            self.step(mem);
+            count -= 1;
+            if self.since_sample >= 512 {
+                self.since_sample -= 512;
+                mem.tick_aica_sample();
+            }
+        }
+    }
+
     /// Esegue un'istruzione ARM.
     pub fn step(&mut self, mem: &mut Memory) {
         if !self.enabled {

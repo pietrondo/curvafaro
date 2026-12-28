@@ -157,21 +157,71 @@ fn source_files() -> impl Iterator<Item = &'static str> {
 
 fn source_contents(package: &Path) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
     source_files()
-        .map(|name| Ok((name, fs::read(package.join(name))?)))
+        .map(|name| {
+            let path = package.join(name);
+            fs::read(&path).map(|bytes| (name, bytes)).map_err(|error| {
+                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            })
+        })
         .collect()
 }
 
+fn is_package_root(path: &Path) -> bool {
+    [
+        "Cargo.toml",
+        "src/main.rs",
+        "RELEASE-ALLOWLIST.txt",
+        "functions.extra",
+    ]
+    .into_iter()
+    .all(|relative| path.join(relative).is_file())
+}
+
 fn package_root() -> io::Result<PathBuf> {
-    if let Ok(root) = env::var("SEGAGT_PACKAGE_ROOT") {
-        let path = PathBuf::from(root);
-        if path.join("Cargo.toml").is_file() {
-            return Ok(path);
+    let configured = env::var_os("SEGAGT_PACKAGE_ROOT").map(PathBuf::from);
+    if let Some(path) = configured.as_ref().filter(|path| is_package_root(path)) {
+        return Ok(path.clone());
+    }
+
+    let mut searched = Vec::new();
+    if let Some(path) = configured {
+        searched.push(path);
+    }
+    if let Ok(executable) = env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            for ancestor in directory.ancestors() {
+                if is_package_root(ancestor) {
+                    return Ok(ancestor.to_path_buf());
+                }
+                if !searched.iter().any(|path| path == ancestor) {
+                    searched.push(ancestor.to_path_buf());
+                }
+            }
         }
     }
-    env::current_exe()?
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| io::Error::other("The launcher is not inside the portable ZIP folder."))
+    if let Ok(directory) = env::current_dir() {
+        for ancestor in directory.ancestors() {
+            if is_package_root(ancestor) {
+                return Ok(ancestor.to_path_buf());
+            }
+            if !searched.iter().any(|path| path == ancestor) {
+                searched.push(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    Err(io::Error::other(format!(
+        "Curvafaro source package root not found; searched: {}",
+        if searched.is_empty() {
+            "<no accessible locations>".to_owned()
+        } else {
+            searched
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+    )))
 }
 
 fn workspace() -> PathBuf {
@@ -216,8 +266,12 @@ pub fn prepare(disc: &str) -> Result<(), String> {
     report(SetupStage::Verify, lang, None);
     let program = check_copy(disc)?;
     let package = package_root().map_err(|e| e.to_string())?;
-    let sources = source_contents(&package)
-        .map_err(|e| format!("Portable ZIP source files are missing: {e}"))?;
+    let sources = source_contents(&package).map_err(|error| {
+        format!(
+            "Portable ZIP source files are missing from {}: {error}",
+            package.display()
+        )
+    })?;
     let expected = identity(&program, &sources);
     let root = workspace();
     let done = root.join("prepare.done");

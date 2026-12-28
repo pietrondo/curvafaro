@@ -44,3 +44,17 @@ Separate format caveat: local `display_frame` treats format 2 as one 32-bit pixe
 ## Evidence limits and source links
 
 The project descriptions above are limited to the linked project pages, repositories, and documents supplied for this memo. Catalog presence is not independent validation of a port. The local code facts refer to `src/dc/pvr2.rs`; the checkpoint observations are recorded in `target/sg93-vo-1620.log` and the image `target/sg93-vo-1620.png` (generated artifacts, not tracked). Sparse VRAM samples do not prove the full framebuffer contents. Recheck upstream docs and local code when using this note later, and keep observation, inference, and unknowns distinct.
+
+## Native AOT checkpoint: 7.72B instructions (2026-12-28)
+
+The local launcher `--prepare` completed and produced a stamped native executable from the configured Sega GT image. A diagnostic run with `--boot 7720000000 --native` completed successfully with:
+
+- 7,720,000,022 guest instructions, PC `0x8c1945be`, video frame 1933, and no stopped reason;
+- `ta_dma=6`, 12 TA packets, one `STARTRENDER`, and a final TA render of 2 polygons, 0 triangles, 0 textures, and 0 bad parameters;
+- no original frame presented (`display_frame` returned `None`).
+
+At this checkpoint `FB_R_CTRL` (`0xA05F8044`) was written twice from observed PC `0x8c1a8344`: first `0x00800000`, then `0x00800004`. The final value has bit 0 clear, which makes the current `display_frame` gate return `None`; the visible window therefore draws the diagnostic fallback in `src/view.rs`. This is a confirmed presentation-boundary cause for the fallback screen, but it does not explain why the guest leaves scanout disabled or why the TA stream yields no triangles. The 1.62B checkpoint above had `FB_R_CTRL=0x00800005`, so display state differs across checkpoints.
+
+Do not treat the standalone `--play` practice HUD as Sega GT gameplay. The next investigation must trace the guest code that writes `FB_R_CTRL`, the framebuffer producer/buffer flip, and the 12-packet TA stream before changing the display gate. The raw local probe log is `%APPDATA%\curvafaro\cache\native-build\boot-display-registers-7720m.log`; it is not a distributable game artifact.
+
+For malformed image safety, `Disc::read_at` now rejects in-memory extents over 256 MiB and checks the requested final sector against the image length before allocating. ISO traversal caps total directory data at 64 MiB and entries at 16,384; the audit also refuses images with more than 1 GiB of declared file contents before extraction or hashing. The standalone audit binary compiled successfully with these guards (`cargo build --release --bin disc-audit --locked --offline`); `inspect` completed on the configured Sega GT image with 119 entries.

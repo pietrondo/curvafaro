@@ -355,6 +355,10 @@ impl Video {
         events
     }
 
+    pub fn steps_to_next_line(&self) -> u64 {
+        self.next_line_at.saturating_sub(self.position).max(1)
+    }
+
     pub fn in_vblank(&self) -> bool {
         self.vblank || self.vsync()
     }
@@ -525,6 +529,17 @@ impl Memory {
     pub fn tick_video(&mut self, steps: u64) {
         self.instr_count = self.instr_count.wrapping_add(1);
         self.tick_video_clock(steps);
+    }
+
+    /// Advances logical SH-4 time and video state for side-effect-free skipped instructions.
+    pub(crate) fn advance_skipped_instructions(&mut self, steps: u64) {
+        self.instr_count = self.instr_count.wrapping_add(steps);
+        self.tick_video_clock(steps);
+    }
+
+    /// True while any SH-4 timer can underflow during a video-time fast-forward.
+    pub(crate) fn any_tmu_running(&self) -> bool {
+        self.tmu_tstr & 0x7 != 0
     }
 
     /// Avanza il clock video di una riga se il guest sta interrogando in
@@ -1008,6 +1023,37 @@ impl Memory {
             | 0x0C00_0000..=0x0FFF_FFFF => Some((a & 0x00FF_FFFF) as usize),
             _ => None,
         }
+    }
+
+    /// Returns true only for the side-effect-free `NOP; BRA PC; NOP` loop in RAM.
+    pub(crate) fn idle_spin_loop_at(&self, pc: u32) -> bool {
+        if pc & 1 != 0 {
+            return false;
+        }
+        let Some(start) = Self::ram_offset(pc) else {
+            return false;
+        };
+        let Some(branch) = Self::ram_offset(pc.wrapping_add(2)) else {
+            return false;
+        };
+        let Some(delay) = Self::ram_offset(pc.wrapping_add(4)) else {
+            return false;
+        };
+        if branch != start + 2 || delay != branch + 2 {
+            return false;
+        }
+        let Some(first) = self.ram.get(start..start + 2) else {
+            return false;
+        };
+        let Some(second) = self.ram.get(branch..branch + 2) else {
+            return false;
+        };
+        let Some(third) = self.ram.get(delay..delay + 2) else {
+            return false;
+        };
+        u16::from_le_bytes([first[0], first[1]]) == 0x0009
+            && u16::from_le_bytes([second[0], second[1]]) == 0xAFFD
+            && u16::from_le_bytes([third[0], third[1]]) == 0x0009
     }
 
     #[inline]

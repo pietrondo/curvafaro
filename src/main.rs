@@ -20,6 +20,7 @@ mod gen;
 mod launcher;
 mod mechanics;
 mod png;
+mod settings;
 mod sh4;
 mod sha256;
 mod verify;
@@ -1153,23 +1154,75 @@ fn run_app(
     // 2.000.000 istruzioni = un frame video del runtime. Per lo screenshot si
     // ferma dopo 120 frame; senza l'opzione la finestra resta aperta.
     let total_frames: u32 = if shot.is_some() || frame_out.is_some() { 120 } else { u32::MAX };
+    let mut settings_overlay = settings::SettingsOverlay::load(&data_dir());
+    const SETTINGS_INPUT_KEYS: [i32; 17] = [
+        0x78, 0x1B, 0x25, 0x27, 0x26, 0x28, 0x0D, // F9, Escape, arrows, Enter
+        0x5A, 0x20, 0x58, 0x08, 0x41, 0x53, 0x57, 0xA1, 0x51, 0xA0, // Maple bindings
+    ];
+    let mut previous_escape_down = false;
+    let mut suppress_held_keys = [false; SETTINGS_INPUT_KEYS.len()];
     for _frame in 0..total_frames {
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
         let steps = if shot.is_some() || frame_out.is_some() { 500_000 } else { 2_000_000 };
+        let mut settings_blocked_frame = false;
         if !background {
-            if platform::key_down(0x1B) {
-                break;
+            let was_open = settings_overlay.is_open();
+            let down = SETTINGS_INPUT_KEYS.map(platform::key_down);
+            let escape_pressed = down[1] && !previous_escape_down;
+            previous_escape_down = down[1];
+            settings_overlay.update(std::array::from_fn(|index| down[index]));
+            let menu_active = was_open || settings_overlay.is_open();
+            if menu_active {
+                for (blocked, is_down) in suppress_held_keys.iter_mut().zip(down) {
+                    *blocked |= is_down;
+                }
+            } else {
+                for (blocked, is_down) in suppress_held_keys.iter_mut().zip(down) {
+                    if !is_down {
+                        *blocked = false;
+                    }
+                }
             }
-            platform::poll_pad_from_keyboard(&mut g.cpu.mem.pad);
+            settings_blocked_frame = menu_active || suppress_held_keys.iter().any(|blocked| *blocked);
+            if settings_overlay.is_open() && !was_open {
+                g.cpu.mem.pad = dc::mem::Pad::new();
+            }
+            if !settings_blocked_frame {
+                if escape_pressed {
+                    break;
+                }
+                platform::poll_pad_from_keyboard(&mut g.cpu.mem.pad);
+            }
         }
-        if native_window { g.run_native(steps); } else { g.run(steps); }
+        if !settings_blocked_frame {
+            if native_window { g.run_native(steps); } else { g.run(steps); }
+        }
         if !background {
             if let Some(w) = &window {
                 if w.pump() {
                     break;
                 }
-                if let Some(f) = &g.frame {
+                if settings_overlay.is_open() {
+                    if let Some(f) = &g.frame {
+                        if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
+                            settings_overlay.draw_over(
+                                &overlay_canvas,
+                                &f.pixels,
+                                f.width as i32,
+                                f.height as i32,
+                            );
+                            w.present(&overlay_canvas.pixels(), f.width as i32, f.height as i32);
+                        } else {
+                            w.present(&f.pixels, f.width as i32, f.height as i32);
+                        }
+                    } else if let Some(c) = &canvas {
+                        view::draw(c, &g, disc_path);
+                        let base = c.pixels();
+                        settings_overlay.draw_over(c, &base, WIDTH, HEIGHT);
+                        w.present(&c.pixels(), WIDTH, HEIGHT);
+                    }
+                } else if let Some(f) = &g.frame {
                     w.present(&f.pixels, f.width as i32, f.height as i32);
                 } else if let Some(c) = &canvas {
                     view::draw(c, &g, disc_path);

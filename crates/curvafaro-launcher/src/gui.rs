@@ -31,62 +31,6 @@ enum WorkerEvent {
     Done { ok: bool, message: String },
 }
 
-struct FilePicker {
-    dir: PathBuf,
-    entries: Vec<PathBuf>,
-    error: String,
-}
-
-impl FilePicker {
-    fn new(current_disc: &str) -> Self {
-        let initial = Path::new(current_disc);
-        let dir = if initial.is_dir() {
-            initial.to_path_buf()
-        } else if let Some(parent) = initial.parent().filter(|p| p.is_dir()) {
-            parent.to_path_buf()
-        } else {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        };
-        let mut picker = Self {
-            dir,
-            entries: Vec::new(),
-            error: String::new(),
-        };
-        picker.refresh();
-        picker
-    }
-
-    fn refresh(&mut self) {
-        self.entries.clear();
-        self.error.clear();
-        match std::fs::read_dir(&self.dir) {
-            Ok(read) => {
-                let mut dirs = Vec::new();
-                let mut files = Vec::new();
-                for entry in read.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        dirs.push(path);
-                    } else if path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|ext| {
-                            ext.eq_ignore_ascii_case("nrg") || ext.eq_ignore_ascii_case("iso")
-                        })
-                    {
-                        files.push(path);
-                    }
-                }
-                dirs.sort();
-                files.sort();
-                self.entries.extend(dirs);
-                self.entries.extend(files);
-            }
-            Err(err) => self.error = err.to_string(),
-        }
-    }
-}
-
 pub struct LauncherApp {
     settings: Settings,
     data_dir: PathBuf,
@@ -95,7 +39,6 @@ pub struct LauncherApp {
     log: String,
     busy: bool,
     started_at: Option<Instant>,
-    picker: Option<FilePicker>,
     logo: Option<egui::TextureHandle>,
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
@@ -121,7 +64,6 @@ impl LauncherApp {
             log: String::new(),
             busy: false,
             started_at: None,
-            picker: None,
             logo,
             tx,
             rx,
@@ -240,7 +182,7 @@ impl LauncherApp {
 }
 
 impl eframe::App for LauncherApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         apply_theme(ctx);
         self.drain_events();
         if self.busy {
@@ -322,7 +264,41 @@ impl eframe::App for LauncherApp {
                             self.save_settings();
                         }
                         if ui.button(t(&lang, "browse")).clicked() {
-                            self.picker = Some(FilePicker::new(&self.settings.disc_path));
+                            let current_disc = PathBuf::from(self.settings.disc_path.trim());
+                            let initial_dir = current_disc
+                                .parent()
+                                .filter(|path| path.is_dir())
+                                .map(Path::to_path_buf)
+                                .or_else(|| {
+                                    runner::detect_default_disc().and_then(|path| {
+                                        path.parent()
+                                            .filter(|parent| parent.is_dir())
+                                            .map(Path::to_path_buf)
+                                    })
+                                })
+                                .or_else(|| std::env::current_dir().ok())
+                                .unwrap_or_else(|| PathBuf::from("."));
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title(t(&lang, "picker_title"))
+                                .add_filter("Dreamcast disc images", &["nrg", "iso"])
+                                .set_directory(initial_dir)
+                                .set_parent(frame)
+                                .pick_file()
+                            {
+                                let supported = path
+                                    .extension()
+                                    .and_then(|extension| extension.to_str())
+                                    .is_some_and(|extension| {
+                                        extension.eq_ignore_ascii_case("nrg")
+                                            || extension.eq_ignore_ascii_case("iso")
+                                    });
+                                if supported {
+                                    self.settings.disc_path = path.display().to_string();
+                                    self.save_settings();
+                                } else {
+                                    self.status = "Choose an .nrg or .iso disc image.".to_owned();
+                                }
+                            }
                         }
                     });
                 });
@@ -462,64 +438,6 @@ impl eframe::App for LauncherApp {
                 });
             });
 
-        // Built-in file picker modal.
-        let mut close_picker = false;
-        let mut selected_file: Option<PathBuf> = None;
-        if let Some(picker) = &mut self.picker {
-            egui::Window::new(t(&lang, "picker_title"))
-                .collapsible(false)
-                .resizable(true)
-                .default_size([560.0, 380.0])
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button(t(&lang, "picker_up")).clicked() {
-                            if let Some(parent) = picker.dir.parent() {
-                                picker.dir = parent.to_path_buf();
-                                picker.refresh();
-                            }
-                        }
-                        ui.label(picker.dir.display().to_string());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(t(&lang, "picker_close")).clicked() {
-                                close_picker = true;
-                            }
-                        });
-                    });
-                    if !picker.error.is_empty() {
-                        ui.label(egui::RichText::new(&picker.error).color(BEAM_GOLD));
-                    }
-                    ui.separator();
-                    let mut navigate: Option<PathBuf> = None;
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for entry in &picker.entries {
-                            let label = entry
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| entry.display().to_string());
-                            let prefix = if entry.is_dir() { "[DIR] " } else { "[DISC] " };
-                            if ui.selectable_label(false, format!("{prefix}{label}")).clicked() {
-                                if entry.is_dir() {
-                                    navigate = Some(entry.clone());
-                                } else {
-                                    selected_file = Some(entry.clone());
-                                }
-                            }
-                        }
-                    });
-                    if let Some(next_dir) = navigate {
-                        picker.dir = next_dir;
-                        picker.refresh();
-                    }
-                });
-        }
-        if let Some(file) = selected_file {
-            self.settings.disc_path = file.display().to_string();
-            self.save_settings();
-            close_picker = true;
-        }
-        if close_picker {
-            self.picker = None;
-        }
     }
 }
 

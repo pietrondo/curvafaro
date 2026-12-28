@@ -9,6 +9,10 @@ license = "GPL-2.0-or-later"
 name = "segagt"
 path = "src/main.rs"
 
+[[bin]]
+name = "disc-audit"
+path = "src/bin/disc_audit.rs"
+
 [dependencies]
 
 [profile.dev]

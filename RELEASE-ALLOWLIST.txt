@@ -33,6 +33,7 @@ functions.extra
 mechanics.json
 recomplauncher.json
 src/bin/diag.rs
+src/bin/disc_audit.rs
 src/boot.rs
 src/canvas.rs
 src/canvas_sw.rs
@@ -61,6 +62,7 @@ src/sh4/discover.rs
 src/sh4/emit.rs
 src/sh4/mod.rs
 src/sha256.rs
+src/settings.rs
 src/verify.rs
 src/view.rs
 src/win.rs

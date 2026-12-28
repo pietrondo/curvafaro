@@ -360,7 +360,12 @@ fn main() {
             eprintln!("finestra non creata");
             std::process::exit(1);
         };
+        let frame_budget = std::time::Duration::from_millis(20);
+        let mut fps_mark = std::time::Instant::now();
+        let mut fps_frames = 0u32;
+        let mut fps_display = 0.0f64;
         loop {
+            let frame_start = std::time::Instant::now();
             if w.pump() || win::key_down(0x1B) {
                 break;
             }
@@ -369,8 +374,16 @@ fn main() {
             if let Some(f) = &g.frame {
                 w.present(&f.pixels, f.width as i32, f.height as i32);
             }
+            fps_frames += 1;
+            let fps_dt = fps_mark.elapsed().as_secs_f64();
+            if fps_dt >= 0.5 {
+                fps_display = fps_frames as f64 / fps_dt;
+                fps_frames = 0;
+                fps_mark = std::time::Instant::now();
+            }
             w.set_title(&format!(
-                "Curvafaro - Sega GT | frame {} | {}M instr | render {} | PC 0x{:08x}",
+                "Curvafaro - Sega GT | {:.1} fps | frame {} | {}M instr | render {} | PC 0x{:08x}",
+                fps_display,
                 g.cpu.mem.video.frame,
                 g.cpu.steps / 1_000_000,
                 g.cpu.mem.render_count,
@@ -379,6 +392,9 @@ fn main() {
             if let Some(why) = &g.stopped {
                 eprintln!("fermato: {why}");
                 break;
+            }
+            if let Some(rem) = frame_budget.checked_sub(frame_start.elapsed()) {
+                std::thread::sleep(rem);
             }
         }
         return;

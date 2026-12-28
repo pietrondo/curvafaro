@@ -10,6 +10,10 @@ use std::io::{Read, Seek, SeekFrom};
 pub const SECTOR_SIZE: u64 = 2336;
 pub const DATA_OFFSET: u64 = 8;
 pub const DATA_SIZE: usize = 2048;
+/// Bound the largest in-memory read of an image-provided ISO extent.
+pub const MAX_READ_SIZE: usize = 256 * 1024 * 1024;
+const MAX_DIRECTORY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DIRECTORY_ENTRIES: usize = 16_384;
 /// Offset nel file del settore LBA `BASE_LBA`.
 pub const BASE_OFF: u64 = 455_754_096;
 pub const BASE_LBA: u32 = 205_023;
@@ -52,10 +56,46 @@ impl Disc {
 
     /// Legge `size` byte a partire dal settore `lba`.
     pub fn read_at(&mut self, lba: u32, size: usize) -> std::io::Result<Vec<u8>> {
-        let sectors = (size + DATA_SIZE - 1) / DATA_SIZE;
-        let mut out = Vec::with_capacity(sectors * DATA_SIZE);
+        if size > MAX_READ_SIZE {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "requested disc extent exceeds the {MAX_READ_SIZE}-byte in-memory read limit"
+                ),
+            ));
+        }
+        let sectors = size.checked_add(DATA_SIZE - 1).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "disc extent size overflow")
+        })? / DATA_SIZE;
+        let capacity = sectors.checked_mul(DATA_SIZE).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "disc extent capacity overflow",
+            )
+        })?;
+        if sectors != 0 {
+            let last_sector_offset = (sectors as u64 - 1)
+                .checked_mul(SECTOR_SIZE)
+                .and_then(|span| self.offset_of(lba).checked_add(span))
+                .and_then(|offset| offset.checked_add(DATA_SIZE as u64))
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "disc extent offset overflow",
+                    )
+                })?;
+            if last_sector_offset > self.file.metadata()?.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "disc extent reaches beyond the image file",
+                ));
+            }
+        }
+        let mut out = Vec::with_capacity(capacity);
         for i in 0..sectors {
-            self.file.seek(SeekFrom::Start(self.offset_of(lba) + i as u64 * SECTOR_SIZE))?;
+            self.file.seek(SeekFrom::Start(
+                self.offset_of(lba) + i as u64 * SECTOR_SIZE,
+            ))?;
             let mut buf = vec![0u8; DATA_SIZE];
             self.file.read_exact(&mut buf)?;
             out.extend_from_slice(&buf);
@@ -93,15 +133,32 @@ impl Disc {
         let root_lba = Self::le32(&pvd, 156 + 2);
         let root_size = Self::le32(&pvd, 156 + 10);
         let mut out = Vec::new();
-        self.walk(root_lba, root_size, "", &mut out, 0)?;
+        let mut directory_budget = MAX_DIRECTORY_BYTES;
+        self.walk(root_lba, root_size, "", &mut out, 0, &mut directory_budget)?;
         Ok(out)
     }
 
-    fn walk(&mut self, lba: u32, size: u32, prefix: &str, out: &mut Vec<Entry>, depth: u32) -> std::io::Result<()> {
+    fn walk(
+        &mut self,
+        lba: u32,
+        size: u32,
+        prefix: &str,
+        out: &mut Vec<Entry>,
+        depth: u32,
+        directory_budget: &mut usize,
+    ) -> std::io::Result<()> {
         if depth > 8 || size == 0 || lba == 0 {
             return Ok(());
         }
-        let data = self.read_at(lba, size as usize)?;
+        let size = size as usize;
+        if size > *directory_budget {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ISO directory tree exceeds the total directory-data limit",
+            ));
+        }
+        *directory_budget -= size;
+        let data = self.read_at(lba, size)?;
         let mut pos = 0usize;
         while pos + 34 <= data.len() {
             let rec_len = data[pos] as usize;
@@ -127,9 +184,27 @@ impl Disc {
             let ext_size = Self::le32(rec, 10);
             let is_dir = rec[25] & 2 != 0;
             let path = format!("{}{}", prefix, name);
-            out.push(Entry { path: path.clone(), lba: ext_lba, size: ext_size, is_dir });
+            if out.len() >= MAX_DIRECTORY_ENTRIES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "ISO directory tree exceeds the total entry limit",
+                ));
+            }
+            out.push(Entry {
+                path: path.clone(),
+                lba: ext_lba,
+                size: ext_size,
+                is_dir,
+            });
             if is_dir {
-                self.walk(ext_lba, ext_size, &format!("{}/", path), out, depth + 1)?;
+                self.walk(
+                    ext_lba,
+                    ext_size,
+                    &format!("{}/", path),
+                    out,
+                    depth + 1,
+                    directory_budget,
+                )?;
             }
         }
         Ok(())
@@ -138,11 +213,19 @@ impl Disc {
     /// Cerca una voce per nome (case-insensitive, con o senza punto e versione).
     pub fn find(&self, entries: &[Entry], name: &str) -> Option<Entry> {
         let want = name.to_ascii_uppercase();
-        entries.iter().find(|e| {
-            let base = e.path.rsplit('/').next().unwrap_or(&e.path).to_ascii_uppercase();
-            let trimmed = base.split(';').next().unwrap_or(&base);
-            trimmed == want || trimmed.trim_end_matches('.') == want
-        }).cloned()
+        entries
+            .iter()
+            .find(|e| {
+                let base = e
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&e.path)
+                    .to_ascii_uppercase();
+                let trimmed = base.split(';').next().unwrap_or(&base);
+                trimmed == want || trimmed.trim_end_matches('.') == want
+            })
+            .cloned()
     }
 
     /// Reads the disc's Table of Contents from NRG footer chunks (`DAOI`/`ETNF`).
@@ -152,7 +235,11 @@ impl Disc {
             return parsed;
         }
         DiscToc {
-            tracks: vec![TocTrack { number: 1, ctrl: 4, start_fad: 150 }],
+            tracks: vec![TocTrack {
+                number: 1,
+                ctrl: 4,
+                start_fad: 150,
+            }],
             leadout_fad: 356_640,
         }
     }
@@ -168,7 +255,10 @@ impl Disc {
         let (footer_off, trailer_len) = if &tail[0..4] == b"NER5" {
             (u64::from_be_bytes(tail[4..12].try_into().ok()?), 12u64)
         } else if &tail[4..8] == b"NERO" {
-            (u32::from_be_bytes(tail[8..12].try_into().ok()?) as u64, 8u64)
+            (
+                u32::from_be_bytes(tail[8..12].try_into().ok()?) as u64,
+                8u64,
+            )
         } else {
             return None;
         };
@@ -233,7 +323,11 @@ impl Disc {
                     let start_fad = lba.saturating_add(150);
                     let end_fad = start_fad.saturating_add(len / sector_size);
                     let number = tracks.len() as u8 + 1;
-                    tracks.push(TocTrack { number, ctrl, start_fad });
+                    tracks.push(TocTrack {
+                        number,
+                        ctrl,
+                        start_fad,
+                    });
                     leadout_fad = leadout_fad.max(end_fad);
                 }
             }
@@ -242,7 +336,10 @@ impl Disc {
         if tracks.is_empty() {
             return None;
         }
-        Some(DiscToc { tracks, leadout_fad })
+        Some(DiscToc {
+            tracks,
+            leadout_fad,
+        })
     }
 }
 
@@ -299,9 +396,30 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(toc.tracks.len(), 3);
-        assert_eq!((toc.tracks[0].number, toc.tracks[0].ctrl, toc.tracks[0].start_fad), (1, 0, 150));
-        assert_eq!((toc.tracks[1].number, toc.tracks[1].ctrl, toc.tracks[1].start_fad), (2, 0, 1000));
-        assert_eq!((toc.tracks[2].number, toc.tracks[2].ctrl, toc.tracks[2].start_fad), (3, 4, 13400));
+        assert_eq!(
+            (
+                toc.tracks[0].number,
+                toc.tracks[0].ctrl,
+                toc.tracks[0].start_fad
+            ),
+            (1, 0, 150)
+        );
+        assert_eq!(
+            (
+                toc.tracks[1].number,
+                toc.tracks[1].ctrl,
+                toc.tracks[1].start_fad
+            ),
+            (2, 0, 1000)
+        );
+        assert_eq!(
+            (
+                toc.tracks[2].number,
+                toc.tracks[2].ctrl,
+                toc.tracks[2].start_fad
+            ),
+            (3, 4, 13400)
+        );
         assert_eq!(toc.leadout_fad, 13500);
     }
 }

@@ -112,6 +112,7 @@ fn trace_mode(disc_path: &str, steps: u64, every: u64, native: bool) -> Result<V
     let stamp = module_stamp();
     let stamp_matches = validate_native_stamp(module_linked, stamp, &program.sha256).is_ok();
     let mut g = Game::boot(disc_path)?;
+    g.idle_skip = false;
     let mut out = vec![format!(
         "{{\"format\":\"{}\",\"source\":\"{}\",\"revision\":\"{}\",\"program_sha256\":\"{}\",\"disc_layout_sha256\":\"{}\",\"mode\":\"{}\",\"aot_module_linked\":\"{}\",\"aot_stamp_match\":\"{}\",\"aot_stamp\":\"{}\",\"steps\":\"{}\",\"every\":\"{}\",\"checkpoint_origin\":\"boot\"}}",
         TRACE_FORMAT,

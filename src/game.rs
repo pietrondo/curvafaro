@@ -3,9 +3,9 @@
 use crate::dc;
 use crate::disc::Disc;
 
-/// Ultimo PC eseguito e ultima fase del ciclo di esecuzione. La diagnostica
-/// li legge da un thread di guardia: servono a capire dove il boot si blocca
-/// quando il guest smette di avanzare.
+/// Watchdog sample: LAST_PC/LAST_STAGE track coarse execution progress; the
+/// interpreter updates them every 4096 instructions, without per-instruction
+/// stage transitions for performance.
 pub static LAST_PC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub static LAST_STAGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -55,6 +55,10 @@ pub struct Game {
     pub hotspot: bool,
     /// Punto di rottura per la diagnostica: si ferma lì e stampa lo stato.
     pub break_at: Option<u32>,
+    /// Fast-forward the verified side-effect-free SH-4 spin loop scanline-by-scanline.
+    pub idle_skip: bool,
+    /// Number of SH-4 cycles fast-forwarded in idle wait loops (diagnostic).
+    pub idle_skipped_steps: u64,
 }
 
 impl Game {
@@ -87,7 +91,7 @@ impl Game {
         let mut bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None })
+        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None, idle_skip: true, idle_skipped_steps: 0 })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
@@ -170,6 +174,11 @@ impl Game {
         let mut last_print = std::time::Instant::now();
         let mut last_pc = 0u32;
         let mut stuck = 0u64;
+        let can_idle_skip = self.idle_skip
+            && self.watch.is_none()
+            && self.break_at.is_none()
+            && !self.hotspot
+            && !irq_probe;
         while self.cpu.steps.saturating_sub(start_steps) < max_steps {
             // La stampa va prima delle uscite anticipate (chiamate BIOS e
             // interrupt): cosi' si vede anche quando il guest gira in un
@@ -209,22 +218,26 @@ impl Game {
                     );
                 }
             }
-            LAST_PC.store(pc, std::sync::atomic::Ordering::Relaxed);
-            LAST_STAGE.store(1, std::sync::atomic::Ordering::Relaxed);
-            let bios_log_before = self.bios.log.len();
-            if self.bios.dispatch(&mut self.cpu, &mut self.disc) {
-                for detail in self.bios.log.iter().skip(bios_log_before) {
-                    self.events.push(BootEvent {
-                        instruction: self.cpu.steps,
-                        kind: "bios",
-                        detail: detail.clone(),
-                    });
+            if self.cpu.steps & 0xFFF == 0 {
+                LAST_PC.store(pc, std::sync::atomic::Ordering::Relaxed);
+                LAST_STAGE.store(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if pc >= dc::bios::TRAP_BASE && pc < dc::bios::TRAP_BASE + 20 {
+                let bios_log_before = self.bios.log.len();
+                if self.bios.dispatch(&mut self.cpu, &mut self.disc) {
+                    for detail in self.bios.log.iter().skip(bios_log_before) {
+                        self.events.push(BootEvent {
+                            instruction: self.cpu.steps,
+                            kind: "bios",
+                            detail: detail.clone(),
+                        });
+                    }
+                    if self.bios.system_reset {
+                        self.stopped = Some("il gioco ha chiesto il riavvio al menu del BIOS".to_string());
+                        return;
+                    }
+                    continue;
                 }
-                if self.bios.system_reset {
-                    self.stopped = Some("il gioco ha chiesto il riavvio al menu del BIOS".to_string());
-                    return;
-                }
-                continue;
             }
             // Holly IRL is delivered through the architectural SH-4 exception
             // path; the software table at VBR+0x200 is not an interrupt vector.
@@ -270,6 +283,25 @@ impl Game {
                         kind: "irq",
                         detail,
                     });
+                    continue;
+                }
+            }
+            if can_idle_skip
+                && self.cpu.mem.idle_spin_loop_at(pc)
+                && !self.cpu.mem.any_tmu_running()
+                && (self.cpu.sr & (1 << 28)) == 0
+                && ((self.cpu.sr >> 4) & 0xF) < 15
+            {
+                let remaining = max_steps.saturating_sub(self.cpu.steps.saturating_sub(start_steps));
+                let jump = self.cpu.mem.video.steps_to_next_line().min(remaining) & !1;
+                if jump > 1 {
+                    self.cpu.steps = self.cpu.steps.wrapping_add(jump);
+                    self.idle_skipped_steps = self.idle_skipped_steps.wrapping_add(jump);
+                    self.cpu.mem.advance_skipped_instructions(jump);
+                    let total_arm = arm7_budget as u64 + jump;
+                    let arm_steps = total_arm / 9;
+                    arm7_budget = (total_arm % 9) as u32;
+                    self.arm7.advance_steps(&mut self.cpu.mem, arm_steps);
                     continue;
                 }
             }
@@ -340,16 +372,13 @@ impl Game {
                         self.stopped = Some(reason);
                         return;
                     }
-                    LAST_STAGE.store(3, std::sync::atomic::Ordering::Relaxed);
                     self.cpu.step();
-                    LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);
                     self.cpu.mem.tick_video(1);
                     arm7_budget += 1;
                     if arm7_budget >= 9 {
                         arm7_budget = 0;
                         self.step_arm7();
                     }
-                    LAST_STAGE.store(0, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             if self.sp_low.is_none() && self.cpu.r[15] < 0x8C00_C000 {
@@ -436,6 +465,7 @@ mod native_mode_tests {
             events: Vec::new(), recent: Default::default(), bad_pr: None, sp_low: None,
             frame: None,
             hotspots: Default::default(), hotspot: false, break_at: None,
+            idle_skip: false, idle_skipped_steps: 0,
         };
         game.run_native(1);
         assert_eq!(game.cpu.steps, 0);
@@ -454,5 +484,116 @@ mod native_mode_tests {
     #[test]
     fn interpreter_diagnostic_keeps_untranslated_pc_available() {
         assert_eq!(untranslated_native_reason(false, 0x8C01_2340), None);
+    }
+
+    #[test]
+    fn idle_skip_fast_forwards_exact_readonly_spin_loop() {
+        // Side-effect-free SH-4 loop: NOP; BRA PC (0xAFFD); NOP
+        let pc = 0x8C01_0000u32;
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.pc = pc;
+        cpu.sr = 0x4000_0000; // MD=1, BL=0, IMASK=0
+        cpu.mem.write16(pc, 0x0009); // nop
+        cpu.mem.write16(pc + 2, 0xAFFD); // bra pc (pc+2+4 + (-3)*2 = pc)
+        cpu.mem.write16(pc + 4, 0x0009); // nop delay slot
+        let mut game = super::Game {
+            cpu,
+            arm7: crate::dc::arm7::Arm7::new(),
+            bios: crate::dc::bios::Bios::new(),
+            disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
+            entry: pc,
+            program_sha256: String::new(),
+            stopped: None,
+            watch: None,
+            watch_hits: Vec::new(),
+            native_blocks: 0,
+            events: Vec::new(),
+            recent: Default::default(),
+            bad_pr: None,
+            sp_low: None,
+            frame: None,
+            hotspots: Default::default(),
+            hotspot: false,
+            break_at: None,
+            idle_skip: true,
+            idle_skipped_steps: 0,
+        };
+        game.run(4_000_000);
+        assert!(game.idle_skipped_steps > 3_500_000, "expected fast-forward, got {}", game.idle_skipped_steps);
+        assert_eq!(game.cpu.mem.video.frame, 1);
+    }
+
+    #[test]
+    fn idle_skip_does_not_fire_when_loop_writes_ram() {
+        // Loop that writes to RAM: MOV.L R0, @R1 (0x2102); BRA -2 (0xAFFD); NOP
+        let pc = 0x8C01_0000u32;
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.pc = pc;
+        cpu.sr = 0x4000_0000;
+        cpu.r[1] = 0x8C02_0000;
+        cpu.mem.write16(pc, 0x2102); // mov.l r0, @r1
+        cpu.mem.write16(pc + 2, 0xAFFD); // bra pc
+        cpu.mem.write16(pc + 4, 0x0009); // nop
+        let mut game = super::Game {
+            cpu,
+            arm7: crate::dc::arm7::Arm7::new(),
+            bios: crate::dc::bios::Bios::new(),
+            disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
+            entry: pc,
+            program_sha256: String::new(),
+            stopped: None,
+            watch: None,
+            watch_hits: Vec::new(),
+            native_blocks: 0,
+            events: Vec::new(),
+            recent: Default::default(),
+            bad_pr: None,
+            sp_low: None,
+            frame: None,
+            hotspots: Default::default(),
+            hotspot: false,
+            break_at: None,
+            idle_skip: true,
+            idle_skipped_steps: 0,
+        };
+        game.run(500);
+        assert_eq!(game.idle_skipped_steps, 0);
+    }
+
+    #[test]
+    fn idle_skip_does_not_fire_when_loop_mutates_registers() {
+        // Counted register-only loop: DT R0 (0x4010); BF -2 (0x8BFD)
+        let pc = 0x8C01_0000u32;
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.pc = pc;
+        cpu.sr = 0x4000_0000;
+        cpu.r[0] = 200;
+        cpu.mem.write16(pc, 0x4010); // dt r0
+        cpu.mem.write16(pc + 2, 0x8BFD); // bf pc (pc+2+4 + (-3)*2 = pc)
+        let mut game = super::Game {
+            cpu,
+            arm7: crate::dc::arm7::Arm7::new(),
+            bios: crate::dc::bios::Bios::new(),
+            disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
+            entry: pc,
+            program_sha256: String::new(),
+            stopped: None,
+            watch: None,
+            watch_hits: Vec::new(),
+            native_blocks: 0,
+            events: Vec::new(),
+            recent: Default::default(),
+            bad_pr: None,
+            sp_low: None,
+            frame: None,
+            hotspots: Default::default(),
+            hotspot: false,
+            break_at: None,
+            idle_skip: true,
+            idle_skipped_steps: 0,
+        };
+        game.run(400);
+        assert_eq!(game.idle_skipped_steps, 0);
+        assert_eq!(game.cpu.r[0], 0);
     }
 }

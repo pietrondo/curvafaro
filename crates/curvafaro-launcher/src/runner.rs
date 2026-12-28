@@ -120,15 +120,20 @@ pub fn find_binary(stem: &str, data_dir: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Finds the folder containing clean Curvafaro Rust sources (`Cargo.toml` + `src/main.rs`).
+/// Finds the Curvafaro package root, not the nested launcher crate.
 pub fn find_source_root() -> Option<PathBuf> {
-    let is_root = |p: &Path| p.join("Cargo.toml").is_file() && p.join("src").join("main.rs").is_file();
+    let is_root = |p: &Path| {
+        p.join("Cargo.toml").is_file()
+            && p.join("src").join("main.rs").is_file()
+            && p.join("RELEASE-ALLOWLIST.txt").is_file()
+            && p.join("functions.extra").is_file()
+    };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if is_root(dir) {
                 return Some(dir.to_path_buf());
             }
-            for ancestor in dir.ancestors().take(5) {
+            for ancestor in dir.ancestors() {
                 if is_root(ancestor) {
                     return Some(ancestor.to_path_buf());
                 }
@@ -136,8 +141,10 @@ pub fn find_source_root() -> Option<PathBuf> {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        if is_root(&cwd) {
-            return Some(cwd);
+        for ancestor in cwd.ancestors() {
+            if is_root(ancestor) {
+                return Some(ancestor.to_path_buf());
+            }
         }
     }
     None
@@ -150,12 +157,18 @@ pub fn ensure_bootstrap_segagt(
     mut on_line: impl FnMut(&str),
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     let source_root = find_source_root();
+    let source_root_display = source_root
+        .as_ref()
+        .map_or_else(|| "<none>".to_owned(), |path| path.display().to_string());
+    on_line(&format!(
+        "Source package root selected by launcher: {source_root_display}"
+    ));
     if let Some(existing) = find_bootstrap_segagt(data_dir) {
         return Ok((existing, source_root));
     }
     let Some(src) = source_root else {
         return Err(
-            "Clean Curvafaro Rust sources (`Cargo.toml` + `src/main.rs`) were not found next to the launcher."
+            "Clean Curvafaro Rust package (`Cargo.toml`, `src/main.rs`, `RELEASE-ALLOWLIST.txt`, and `functions.extra`) was not found in the launcher executable or current-directory ancestor search."
                 .to_owned(),
         );
     };
@@ -174,12 +187,14 @@ pub fn ensure_bootstrap_segagt(
     }
     let built = bootstrap_target.join("release").join(exe_name("segagt"));
     if !built.is_file() {
-        return Err("Bootstrap cargo build succeeded, but segagt executable was not produced.".to_owned());
+        return Err(
+            "Bootstrap cargo build succeeded, but segagt executable was not produced.".to_owned(),
+        );
     }
     Ok((built, Some(src)))
 }
 
-/// Finds the bootstrap `segagt` binary next to the launcher or in local build caches.
+/// Finds only the dedicated bootstrap cache or a sibling bootstrap executable.
 pub fn find_bootstrap_segagt(data_dir: &Path) -> Option<PathBuf> {
     let name = exe_name("segagt");
     let cached = data_dir
@@ -199,7 +214,7 @@ pub fn find_bootstrap_segagt(data_dir: &Path) -> Option<PathBuf> {
             }
         }
     }
-    find_binary("segagt", data_dir)
+    None
 }
 
 /// Resolves which runtime binary to launch according to the user's selected backend.
@@ -278,7 +293,9 @@ fn run_streaming(
     mut on_line: impl FnMut(&str),
 ) -> Result<i32, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start process: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start process: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
