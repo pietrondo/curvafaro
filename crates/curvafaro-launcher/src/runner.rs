@@ -85,6 +85,13 @@ fn search_roots(data_dir: &Path) -> Vec<PathBuf> {
             .join("target")
             .join("release"),
     );
+    roots.push(
+        data_dir
+            .join("cache")
+            .join("bootstrap")
+            .join("target")
+            .join("release"),
+    );
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             roots.push(dir.to_path_buf());
@@ -113,9 +120,77 @@ pub fn find_binary(stem: &str, data_dir: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// Finds the bootstrap `segagt` binary next to the launcher (used for `--launcher-prepare`).
+/// Finds the folder containing clean Curvafaro Rust sources (`Cargo.toml` + `src/main.rs`).
+pub fn find_source_root() -> Option<PathBuf> {
+    let is_root = |p: &Path| p.join("Cargo.toml").is_file() && p.join("src").join("main.rs").is_file();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if is_root(dir) {
+                return Some(dir.to_path_buf());
+            }
+            for ancestor in dir.ancestors().take(5) {
+                if is_root(ancestor) {
+                    return Some(ancestor.to_path_buf());
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if is_root(&cwd) {
+            return Some(cwd);
+        }
+    }
+    None
+}
+
+/// Finds an existing bootstrap `segagt` binary, or compiles it locally from clean sources
+/// inside `{data}/cache/bootstrap` so no game binary ever ships precompiled in releases.
+pub fn ensure_bootstrap_segagt(
+    data_dir: &Path,
+    mut on_line: impl FnMut(&str),
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let source_root = find_source_root();
+    if let Some(existing) = find_bootstrap_segagt(data_dir) {
+        return Ok((existing, source_root));
+    }
+    let Some(src) = source_root else {
+        return Err(
+            "Clean Curvafaro Rust sources (`Cargo.toml` + `src/main.rs`) were not found next to the launcher."
+                .to_owned(),
+        );
+    };
+    let bootstrap_target = data_dir.join("cache").join("bootstrap").join("target");
+    fs::create_dir_all(&bootstrap_target).map_err(|e| e.to_string())?;
+    on_line("progress 0 0/5 Compiling local bootstrap translator from clean Rust sources");
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(&src)
+        .env("CARGO_TARGET_DIR", &bootstrap_target)
+        .args(["build", "--release", "--locked", "--offline"]);
+    let code = run_streaming(cmd, data_dir, &mut on_line)?;
+    if code != 0 {
+        return Err(format!(
+            "Could not compile local bootstrap from sources (exit code {code}). Install stable Rust (cargo) and Windows C++ build tools."
+        ));
+    }
+    let built = bootstrap_target.join("release").join(exe_name("segagt"));
+    if !built.is_file() {
+        return Err("Bootstrap cargo build succeeded, but segagt executable was not produced.".to_owned());
+    }
+    Ok((built, Some(src)))
+}
+
+/// Finds the bootstrap `segagt` binary next to the launcher or in local build caches.
 pub fn find_bootstrap_segagt(data_dir: &Path) -> Option<PathBuf> {
     let name = exe_name("segagt");
+    let cached = data_dir
+        .join("cache")
+        .join("bootstrap")
+        .join("target")
+        .join("release")
+        .join(&name);
+    if cached.is_file() {
+        return Some(cached);
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join(&name);
@@ -245,28 +320,21 @@ pub fn verify_disc(
     mut on_line: impl FnMut(&str),
 ) -> Result<(), String> {
     validate_disc_path(disc)?;
-    if let Some(segagt) = find_bootstrap_segagt(data_dir) {
-        let mut cmd = Command::new(&segagt);
-        cmd.args(["--verify-disc", "--disc"])
-            .arg(disc)
-            .env("RECOMPLAUNCHER_DATA", data_dir);
-        on_line(&format!("Running: {} --verify-disc", segagt.display()));
-        let code = run_streaming(cmd, data_dir, &mut on_line)?;
-        return if code == 0 {
-            Ok(())
-        } else {
-            Err(format!("Verification failed (exit code {code})"))
-        };
+    let (segagt, source_root) = ensure_bootstrap_segagt(data_dir, &mut on_line)?;
+    let mut cmd = Command::new(&segagt);
+    cmd.args(["--verify-disc", "--disc"])
+        .arg(disc)
+        .env("RECOMPLAUNCHER_DATA", data_dir);
+    if let Some(src) = source_root {
+        cmd.env("SEGAGT_PACKAGE_ROOT", src);
     }
-    let meta = fs::metadata(disc).map_err(|e| e.to_string())?;
-    let msg = format!(
-        "Disc readable: {} ({} bytes). Build segagt to run SHA-256 verification.",
-        disc.display(),
-        meta.len()
-    );
-    append_log(data_dir, &msg);
-    on_line(&msg);
-    Ok(())
+    on_line(&format!("Running: {} --verify-disc", segagt.display()));
+    let code = run_streaming(cmd, data_dir, &mut on_line)?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("Verification failed (exit code {code})"))
+    }
 }
 
 /// Runs the Easy Setup / local AOT preparation step.
@@ -283,17 +351,15 @@ pub fn run_prepare(
         ));
         return Err(err);
     }
-    let Some(segagt) = find_bootstrap_segagt(data_dir) else {
-        return Err(
-            "segagt executable not found next to the launcher. Build segagt first (`cargo build --release --bin segagt`)."
-                .to_owned(),
-        );
-    };
+    let (segagt, source_root) = ensure_bootstrap_segagt(data_dir, &mut on_line)?;
     let mut cmd = Command::new(&segagt);
     cmd.arg("--launcher-prepare")
         .arg(format!("--disc={}", disc.display()))
         .env("RECOMPLAUNCHER_DATA", data_dir)
         .env("SEGAGT_SETUP_LANG", lang);
+    if let Some(src) = source_root {
+        cmd.env("SEGAGT_PACKAGE_ROOT", src);
+    }
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code == 0 {
         Ok(())

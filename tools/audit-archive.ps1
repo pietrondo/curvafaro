@@ -32,7 +32,7 @@ try {
     foreach ($entry in $zip.Entries) {
         if ($entry.FullName.EndsWith('/')) { continue }
         $name = $entry.FullName.Replace('\', '/')
-        if ($AllowBootstrap -and ($name -ceq 'segagt.exe' -or $name -ceq 'diag.exe' -or $name -ceq 'curvafaro-launcher.exe')) { continue }
+        if ($AllowBootstrap -and $name -ceq 'curvafaro-launcher.exe') { continue }
         $why = Test-Forbidden $name
         if ($why) {
             Write-Host "VIETATO ($why): $name"

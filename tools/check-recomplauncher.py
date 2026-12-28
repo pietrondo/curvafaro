@@ -30,9 +30,10 @@ if args.zip:
     with zipfile.ZipFile(args.zip) as package:
         members = [name for name in package.namelist() if not name.endswith("/")]
         assert len(set(members)) == len(members)
-        assert set(members) <= allowed | {"segagt.exe", "diag.exe", "curvafaro-launcher.exe"}
+        assert set(members) <= allowed | {"curvafaro-launcher.exe"}
         assert all(not name.startswith("src/gen/") for name in members)
-        assert {"curvafaro-launcher.exe", "segagt.exe", "recomplauncher.json", "Cargo.toml",
+        assert "segagt.exe" not in members and "diag.exe" not in members
+        assert {"curvafaro-launcher.exe", "recomplauncher.json", "Cargo.toml",
                 "Cargo.lock", "src/main.rs", "src/gen.rs", "functions.extra",
                 "assets/branding/curvafaro.png"} <= set(members)
         assert json.loads(package.read("recomplauncher.json")) == manifest

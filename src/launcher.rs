@@ -162,6 +162,12 @@ fn source_contents(package: &Path) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
 }
 
 fn package_root() -> io::Result<PathBuf> {
+    if let Ok(root) = env::var("SEGAGT_PACKAGE_ROOT") {
+        let path = PathBuf::from(root);
+        if path.join("Cargo.toml").is_file() {
+            return Ok(path);
+        }
+    }
     env::current_exe()?
         .parent()
         .map(Path::to_path_buf)
