@@ -25,7 +25,16 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: interpreter reaches authentic `MODE SELECT`; native AOT remains in progress
+## Status: 50% of playable-preview gates passed; native AOT remains blocked
+
+![Playability roadmap: 5 of 10 preview gates passed. Interpreter reaches MODE SELECT; native AOT, original 3D race, host audio, and release validation remain open.](assets/playable-preview-status.svg)
+
+The **50%** is a release-preview checklist score, not a measure of translated code or hardware
+accuracy: five of ten equally weighted gates are verified. The interpreter boot, authentic title
+and menu, and controller navigation are real, but they do not prove that the native AOT game is
+playable. The next hard blocker is native PC `0x8c16d074`; the latest native checkpoint presented
+a frame but produced only 1 polygon, 0 triangles, and 0 textures. The original 3D race is not yet
+playable.
 
 ![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.255 Trasferimenti DMA al TA](assets/progress.svg)
 
@@ -54,7 +63,7 @@ race controls, and gameplay remain unverified.
 | Step | State | Evidence |
 | --- | --- | --- |
 | Reads your copy (`.nrg`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000`, 1,956,804 bytes |
-| Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions / 113,014 unique SH-4 addresses in 4,380 local modules |
+| Prepares SH-4 code (bounded) | works | `--prepare --max 6500`: 6,504 functions discovered / 113,014 unique SH-4 addresses in 4,380 local modules; this does not establish complete native AOT coverage |
 | Runs the recompiled program | partial | Interpreter `diag` reaches **`MODE SELECT`** at 3.2B; native AOT now passes hash-bound P1/P2 entries and FMAC/FABS/FSQRT/FSRRA, but the latest 2B-bounded run stops at 105,325,375 on `0x8c16d074`; it has not reached title/menu/gameplay |
 | Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
 | PVR2 / TA software rasterizer | partial | Interpreter `diag` renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, and **`MODE SELECT`** cleanly (`bad=0`); latest native AOT checkpoint presents a frame but has only 1 polygon and 0 triangles |
@@ -79,6 +88,14 @@ but there is no window yet.
 3. Verificare grafica 3D, audio host AICA, comandi, progressione, salvataggi VMU e installazione pulita RecompLauncher su Windows e Linux.
 
 Una data di rilascio non è ancora stimabile: il gioco raggiunge il menu principale `MODE SELECT`, ora l'obiettivo è la prima gara 3D.
+
+**Riferimenti tecnici per il prossimo ciclo**
+
+- [CAB2 `tools/discover.py`](https://github.com/Thiago86/CAB2/blob/main/tools/discover.py) automatizza il ciclo build → boot → raccolta del target di codice sconosciuto → aggiornamento della tabella → nuovo build. Adattare il metodo al nostro runner AOT per fermarsi sul primo target ignoto e conservarne PC, caller e contesto; non copiare il tool, che è legato a CAB2.
+- [dreamcomp architecture](https://github.com/danielgomesvieira2000/dreamcomp/blob/main/docs/ARCHITECTURE.md) separa translator, runtime hardware, renderer/audio, frontend e port layer e descrive run deterministiche con report e screenshot. Per Curvafaro la lezione pratica è tenere separati progresso del guest, pacchetti TA consumati e frame presentato, confrontando il checkpoint AOT con il trace Flycast già acquisito.
+- [Blue Stinger Recompiled su RecompLauncher](https://recomplauncher.com/game/bluestingerrecomp) documenta un percorso con Vulkan, fallback software, impostazioni in gioco e validazione contro Flycast. Sono riferimenti per la fase successiva: prima dimostrare geometria 3D corretta nel percorso software, poi valutare accelerazione grafica e opzioni; una GPU non può correggere TA che non produce triangoli.
+
+Il prossimo checkpoint tecnico è quindi `0x8c16d074`: classificare il target come funzione AOT mancante o istruzione non supportata, correggerlo e ripetere un boot limitato. Accettare il checkpoint grafico solo quando il percorso nativo presenta primitive 3D valide e confrontabili con Flycast; in seguito misurare texture, audio e controlli separatamente.
 
 ## Your copy
 
@@ -287,8 +304,8 @@ flow is adapted, not assumed.
 
 ## Limits
 
-- The original binary renders splash screens (`Presented by SEGA®`, `MPEG Sofdec`) and exits into main game code at 2.0B, but does not reach its menu or a race yet.
-- The native AOT `segagt` binary has not yet been regenerated/rebuilt after adding `Op::Pref` for Store Queues.
+- The interpreter-driven original binary reaches the authentic `MODE SELECT` menu at 3.2B instructions. The strict native AOT path still stops at untranslated PC `0x8c16d074`; it has not reached the title, menu, or a race.
+- At the latest native checkpoint, a 640×480 frame was presented and `STARTRENDER` was written, but the last PVR render had 1 polygon, 0 triangles, and 0 textures. GPU acceleration and original 3D gameplay are not verified.
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
 - One revision is verified; `.iso` is untested; all other disc formats are unsupported.

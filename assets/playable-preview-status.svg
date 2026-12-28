@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img" aria-labelledby="title desc">
+  <title id="title">Curvafaro playable preview status: 50 percent</title>
+  <desc id="desc">Five of ten equally weighted gates are verified. The interpreter reaches MODE SELECT. Native AOT gameplay, original 3D race rendering, host audio, and release validation remain incomplete.</desc>
+  <rect width="960" height="500" rx="16" fill="#101820"/>
+  <text x="32" y="48" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">PLAYABLE PREVIEW</text>
+  <text x="925" y="48" text-anchor="end" fill="#fbc433" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">50%</text>
+  <rect x="32" y="66" width="896" height="14" rx="7" fill="#273646"/>
+  <rect x="32" y="66" width="448" height="14" rx="7" fill="#62d98a"/>
+  <text x="32" y="108" fill="#9ba9b8" font-family="Segoe UI, sans-serif" font-size="14">5 / 10 equally weighted release-preview gates passed</text>
+  <text x="32" y="143" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">GATE</text>
+  <text x="928" y="143" text-anchor="end" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">STATUS</text>
+
+  <g font-family="Segoe UI, sans-serif" font-size="15">
+    <rect x="24" y="155" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="175" fill="#dce4ec">Original disc identity verified</text><text x="920" y="175" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="188" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="208" fill="#dce4ec">Bounded SH-4 preparation succeeds (6,504 functions)</text><text x="920" y="208" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="221" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="241" fill="#dce4ec">Interpreter boots the original game</text><text x="920" y="241" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="254" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="274" fill="#dce4ec">Authentic intro, title, and MODE SELECT render</text><text x="920" y="274" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="287" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="307" fill="#dce4ec">Controller navigates the original menus</text><text x="920" y="307" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="320" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="340" fill="#dce4ec">Native AOT reaches the title/menu</text><text x="920" y="340" text-anchor="end" fill="#fbc433" font-weight="700">OPEN</text>
+    <rect x="24" y="353" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="373" fill="#dce4ec">Native PVR renders textured 3D geometry</text><text x="920" y="373" text-anchor="end" fill="#fbc433" font-weight="700">OPEN</text>
+    <rect x="24" y="386" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="406" fill="#dce4ec">Original 3D race is playable with controls</text><text x="920" y="406" text-anchor="end" fill="#fbc433" font-weight="700">OPEN</text>
+    <rect x="24" y="419" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="439" fill="#dce4ec">Host AICA audio verified</text><text x="920" y="439" text-anchor="end" fill="#fbc433" font-weight="700">OPEN</text>
+    <rect x="24" y="452" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="472" fill="#dce4ec">Settings and clean RecompLauncher install verified</text><text x="920" y="472" text-anchor="end" fill="#fbc433" font-weight="700">OPEN</text>
+  </g>
+</svg>
