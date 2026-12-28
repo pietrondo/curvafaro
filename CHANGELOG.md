@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-28
+
+First public development preview of Curvafaro (not yet playable to a 3D race).
+
+### Added (2026-12-28)
+- **Authentic Sega GT Main Menu (`MODE SELECT`) reached via live Maple input**:
+  - Full verified boot chain in `diag`: `Presented by SEGA®` → `MPEG Sofdec Copyright © 1998 CRI` → `Sega GT — PRESS START BUTTON` → `NEW GAME / CONTINUE` → **`MODE SELECT`** (`Championship`, `Single race`, `Time attack`, `Dual race`, `Replay booth`, `Memory card`, `Internet`, `Options`, 640×480, `render=462`, `polys=184`, `tris=366`, `TA dma=1255`, `bad=0`).
+- **Rust desktop launcher GUI & RecompLauncher SDK support** (`f6dffae`, `c7a9561`):
+  - Standalone `crates/curvafaro-launcher` (`eframe 0.31`) with `.nrg` disc selector, Play / Verify / Translate & Build actions, English/Italian UI, resolution & backend settings, live log pane, and headless `prepare`/`play`/`verify` CLI bridge.
+  - Upgraded `recomplauncher.json` (`start.opens = "game"`, TOML `config`/`settings`, `folders`, `saves`, `actions`, `exit_codes`, `mods: false`, `system`) validated against the official `recomplauncher.schema.json`.
+  - Updated `RELEASE-ALLOWLIST.txt`, `tools/check-recomplauncher.py`, `tools/package-recomplauncher.ps1`, and `tools/audit-archive.ps1`.
+- **GD-ROM `GDCC_GETTOC2` (`0x13`) & NRG v1/v2 (`DAOI`/`ETNF`) TOC parser** (`8ee3f70`):
+  - Eliminated the 1.71M `GETTOC2` retry loop (`cmds[19]` `1,710,987 → 1`) and halved 3.0B runtime.
+- **AOT SH-4 coverage** (`75c4e7f`):
+  - Emitted `StsPr`, `StsMach`, `StcGbr`, `LdsPr`, `LdsMach`, `LdsMacl`, `LdcGbr`, and `LdcVbr` in `src/sh4/emit.rs` and added `0x8c16ac02` to `functions.extra`.
+
+### Fixed (2026-12-28)
+- **ARM7 FIQ LDM writeback & banking** (`8a83653`, `pietr-sg93`):
+  - Preserved `SP_svc` across `LDMIA sp!, {pc}^` and restricted FIQ banking to `r8..r14`, unblocking the post-splash sound queue stall (`f_8c036814`) and unlocking the Sega GT Title Screen.
+
 ### Added (2026-12-27)
 - **Interactive Win32 window & Maple keyboard input** (`2f29cb3`):
   - Bordered resizable Win32 window (`WS_OVERLAPPEDWINDOW` + `GetClientRect`) when running interactively (`background = false`).
