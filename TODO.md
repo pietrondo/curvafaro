@@ -18,16 +18,16 @@ This file summarizes the current state and remaining milestones.
 - [x] `pietr-c8e1` — Dreamcast Area 3 RAM mirroring (`0x0C..=0x0F`, `0x8C..=0x8F`, `0xAC..=0xAF` → `& 0x00FF_FFFF`, Flycast `addrspace.cpp:453`): dropped 2.0B `unmapped` from `37,641 → 16,131` (−21,510).
 - [x] `pietr-sg93` — Fixed ARM7 FIQ `LDMIA sp!, {pc}^` writeback clobbering `SP_svc` and restricted FIQ banking to `r8..r14` (`8a83653`). Unblocked the 2.0B–2.8B post-splash sound queue stall (`f_8c036814`) and rendered the authentic 640×480 **Sega GT** Title Screen (`polys=56, tris=108, textures=12, bad=0`).
 - [x] GD-ROM `GDCC_GETTOC2` (`0x13`) + NRG v1/v2 (`DAOI` + `ETNF`) TOC parser (`8ee3f70`): eliminated the 1.71M retry storm (`cmds[19]` `1,710,987 → 1`), halved 3.0B runtime, and reached the pulsing **`PRESS START BUTTON`** Title Screen (`target/menu-3000.png`).
+- [x] Reached authentic **Sega GT Main Menu (`MODE SELECT`)** via live Maple input (`START` at 1.70B skips intro FMV → 2.23B skips title intro → 2.35B opens `NEW GAME / CONTINUE` (`target/mainmenu-2700.png`, `render=399, polys=47, tris=90, bad=0`) → 2.50B selects `NEW GAME` and enters **`MODE SELECT`** (`Championship`, `Single race`, `Time attack`, `Dual race`, `Replay booth`, `Memory card`, `Internet`, `Options` — `target/newgame-3200.png`, `render=462, polys=184, tris=366, TA dma=1255, bad=0`)).
+- [x] Added Rust desktop launcher GUI (`crates/curvafaro-launcher`, `eframe 0.31`) + schema-validated `recomplauncher.json` (`start.opens = "game"`, TOML config/settings, saves/logs folders, actions).
 
 ## In Progress
-- [ ] `pietr-uuew.5` — Native AOT verification (`boot-test` compiled `target/boot-test/segagt.exe`, reached 33.3M native instructions up to uncompiled entry `0x8c16ac02`) and Maple input from Title Screen (`PRESS START BUTTON`) into Main Menu and Race.
-- [ ] RecompLauncher SDK compliance & Rust desktop launcher GUI (`crates/curvafaro-launcher`, `recomplauncher.json` with `opens: "game"`, settings, saves/logs folders, and actions).
+- [ ] `pietr-uuew.5` — Native AOT verification (`StsPr`/`StsMach`/`StcGbr`/`Lds*`/`Ldc*` emitted + `0x8c16ac02` added in `75c4e7f`; regenerate via `--prepare` + rebuild `segagt`) and Maple navigation from **`MODE SELECT`** into **Single Race / Time Attack** and the first 3D race frame.
 
 ## Next Milestones
-- [x] Reach and capture authentic Sega GT Title / `PRESS START BUTTON` screen (`target/menu-3000.png`, `target/menu-3300.png`).
-- [ ] Advance past `PRESS START BUTTON` into Main Menu with Maple input and capture Main Menu frame.
-- [ ] Render and drive the first in-game 3D race frame; verify physics/HUD/controls against original behavior.
-- [ ] Add missing AOT entries (`0x8c16ac02`, `StsPr`/`StsMach`/`StcGbr` in `sh4/emit.rs`), regenerate `src/gen/` via `--prepare`, and verify full native AOT `segagt` boot + performance.
+- [x] Reach and capture authentic Sega GT Title / `PRESS START BUTTON` (`target/menu-3000.png`), `NEW GAME / CONTINUE` (`target/mainmenu-2700.png`), and **`MODE SELECT` Main Menu** (`target/newgame-3200.png`).
+- [ ] Navigate `MODE SELECT` → `Single race` / `Time attack` → car/track select → render and drive the first in-game 3D race frame; verify physics/HUD/controls against original behavior.
+- [ ] Regenerate `src/gen/` via `--prepare` and verify full native AOT `segagt` boot + performance through `MODE SELECT` and race.
 - [ ] Hook up host audio output from AICA wave memory / DSP (and fix remaining ARM7 instruction gaps).
 - [ ] Implement VMU save persistence under `RECOMPLAUNCHER_DATA`.
 - [ ] Complete RecompLauncher clean-PC packaging checklist (Windows + Linux) and pass `--audit-release`.

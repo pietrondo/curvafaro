@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="420" viewBox="0 0 900 420" role="img" aria-labelledby="title description">
   <title id="title">Curvafaro: Stato della ricompilazione</title>
-  <desc id="description">6.504 Routine Rust in tabella. 113.014 Indirizzi SH-4 unici in tabella. 1.205 Trasferimenti DMA al TA. Schermata titolo Sega GT (PRESS START BUTTON, 640x480) raggiunta su diag; AOT nativo a 33,3M istruzioni (fermo a 0x8C16AC02).</desc>
+  <desc id="description">6.504 Routine Rust in tabella. 113.014 Indirizzi SH-4 unici in tabella. 1.255 Trasferimenti DMA al TA. Menu principale Sega GT MODE SELECT (640x480, bad=0) raggiunto con input Maple su diag.</desc>
   <rect x="1" y="1" width="898" height="418" rx="20" fill="#111e27" stroke="#355363" stroke-width="2"/>
   <g font-family="system-ui, Segoe UI, sans-serif">
     <text x="32" y="40" fill="#83e4e6" font-size="14" font-weight="700" letter-spacing="2">DREAMCAST PAL / RUST</text>
@@ -13,14 +13,14 @@
     <text x="331" y="150" fill="#83e4e6" font-size="32" font-weight="750">113.014</text>
     <text x="331" y="179" fill="#e1e5e7" font-size="16">Indirizzi SH-4 unici in tabella</text>
     <rect x="596" y="110" width="272" height="93" rx="10" fill="none" stroke="#355363"/>
-    <text x="613" y="150" fill="#fbc433" font-size="32" font-weight="750">1.205</text>
+    <text x="613" y="150" fill="#fbc433" font-size="32" font-weight="750">1.255</text>
     <text x="613" y="179" fill="#e1e5e7" font-size="16">Trasferimenti DMA al TA</text>
-    <text x="32" y="243" fill="#fffdf8" font-size="22" font-weight="650">Schermata titolo Sega GT (PRESS START BUTTON) raggiunta.</text>
-    <text x="32" y="270" fill="#e1e5e7" font-size="17">640×480 (bad=0) su diag (3,1B, 437 render); AOT nativo a 33,3M (0x8C16AC02).</text>
+    <text x="32" y="243" fill="#fffdf8" font-size="22" font-weight="650">Menu principale Sega GT (MODE SELECT) raggiunto!</text>
+    <text x="32" y="270" fill="#e1e5e7" font-size="17">640×480 (462 render, 184 poli, bad=0) su diag (3,2B) con input Maple reale.</text>
     <path d="M32 290H868" stroke="#83e4e6" opacity=".28"/>
     <text x="32" y="316" fill="#83e4e6" font-size="13" font-weight="700" letter-spacing="1.4">PROSSIMI TRAGUARDI DA VERIFICARE</text>
-    <text x="32" y="341" fill="#e1e5e7" font-size="16">Sbloccare il passaggio da PRESS START al menu principale e avviare la prima gara 3D.</text>
-    <text x="32" y="364" fill="#e1e5e7" font-size="16">Completare la copertura AOT nativa, audio host AICA, salvataggi VMU e pacchetto RecompLauncher.</text>
-    <text x="32" y="393" fill="#bdc7c9" font-size="14">Conteggi verificati sulla build diagnostica (171/171 test diag, 2/2 test launcher), non percentuale.</text>
+    <text x="32" y="341" fill="#e1e5e7" font-size="16">Entrare in Single Race / Time Attack, selezionare auto e pista e avviare la prima gara 3D.</text>
+    <text x="32" y="364" fill="#e1e5e7" font-size="16">Rigenerare l'AOT nativo (segagt), collegare audio host AICA, salvataggi VMU e RecompLauncher.</text>
+    <text x="32" y="393" fill="#bdc7c9" font-size="14">Conteggi verificati sulla build diagnostica (172/172 test diag, 2/2 launcher), non percentuale.</text>
   </g>
 </svg>
