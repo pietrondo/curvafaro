@@ -253,7 +253,9 @@ impl Cpu {
             Op::MovWLoadInc => {
                 let a = r!(m);
                 self.r[n] = self.mem.read16(a) as i16 as i32 as u32;
-                self.r[m] = a.wrapping_add(2);
+                if n != m {
+                    self.r[m] = a.wrapping_add(2);
+                }
             }
             Op::MovLLoadInc => {
                 let a = r!(m);

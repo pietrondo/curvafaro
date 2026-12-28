@@ -128,28 +128,6 @@ impl Game {
         self.frame = dc::pvr2::display_frame(&self.cpu.mem);
     }
 
-    /// Fa avanzare l'ARM7 dell'AICA di un'istruzione e, ogni 512 sue
-    /// istruzioni, campiona l'AICA (un campione audio ogni 22,6 MHz / 44,1 kHz).
-    fn step_arm7(&mut self) {
-        // L'ordine conta: il fermo viene applicato prima del rilascio, cosi'
-        // una scrittura di ARMRST=1 seguita da ARMRST=0 lascia l'ARM7 acceso.
-        if self.cpu.mem.arm_hold_pending {
-            self.cpu.mem.arm_hold_pending = false;
-            self.arm7.enabled = false;
-        }
-        if self.cpu.mem.arm_reset_pending {
-            self.cpu.mem.arm_reset_pending = false;
-            self.arm7.reset();
-        }
-        let mem = &mut self.cpu.mem;
-        let arm7 = &mut self.arm7;
-        arm7.step(mem);
-        if arm7.since_sample >= 512 {
-            arm7.since_sample = 0;
-            mem.tick_aica_sample();
-        }
-    }
-
     fn run_mode(&mut self, max_steps: u64, native: bool) {
         let start_steps = self.cpu.steps;
         // La variabile d'ambiente si legge una volta: chiedere al sistema a
@@ -348,6 +326,7 @@ impl Game {
                 return;
             }
             let before = self.watch.map(|a| self.cpu.mem.read32(a));
+            let steps_before = self.cpu.steps;
             if self.recent.len() >= 64 {
                 self.recent.pop_front();
             }
@@ -374,13 +353,12 @@ impl Game {
                     }
                     self.cpu.step();
                     self.cpu.mem.tick_video(1);
-                    arm7_budget += 1;
-                    if arm7_budget >= 9 {
-                        arm7_budget = 0;
-                        self.step_arm7();
-                    }
                 }
             }
+            let elapsed = self.cpu.steps.saturating_sub(steps_before);
+            let arm7_total = arm7_budget as u64 + elapsed;
+            self.arm7.advance_steps(&mut self.cpu.mem, arm7_total / 9);
+            arm7_budget = (arm7_total % 9) as u32;
             if self.sp_low.is_none() && self.cpu.r[15] < 0x8C00_C000 {
                 self.sp_low = Some((pc, self.cpu.r[15]));
             }

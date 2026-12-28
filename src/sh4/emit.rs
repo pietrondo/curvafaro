@@ -27,6 +27,10 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
             if n == m { load } else { format!("{load} cpu.r[{m}] = cpu.r[{m}].wrapping_add(1);") }
         }
         Op::MovWLoadRn => format!("cpu.r[{n}] = cpu.mem.read16(cpu.r[{m}]) as i16 as i32 as u32;"),
+        Op::MovWLoadInc => {
+            let load = format!("cpu.r[{n}] = cpu.mem.read16(cpu.r[{m}]) as i16 as i32 as u32;");
+            if n == m { load } else { format!("{load} cpu.r[{m}] = cpu.r[{m}].wrapping_add(2);") }
+        }
         Op::MovLLoadRn => format!("cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}]);"),
         Op::MovBStoreRn => format!("cpu.mem.write8(cpu.r[{n}], cpu.r[{m}] as u8);"),
         Op::MovWStoreRn => format!("cpu.mem.write16(cpu.r[{n}], cpu.r[{m}] as u16);"),
