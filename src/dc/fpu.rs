@@ -159,6 +159,11 @@ pub(crate) fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+pub(crate) fn aot_fmac(cpu: &mut Cpu, n: usize, m: usize) {
+    let (a, b, c) = (get_f(cpu, 0), get_f(cpu, m), get_f(cpu, n));
+    set_f(cpu, n, a * b + c);
+}
+
 pub(crate) fn aot_fneg(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = -get_d(cpu, n);
@@ -201,6 +206,31 @@ fn trunc_to_i32(v: f64) -> u32 {
     } else {
         (v as i32) as u32
     }
+}
+
+pub(crate) fn aot_fabs(cpu: &mut Cpu, n: usize) {
+    if is_double(cpu) {
+        let value = get_d(cpu, n).abs();
+        set_d(cpu, n, value);
+    } else {
+        let value = get_f(cpu, n).abs();
+        set_f(cpu, n, value);
+    }
+}
+
+pub(crate) fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
+    if is_double(cpu) {
+        let value = get_d(cpu, n).sqrt();
+        set_d(cpu, n, value);
+    } else {
+        let value = get_f(cpu, n).sqrt();
+        set_f(cpu, n, value);
+    }
+}
+
+pub(crate) fn aot_fsrra(cpu: &mut Cpu, n: usize) {
+    let value = 1.0 / get_f(cpu, n).sqrt();
+    set_f(cpu, n, value);
 }
 
 pub(crate) fn aot_float(cpu: &mut Cpu, n: usize) {

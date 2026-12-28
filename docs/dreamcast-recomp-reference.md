@@ -28,6 +28,18 @@ The RecompLauncher catalog mixes platforms. Sega GT Online is an Original Xbox e
 4. **Use differential and replay evidence.** Blue Stinger compares incrementally with Flycast; CAB2 documents trace plus dump/replay for renderer issues. Keep a reproducible capture tied to its exact checkpoint.
 5. **Keep symptom-specific traps in view.** The dreamcomp playbook calls out AICA key-on handling for 32-bit channel writes, copied VBR exception stubs needing RAM relocations, and interpreter-versus-translator differential issues.
 
+## Transferable workflow: automated AOT entry discovery
+
+CAB2's [`tools/discover.py`](https://github.com/Thiago86/CAB2/blob/main/tools/discover.py) automates a useful loop: rebuild, boot, parse the runtime's missing-function address, add a valid entry, and repeat. It also accounts for nearby eight-byte jump stubs so a stub and its target are not accidentally treated as unrelated functions. This repository does not yet automate that loop.
+
+For Sega GT, keep each discovered entry tied to the exact PAL `1ST_READ.BIN` hash and address space. Confirm the runtime PC against same-disc code: a caller's literal load, a valid entry, or a contiguous branch-dispatch table. Preserve the observed checkpoint and stop reason. For P2, prefer an exact generated P2 entry; use the corresponding P1 alias only when the exact P2 entry is absent. This keeps PC-relative code in the address space where it was found and makes each next translation step auditable.
+
+## Disc container and game revision are separate checks
+
+RecompLauncher examples show why accepting an extension does not establish game compatibility. The [Blue Stinger listing](https://recomplauncher.com/game/bluestingerrecomp) describes support for several containers, including GDI, CUE, CHD, and CDI. The [Ms Pac-Man listing](https://recomplauncher.com/game/mspacman-recomp) accepts CHD, GDI, and CUE while requiring the exact US T1404N revision. These are project-specific policies, not universal format guarantees.
+
+For Sega GT, validate the extracted `1ST_READ.BIN` identity and relevant disc contents rather than inferring compatibility from `.nrg`, `.cdi`, `.gdi`, or another suffix. A future format adapter should prove that the contained program and required files match the supported revision before reusing its AOT manifest.
+
 ## Immediate `segagt-2` application: black-frame hypothesis
 
 At the same capture checkpoint, inspect:

@@ -332,10 +332,9 @@ impl Game {
             }
             self.recent.push_back(pc);
             match if native { self.cpu.aot_block(pc) } else { None } {
-                Some(f) => {
-                    // The lookup key may be a P1 alias; guest PC stays P2.
-                    self.cpu.pc = pc;
-                    self.cpu.mem.pc = pc;
+                Some((f, entry)) => {
+                    self.cpu.pc = entry;
+                    self.cpu.mem.pc = entry;
                     LAST_STAGE.store(3, std::sync::atomic::Ordering::Relaxed);
                     f(&mut self.cpu);
                     LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);

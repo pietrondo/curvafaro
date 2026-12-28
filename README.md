@@ -25,17 +25,18 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: authentic Sega GT `MODE SELECT` Main Menu reached; 3D race is next
+## Status: interpreter reaches authentic `MODE SELECT`; native AOT remains in progress
 
 ![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.255 Trasferimenti DMA al TA](assets/progress.svg)
 
-**The original game now boots and navigates via Maple controller input all the way into the
-authentic 640×480 Sega GT `MODE SELECT` Main Menu (`Championship`, `Single race`, `Time attack`,
-`Dual race`, `Replay booth`, `Memory card`, `Internet`, `Options`); entering a 3D race is next.**
+**The interpreter-driven `diag` path boots the original game and navigates via Maple controller
+input into the authentic 640×480 Sega GT `MODE SELECT` Main Menu (`Championship`, `Single race`,
+`Time attack`, `Dual race`, `Replay booth`, `Memory card`, `Internet`, `Options`). The strict native
+AOT executable has not reached that menu or a playable race yet.**
 With SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`), Area 3 RAM mirroring, ARM7 FIQ banking/writeback
 fixes, `GDCC_GETTOC2` (`0x13`) from the NRG TOC, 32/64-bit VRAM interleaving, and the software
-PVR2 TA rasterizer in place, the optimized `diag` build advances cleanly through the real
-Dreamcast boot and menu sequence:
+PVR2 TA rasterizer in place, the optimized interpreter `diag` build advances cleanly through the
+real Dreamcast boot and menu sequence:
 
 - **350M–700M instructions**: `Presented by SEGA®` (640×480, `frame=178`, `render=77`, `polys=9`, `tris=16`, `textures=2`, `bad=0`)
 - **1.2B instructions**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=140`, `polys=8`, `tris=12`, `textures=4`, `SQ=4610`, `bad=0`)
@@ -43,22 +44,30 @@ Dreamcast boot and menu sequence:
 - **2.7B instructions (+ `--start-after 2230000000 --start-after 2350000000`)**: **`NEW GAME / CONTINUE`** selector (640×480, `frame=678`, `render=399`, `polys=47`, `tris=90`, `textures=7`, `bad=0`)
 - **3.2B instructions (+ `--start-after 2500000000`)**: **`MODE SELECT` Main Menu** (640×480, `frame=803`, `render=462`, `SQ=88997`, `TA dma=1255 pkgs=88544`, `polys=184`, `tris=366`, `textures=3`, `bad=0`)
 
+These splash, title, and menu observations are from interpreter `diag`; they are not native AOT
+milestones. The latest strict native AOT run was bounded at 2B instructions and stopped at
+105,325,375 guest steps on untranslated PC `0x8c16d074`. At that stop it had presented an original
+640×480 frame, completed 24 TA DMAs / 48 packets, and written `STARTRENDER`, but the last PVR
+render had 1 polygon, 0 triangles, and 0 textures. AICA key-ons were still 0. Native title/menu,
+race controls, and gameplay remain unverified.
+
 | Step | State | Evidence |
 | --- | --- | --- |
 | Reads your copy (`.nrg`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000`, 1,956,804 bytes |
 | Translates SH-4 to Rust | works | `--prepare --max 6500`: 6,504 discovered functions / 113,014 unique SH-4 addresses in 4,380 local modules |
-| Runs the recompiled program | partial | `diag` (interpreter) navigates all the way into **`MODE SELECT`** at 3.2B; `segagt` native AOT (`boot-test`) reached 33.3M before `0x8C16AC02` (now seeded alongside `StsPr`/`StsMach`/`StcGbr`/`Lds*`/`Ldc*`, rebuild next under `pietr-uuew.5`) |
+| Runs the recompiled program | partial | Interpreter `diag` reaches **`MODE SELECT`** at 3.2B; native AOT now passes hash-bound P1/P2 entries and FMAC/FABS/FSQRT/FSRRA, but the latest 2B-bounded run stops at 105,325,375 on `0x8c16d074`; it has not reached title/menu/gameplay |
 | Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
-| PVR2 / TA software rasterizer | partial | 32/64-bit VRAM interleaving (`vram32_offset`), CH2 texture DMA (`0x1100_0000`), SH-4 Store Queues, double-buffered TA streams, twiddled/VQ/palette decode, alpha test/blend — renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, and **`MODE SELECT`** cleanly (`bad=0`) |
+| PVR2 / TA software rasterizer | partial | Interpreter `diag` renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, and **`MODE SELECT`** cleanly (`bad=0`); latest native AOT checkpoint presents a frame but has only 1 polygon and 0 triangles |
 | ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with fixed FIQ banking/LDM writeback (`pietr-sg93`), AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
 | Controller (Maple bus) | works (menu) | active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME / CONTINUE` → `MODE SELECT`; live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
 | Desktop launcher & RecompLauncher SDK | partial | `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`) and schema-validated `recomplauncher.json` (`start.opens = "game"`) |
-| Reaches Main Menu (original binary) | **works** | authentic 640×480 `MODE SELECT` rendered at 3.2B (`render=462, polys=184, tris=366, bad=0`) |
+| Reaches Main Menu (original binary via interpreter `diag`) | **works** | authentic 640×480 `MODE SELECT` rendered at 3.2B (`render=462, polys=184, tris=366, bad=0`); native AOT has not reached it |
 | Reaches a 3D race (original binary) | **in progress** | navigating `MODE SELECT` → `Single race` / `Time attack` → car/track select next |
 | Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
 | Host audio, VMU saves | unverified | depends on the steps above |
 
 Unit tests: `cargo test --bin diag` passes **172/172** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml` passes **2/2** (0 failures).
+Those are previously recorded results; no tests were run for this native AOT follow-up.
 
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
@@ -66,7 +75,7 @@ but there is no window yet.
 **Cosa manca al rilascio**
 
 1. Navigare da `MODE SELECT` (`Single race` / `Time attack`) alla scelta auto/pista e renderizzare/guidare la prima gara 3D originale.
-2. Rigenerare e ricompilare il modulo AOT nativo `segagt` (`--prepare` + rebuild) verificando le prestazioni native fino al menu e alla gara.
+2. Continuare il boot AOT nativo da `0x8c16d074`, chiudere i target non tradotti e verificare una schermata autentica di gara prima di dichiarare la preview giocabile.
 3. Verificare grafica 3D, audio host AICA, comandi, progressione, salvataggi VMU e installazione pulita RecompLauncher su Windows e Linux.
 
 Una data di rilascio non è ancora stimabile: il gioco raggiunge il menu principale `MODE SELECT`, ora l'obiettivo è la prima gara 3D.

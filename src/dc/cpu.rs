@@ -40,7 +40,7 @@ pub struct Cpu {
     /// Cache dei blocchi AOT: `gen::lookup` scandisce linearmente 2856
     /// moduli, piu' costoso del codice che esegue. La mappa e' gia' nota,
     /// basta ricordare la risposta per ogni indirizzo visitato.
-    pub aot_cache: std::collections::HashMap<u32, Option<fn(&mut Cpu)>>,
+    pub aot_cache: std::collections::HashMap<u32, Option<(fn(&mut Cpu), u32)>>,
     /// Istogramma dei PC del guest: dice dove passa il tempo. Campionato
     /// ogni 64 istruzioni, quindi vale solo in modalita' interpretata.
     pub pc_hist: std::collections::HashMap<u32, u64>,
@@ -90,8 +90,19 @@ impl Cpu {
     }
 
     /// Il blocco AOT di un indirizzo guest, con cache.
-    pub fn aot_block(&mut self, addr: u32) -> Option<fn(&mut Cpu)> {
-        *self.aot_cache.entry(addr).or_insert_with(|| crate::gen::lookup(addr))
+    pub fn aot_block(&mut self, addr: u32) -> Option<(fn(&mut Cpu), u32)> {
+        *self
+            .aot_cache
+            .entry(addr)
+            .or_insert_with(|| {
+                if let Some(function) = crate::gen::lookup(addr) {
+                    Some((function, addr))
+                } else {
+                    p2_alias_to_p1(addr).and_then(|entry| {
+                        crate::gen::lookup(entry).map(|function| (function, entry))
+                    })
+                }
+            })
     }
 
     /// Scambia i banchi R0-R7 quando SR.RB cambia, come il SH-4: le
@@ -785,27 +796,16 @@ impl Cpu {
             self.pc = target;
             return false;
         }
-        let mut entry = target;
-        let function = match self.aot_block(target) {
-            Some(function) => function,
+        let (function, entry) = match self.aot_block(target) {
+            Some(block) => block,
             None => {
-                let Some(alias) = p2_alias_to_p1(target) else {
-                    self.pc = target;
-                    self.aot_fault = Some(target);
-                    return false;
-                };
-                let Some(function) = self.aot_block(alias) else {
-                    self.pc = target;
-                    self.aot_fault = Some(target);
-                    return false;
-                };
-                entry = alias;
-                function
+                self.pc = target;
+                self.aot_fault = Some(target);
+                return false;
             }
         };
-        if entry != target {
-            self.pc = entry;
-        }
+        self.pc = entry;
+        self.mem.pc = entry;
         function(self);
         if self.aot_fault.is_some() {
             return false;
