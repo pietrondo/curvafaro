@@ -29,7 +29,7 @@ const TA_LIST_END_BITS: [u8; 5] = [7, 8, 9, 10, 21];
 /// PowerVR2 Tile Accelerator packet-framing state across DMA/SQ boundaries.
 /// Tracks the active list and whether the next 32-byte packet is the second
 /// half of a 64-byte polygon header or 64-byte vertex.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TaState {
     Disabled,
     Active {
@@ -499,6 +499,24 @@ impl Memory {
         self.recalc_irq();
     }
 
+    pub fn diag_hw_summary(&self) -> String {
+        format!(
+            "TMU tstr=0x{:02x} tcnt0=0x{:08x} tcr0=0x{:04x} | TA state={:?} isp_base=0x{:08x} | Holly istnrm=0x{:08x} iml6=0x{:08x} iml4=0x{:08x} iml2=0x{:08x} active={:?} | C2 tex_dma={} bytes={}",
+            self.tmu_tstr,
+            self.tmu_tcnt[0],
+            self.tmu_tcr[0],
+            self.ta_state,
+            self.ta_current_isp_base,
+            self.istnrm,
+            self.iml6nrm,
+            self.iml4nrm,
+            self.iml2nrm,
+            self.irq_active,
+            self.ta_tex_dma_count,
+            self.ta_tex_bytes,
+        )
+    }
+
     /// Cancella i bit scritti in SB_ISTNRM (scrivere 1 cancella).
     pub fn clear_ist(&mut self, bits: u32) {
         self.istnrm &= !bits;
@@ -623,13 +641,11 @@ impl Memory {
         let parameter = pcw >> 29;
         let packet_list = ((pcw >> 24) & 7) as u8;
         match parameter {
-            // The PCW of an EOL following a header is allowed to be zero:
-            // the active list, not the EOL packet's list bits, determines its IRQ.
+            // Flycast ta.cpp:222-233: End-of-List always finishes the active list,
+            // or the list named in PCW bits 26..24 when no list is active (empty list),
+            // ignoring any stale Store Queue residue in bytes 4..32.
             0 => {
-                let list = active_list.or_else(|| {
-                    (pcw == (packet_list as u32) << 24
-                        && packet[4..].iter().all(|&b| b == 0)).then_some(packet_list)
-                });
+                let list = active_list.or(Some(packet_list));
                 if let Some((list, &bit)) = list.and_then(|list| {
                     TA_LIST_END_BITS.get(list as usize).map(|bit| (list, bit))
                 }) {
@@ -659,7 +675,7 @@ impl Memory {
                     self.ta_state = Unknown;
                     return;
                 }
-                let header_64 = (!vol && col == 2 && off) || (vol && col >= 2);
+                let header_64 = (!vol && col == 2 && tex && off) || (vol && col == 2);
                 let v64 = tex && ((!vol && col == 1) || vol);
                 self.ta_state = Active { list: Some(list), vertex_64: v64, skip_next: header_64 };
             }
@@ -2833,13 +2849,56 @@ mod tests {
         assert_eq!(mem.ta_streams.get(&0x0000_0000).map(Vec::len), Some(4));
         assert_eq!(mem.ta_streams.get(&0x0040_0000).map(Vec::len), Some(0));
 
-        // 64-byte intensity+offset polygon header (col=2, off=1 -> 0x24) followed by 0 EOL
+        // 64-byte textured intensity+offset polygon header (col=2, tex=1, off=1 -> 0x2C) followed by 0 EOL
         submit_ta_fixture(&mut mem, &[
-            [0x8000_0024, 0, 0, 0, 0, 0, 0, 0],
+            [0x8000_002C, 0, 0, 0, 0, 0, 0, 0],
             [0; 8], // 2nd half of 64B header (must not fire EOL)
         ]);
         assert_eq!(mem.read32(istnrm) & (1 << 7), 0);
         submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
+    }
+
+    #[test]
+    fn ta_framing_matches_flycast_32b_header_for_untextured_offset_and_twovol_intensity2() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        let ch2 = 1 << 19;
+
+        // Flycast ta.cpp:396-410: vol=0, col=2, tex=0, off=1 (0x8000_0024) is 32B Polygon Type 1.
+        mem.write32(0xA05F_8128, 0x0000_0000);
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        submit_ta_fixture(&mut mem, &[
+            [0x8000_0024, 0, 0, 0, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000, 0x3F80_0000],
+            [0xF000_0000, 0, 0, 0, 0, 0, 0x3F80_0000, 0],
+        ]);
+        // After 32B header + 32B vertex, TA must still be Active (not skip_next), so EOL fires immediately.
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 0);
+        submit_ta_fixture(&mut mem, &[[0; 8]]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
+        mem.write32(istnrm, ch2 | (1 << 7));
+
+        // Flycast ta.cpp:427-430: vol=1, col=3, tex=1 (0x8000_0078) is 32B Polygon Type 3 + 64B vertices.
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        submit_ta_fixture(&mut mem, &[
+            [0x8000_0078, 0, 0, 0, 0, 0, 0, 0],
+            [0xF000_0000, 0, 0, 0, 0, 0, 0, 0],
+            [0xC122_3C53, 0, 0, 0, 0, 0, 0, 0], // 2nd half of 64B vertex (float -10.14, para=6 if misframed)
+            [0; 8], // EOL
+        ]);
+        assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
+    }
+
+    #[test]
+    fn ta_empty_eol_with_sq_residue_raises_list_end_irq() {
+        let mut mem = Memory::new();
+        let istnrm = 0xA05F_6900;
+        mem.write32(0xA05F_8144, 0x8000_0000);
+        // Observed in Sega GT at step 6,698,452,848: empty list 0 EOL with stale SQ words in [1..6].
+        submit_ta_fixture(&mut mem, &[[
+            0x0000_0000, 0xC880_0000, 0x2089_A4ED, 0x3F61_9B15,
+            0x3F80_0002, 0x3F80_0002, 0x0000_0000, 0x0000_0000,
+        ]]);
         assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
     }
 }

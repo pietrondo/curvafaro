@@ -377,19 +377,41 @@ fn decode_fpu(raw: u16, n: u8, m: u8, op1: u16, op4: u32) -> Insn {
             0x8D => Insn::new(Op::Fldi0, raw),
             0x9D => Insn::new(Op::Fldi1, raw),
             0xED => Insn::new(Op::Fipr, raw),
-            0xFD => Insn::new(Op::Fsca, raw),
             0xBD => Insn::new(Op::Fcnvds, raw),
             0xAD => Insn::new(Op::Fcnvsd, raw),
+            0xFD => match raw {
+                0xFBFD => Insn::new(Op::Frchg, raw),
+                0xF3FD => Insn::new(Op::Fschg, raw),
+                0xF7FD => Insn::new(Op::Fpchg, raw),
+                _ if raw & 0x01FF == 0x00FD => Insn::new(Op::Fsca, raw),
+                _ if raw & 0x03FF == 0x01FD => Insn::new(Op::Ftrv, raw),
+                _ => Insn::new(Op::Unknown, raw),
+            },
             _ => {
                 let _ = (n, m);
-                match raw {
-                    0xFBFD => Insn::new(Op::Frchg, raw),
-                    0xF3FD => Insn::new(Op::Fschg, raw),
-                    0xF7FD => Insn::new(Op::Fpchg, raw),
-                    _ if raw & 0x3FF == 0x1FD => Insn::new(Op::Ftrv, raw),
-                    _ => Insn::new(Op::Unknown, raw),
-                }
+                Insn::new(Op::Unknown, raw)
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod fpu_decode_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_fsca_ftrv_fschg_frchg_and_fpchg_distinctly() {
+        // FSCA FPUL, DRn: 1111_nnn0_1111_1101 (even n in bits 11..8)
+        for raw in [0xF0FDu16, 0xF2FD, 0xF4FD, 0xF6FD, 0xF8FD, 0xFAFD, 0xFCFD, 0xFEFD] {
+            assert_eq!(decode(raw, 0x8C01_0000).op, Op::Fsca, "raw={raw:#06x}");
+        }
+        // FTRV XMTRX, FVn: 1111_nn01_1111_1101
+        for raw in [0xF1FDu16, 0xF5FD, 0xF9FD, 0xFDFD] {
+            assert_eq!(decode(raw, 0x8C01_0000).op, Op::Ftrv, "raw={raw:#06x}");
+        }
+        assert_eq!(decode(0xF3FD, 0x8C01_0000).op, Op::Fschg);
+        assert_eq!(decode(0xF7FD, 0x8C01_0000).op, Op::Fpchg);
+        assert_eq!(decode(0xFBFD, 0x8C01_0000).op, Op::Frchg);
+        assert_eq!(decode(0xFFFD, 0x8C01_0000).op, Op::Unknown);
     }
 }

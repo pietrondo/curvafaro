@@ -334,6 +334,11 @@ fn emit_insn_mode(
         Op::LdsFpul => format!("cpu.fpul = cpu.r[{n}];"),
         Op::LdsFpscr => format!("cpu.fpscr = cpu.r[{n}];"),
         Op::Fsca => format!("crate::dc::fpu::aot_fsca(cpu, {n});"),
+        Op::Fipr => format!("crate::dc::fpu::aot_fipr(cpu, {n});"),
+        Op::Ftrv => format!("crate::dc::fpu::aot_ftrv(cpu, {n});"),
+        Op::Frchg => "cpu.fpscr ^= 1 << 21;".to_string(),
+        Op::Fschg => "cpu.fpscr ^= 1 << 20;".to_string(),
+        Op::Fpchg => "cpu.fpscr ^= 1 << 19;".to_string(),
         Op::Pref => format!("cpu.mem.pref(cpu.r[{n}]);"),
         Op::Ocbi | Op::Ocbp | Op::Ocbwb | Op::Icbi | Op::Synco | Op::Ldtlb
         | Op::Sleep | Op::Nop => String::new(),

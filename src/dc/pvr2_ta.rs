@@ -823,9 +823,10 @@ pub fn render_frame(mem: &mut Memory, packets: &[[u8; 32]]) -> RenderStats {
                 }
                 is_modvol = false;
                 let col = (pcw >> 4) & 3;
+                let tex = (pcw & 8) != 0;
                 let off = (pcw & 4) != 0;
                 let vol = (pcw & 0x40) != 0;
-                let hs_pkts = if (!vol && col == 2 && off) || (vol && col >= 2) { 2 } else { 1 };
+                let hs_pkts = if (!vol && col == 2 && tex && off) || (vol && col == 2) { 2 } else { 1 };
                 if idx + hs_pkts > packets.len() {
                     break;
                 }
@@ -1146,5 +1147,24 @@ mod tests {
         let g = (p >> 8) & 0xFF;
         assert!(r > 90 && r < 160, "expected blended red, got r={r} p={p:#x}");
         assert!(g > 90 && g < 160, "expected blended green, got g={g} p={p:#x}");
+    }
+
+    #[test]
+    fn untextured_intensity_with_offset_bit_uses_32b_header() {
+        let mut mem = Memory::new();
+        setup_pvr_regs(&mut mem);
+        // vol=0, col=2, tex=0, off=1 (0x8000_0024): 32-byte Polygon Type 1 header.
+        let one = 1.0f32.to_bits();
+        let packets = vec![
+            pack_pkt([0x8000_0024, 0xE000_0000, 0, 0, one, one, 0, 0]),
+            pack_pkt([0xE000_0000, 0.0f32.to_bits(), 0.0f32.to_bits(), 0.5f32.to_bits(), 0, 0, one, 0]),
+            pack_pkt([0xE000_0000, 64.0f32.to_bits(), 0.0f32.to_bits(), 0.5f32.to_bits(), 0, 0, one, 0]),
+            pack_pkt([0xF000_0000, 0.0f32.to_bits(), 64.0f32.to_bits(), 0.5f32.to_bits(), 0, 0, one, 0]),
+            pack_pkt([0; 8]),
+        ];
+        let stats = render_frame(&mut mem, &packets);
+        assert_eq!(stats.polys, 1);
+        assert_eq!(stats.tris, 1);
+        assert_eq!(stats.bad_params, 0);
     }
 }

@@ -36,9 +36,43 @@ fn transfer_bank(cpu: &mut Cpu, field: usize) -> &mut [u32; 16] {
 }
 
 pub(crate) fn aot_fsca(cpu: &mut Cpu, n: usize) {
+    let base = n & 0xE;
     let angle = (cpu.fpul & 0xFFFF) as f32 * std::f32::consts::TAU / 65536.0;
-    set_f(cpu, n, angle.sin());
-    set_f(cpu, n + 1, angle.cos());
+    set_f(cpu, base, angle.sin());
+    set_f(cpu, base + 1, angle.cos());
+}
+
+pub(crate) fn aot_fipr(cpu: &mut Cpu, n: usize) {
+    let fv_n = n & 0xC;
+    let fv_m = (n & 3) << 2;
+    let mut sum = 0.0f64;
+    for i in 0..4 {
+        sum += (get_f(cpu, fv_n + i) as f64) * (get_f(cpu, fv_m + i) as f64);
+    }
+    set_f(cpu, fv_n + 3, sum as f32);
+}
+
+pub(crate) fn aot_ftrv(cpu: &mut Cpu, n: usize) {
+    let fv_n = n & 0xC;
+    let xmtrx = if cpu.fpscr & FR != 0 { cpu.fr } else { cpu.xf };
+    let v: [f64; 4] = [
+        get_f(cpu, fv_n) as f64,
+        get_f(cpu, fv_n + 1) as f64,
+        get_f(cpu, fv_n + 2) as f64,
+        get_f(cpu, fv_n + 3) as f64,
+    ];
+    let mut out = [0.0f32; 4];
+    for row in 0..4 {
+        let mut acc = 0.0f64;
+        for col in 0..4 {
+            let xf = f32::from_bits(xmtrx[(col * 4 + row) & 15]) as f64;
+            acc += xf * v[col];
+        }
+        out[row] = acc as f32;
+    }
+    for i in 0..4 {
+        set_f(cpu, fv_n + i, out[i]);
+    }
 }
 
 pub(crate) fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
@@ -395,39 +429,9 @@ pub fn exec(cpu: &mut Cpu, insn: &Insn) -> Flow {
             let c = get_f(cpu, n);
             set_f(cpu, n, a * b + c);
         }
-        Op::Fipr => {
-            // prodotto scalare di due quadrivettori, risultato in FR[n+3]
-            let mut sum = 0.0f32;
-            for i in 0..4 {
-                sum += get_f(cpu, n + i) * get_f(cpu, m + i);
-            }
-            set_f(cpu, n + 3, sum);
-        }
-        Op::Ftrv => {
-            let v: [f32; 4] = [
-                get_f(cpu, n),
-                get_f(cpu, n + 1),
-                get_f(cpu, n + 2),
-                get_f(cpu, n + 3),
-            ];
-            let mut out = [0.0f32; 4];
-            for row in 0..4 {
-                let mut acc = 0.0f32;
-                for col in 0..4 {
-                    let xf = f32::from_bits(cpu.xf[(col * 4 + row) & 15]);
-                    acc += xf * v[col];
-                }
-                out[row] = acc;
-            }
-            for i in 0..4 {
-                set_f(cpu, n + i, out[i]);
-            }
-        }
-        Op::Fsca => {
-            let angle = (cpu.fpul & 0xFFFF) as f32 * std::f32::consts::TAU / 65536.0;
-            set_f(cpu, n, angle.sin());
-            set_f(cpu, n + 1, angle.cos());
-        }
+        Op::Fipr => aot_fipr(cpu, n),
+        Op::Ftrv => aot_ftrv(cpu, n),
+        Op::Fsca => aot_fsca(cpu, n),
         Op::Fcnvds => {
             let v = get_d(cpu, n);
             cpu.fpul = (v as f32).to_bits();
@@ -436,7 +440,9 @@ pub fn exec(cpu: &mut Cpu, insn: &Insn) -> Flow {
             let v = f32::from_bits(cpu.fpul);
             set_d(cpu, n, v as f64);
         }
-        Op::Frchg | Op::Fschg | Op::Fpchg => {}
+        Op::Frchg => cpu.fpscr ^= FR,
+        Op::Fschg => cpu.fpscr ^= SZ,
+        Op::Fpchg => cpu.fpscr ^= PR,
         _ => {}
     }
     Flow::Next
@@ -900,5 +906,84 @@ mod float_tests {
         set_d(&mut cpu, 6, 12.25);
         aot_fcmp_eq(&mut cpu, 4, 6);
         assert!(cpu.t());
+    }
+
+    #[test]
+    fn frchg_fschg_fpchg_toggle_fpscr_mode_bits() {
+        let mut cpu = Cpu::new();
+        cpu.fpscr = 0;
+
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF3FD, 0x8C01_0000));
+        assert_eq!(cpu.fpscr, SZ);
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF3FD, 0x8C01_0002));
+        assert_eq!(cpu.fpscr, 0);
+
+        exec(&mut cpu, &crate::sh4::decode::decode(0xFBFD, 0x8C01_0004));
+        assert_eq!(cpu.fpscr, FR);
+        exec(&mut cpu, &crate::sh4::decode::decode(0xFBFD, 0x8C01_0006));
+        assert_eq!(cpu.fpscr, 0);
+
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF7FD, 0x8C01_0008));
+        assert_eq!(cpu.fpscr, PR);
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF7FD, 0x8C01_000A));
+        assert_eq!(cpu.fpscr, 0);
+    }
+
+    #[test]
+    fn fipr_computes_dot_product_of_encoded_fv_m_and_fv_n() {
+        let mut cpu = Cpu::new();
+        // FV0 = [1, 2, 3, 4], FV4 = [5, 6, 7, 8], FV8 = [2, 0, -1, 3]
+        for (i, v) in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 2.0, 0.0, -1.0, 3.0]
+            .into_iter()
+            .enumerate()
+        {
+            cpu.fr[i] = v.to_bits();
+        }
+        // FIPR FV4, FV0: 1111_0001_1110_1101 = 0xF1ED (nn=0 -> FV0, mm=1 -> FV4)
+        // Dot = 1*5 + 2*6 + 3*7 + 4*8 = 70.0 -> FR3
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF1ED, 0x8C01_0000));
+        assert_eq!(f32::from_bits(cpu.fr[3]), 70.0);
+
+        // FIPR FV8, FV4: 1111_0110_1110_1101 = 0xF6ED (nn=1 -> FV4, mm=2 -> FV8)
+        // Dot = 5*2 + 6*0 + 7*(-1) + 8*3 = 27.0 -> FR7
+        exec(&mut cpu, &crate::sh4::decode::decode(0xF6ED, 0x8C01_0002));
+        assert_eq!(f32::from_bits(cpu.fr[7]), 27.0);
+    }
+
+    #[test]
+    fn ftrv_transforms_encoded_fv_using_alternate_bank_for_both_fr_states() {
+        for fpscr in [0u32, FR] {
+            let mut cpu = Cpu::new();
+            cpu.fpscr = fpscr;
+            // Column-major 4x4 translation + scale matrix in background bank (XMTRX):
+            // col0 = [2, 0, 0, 0], col1 = [0, 3, 0, 0], col2 = [0, 0, 4, 0], col3 = [10, 20, 30, 1]
+            let m = [
+                2.0f32, 0.0, 0.0, 0.0,
+                0.0, 3.0, 0.0, 0.0,
+                0.0, 0.0, 4.0, 0.0,
+                10.0, 20.0, 30.0, 1.0,
+            ];
+            let (fg, bg) = if fpscr & FR == 0 {
+                (&mut cpu.fr, &mut cpu.xf)
+            } else {
+                (&mut cpu.xf, &mut cpu.fr)
+            };
+            for i in 0..16 {
+                bg[i] = m[i].to_bits();
+            }
+            // Input FV4 = [1, 2, 3, 1]
+            fg[4] = 1.0f32.to_bits();
+            fg[5] = 2.0f32.to_bits();
+            fg[6] = 3.0f32.to_bits();
+            fg[7] = 1.0f32.to_bits();
+
+            // FTRV XMTRX, FV4 = 1111_0101_1111_1101 = 0xF5FD
+            exec(&mut cpu, &crate::sh4::decode::decode(0xF5FD, 0x8C01_0000));
+            let fg = if fpscr & FR == 0 { &cpu.fr } else { &cpu.xf };
+            assert_eq!(f32::from_bits(fg[4]), 12.0, "fpscr={fpscr:#x}");
+            assert_eq!(f32::from_bits(fg[5]), 26.0, "fpscr={fpscr:#x}");
+            assert_eq!(f32::from_bits(fg[6]), 42.0, "fpscr={fpscr:#x}");
+            assert_eq!(f32::from_bits(fg[7]), 1.0, "fpscr={fpscr:#x}");
+        }
     }
 }

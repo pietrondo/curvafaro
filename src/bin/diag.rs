@@ -200,6 +200,49 @@ fn build_aot_audit(disc_path: &str, max_functions: usize) -> Result<game::AotAud
     Ok(game::AotAudit::new(program.data, known_blocks, context_pcs))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScriptInput {
+    at: u64,
+    duration: u64,
+    buttons: u16,
+    rtrig: u8,
+    ltrig: u8,
+}
+
+fn parse_press_spec(spec: &str) -> Option<ScriptInput> {
+    let mut parts = spec.splitn(3, ':');
+    let at: u64 = parts.next()?.parse().ok()?;
+    let name = parts.next()?.to_ascii_lowercase();
+    let duration: u64 = match parts.next() {
+        Some(d) => d.parse().ok()?,
+        None => 15_000_000,
+    };
+    let (buttons, rtrig, ltrig) = match name.as_str() {
+        "b" => (0x0002, 0, 0),
+        "a" => (0x0004, 0, 0),
+        "start" => (0x0008, 0, 0),
+        "up" => (0x0010, 0, 0),
+        "down" => (0x0020, 0, 0),
+        "left" => (0x0040, 0, 0),
+        "right" => (0x0080, 0, 0),
+        "y" => (0x0200, 0, 0),
+        "x" => (0x0400, 0, 0),
+        "gas" | "rtrig" => (0, 255, 0),
+        "brake" | "ltrig" => (0, 0, 255),
+        _ => return None,
+    };
+    Some(ScriptInput { at, duration, buttons, rtrig, ltrig })
+}
+
+fn parse_snap_spec(spec: &str) -> Option<(u64, String)> {
+    let (at_s, path) = spec.split_once(':')?;
+    let at: u64 = at_s.parse().ok()?;
+    if path.is_empty() {
+        return None;
+    }
+    Some((at, path.to_string()))
+}
+
 fn stage_name(stage: u32) -> &'static str {
     match stage {
         0 => "ciclo completo",
@@ -219,6 +262,8 @@ fn main() {
     let mut watch: Option<u32> = None;
     let mut start = false;
     let mut start_after: Vec<u64> = Vec::new();
+    let mut presses: Vec<ScriptInput> = Vec::new();
+    let mut snaps: Vec<(u64, String)> = Vec::new();
     let mut static_disasm: Option<String> = None;
     let mut static_xrefs: Option<String> = None;
     let mut dumps_after: Vec<String> = Vec::new();
@@ -250,6 +295,24 @@ fn main() {
             "--start-after" => {
                 if let Some(at) = args.get(i + 1).and_then(|v| v.parse().ok()) {
                     start_after.push(at);
+                }
+                i += 2;
+            }
+            "--press" => {
+                if let Some(ev) = args.get(i + 1).and_then(|v| parse_press_spec(v)) {
+                    presses.push(ev);
+                } else {
+                    eprintln!("--press richiede <step>:<button>[:<duration>]");
+                    std::process::exit(2);
+                }
+                i += 2;
+            }
+            "--snap" => {
+                if let Some(sp) = args.get(i + 1).and_then(|v| parse_snap_spec(v)) {
+                    snaps.push(sp);
+                } else {
+                    eprintln!("--snap richiede <step>:<path>");
+                    std::process::exit(2);
                 }
                 i += 2;
             }
@@ -408,8 +471,13 @@ fn main() {
         return;
     }
     let disasm_spec = std::env::var("DIAG_DISASM").ok();
-    let needs_post_run =
-        print_state || !dumps_after.is_empty() || !start_after.is_empty() || ta_tail.is_some() || aot_audit;
+    let needs_post_run = print_state
+        || !dumps_after.is_empty()
+        || !start_after.is_empty()
+        || !presses.is_empty()
+        || !snaps.is_empty()
+        || ta_tail.is_some()
+        || aot_audit;
     if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_empty()) {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
@@ -524,24 +592,77 @@ fn main() {
     if start {
         g.cpu.mem.pad.buttons |= 0x08;
     }
-    if !start_after.is_empty() {
-        start_after.sort_unstable();
+    for at in start_after {
+        presses.push(ScriptInput {
+            at,
+            duration: 15_000_000,
+            buttons: 0x0008,
+            rtrig: 0,
+            ltrig: 0,
+        });
+    }
+    if !presses.is_empty() || !snaps.is_empty() {
+        #[derive(Clone)]
+        enum Ev {
+            Down(u16, u8, u8),
+            Up(u16, u8, u8),
+            Snap(String),
+        }
+        let mut timeline: Vec<(u64, u8, Ev)> = Vec::new();
+        for p in &presses {
+            let start_at = p.at.min(steps);
+            let end_at = p.at.saturating_add(p.duration).min(steps);
+            timeline.push((start_at, 0, Ev::Down(p.buttons, p.rtrig, p.ltrig)));
+            timeline.push((end_at, 1, Ev::Up(p.buttons, p.rtrig, p.ltrig)));
+        }
+        for (at, path) in &snaps {
+            timeline.push(((*at).min(steps), 2, Ev::Snap(path.clone())));
+        }
+        timeline.sort_by_key(|(at, ord, _)| (*at, *ord));
         let mut done = 0u64;
-        for at in start_after {
-            if g.stopped.is_some() || done >= steps {
+        for (at, _, ev) in timeline {
+            if g.stopped.is_some() || (done >= steps && at > done) {
                 break;
             }
-            let target = at.min(steps);
-            if target > done {
-                g.run(target - done);
-                done = target;
+            if at > done {
+                g.run(at - done);
+                done = at;
             }
-            if done < steps && g.stopped.is_none() {
-                let pulse = 15_000_000u64.min(steps - done);
-                g.cpu.mem.pad.buttons |= 0x08;
-                g.run(pulse);
-                g.cpu.mem.pad.buttons &= !0x08;
-                done += pulse;
+            if g.stopped.is_some() {
+                break;
+            }
+            match ev {
+                Ev::Down(btns, rt, lt) => {
+                    g.cpu.mem.pad.buttons |= btns;
+                    if rt > 0 {
+                        g.cpu.mem.pad.right_trigger = rt;
+                    }
+                    if lt > 0 {
+                        g.cpu.mem.pad.left_trigger = lt;
+                    }
+                }
+                Ev::Up(btns, rt, lt) => {
+                    g.cpu.mem.pad.buttons &= !btns;
+                    if rt > 0 {
+                        g.cpu.mem.pad.right_trigger = 0;
+                    }
+                    if lt > 0 {
+                        g.cpu.mem.pad.left_trigger = 0;
+                    }
+                }
+                Ev::Snap(path) => {
+                    let rs = g.cpu.mem.last_render_stats;
+                    match &g.frame {
+                        Some(f) => {
+                            let _ = png::save(&path, f.width, f.height, &f.pixels);
+                            println!(
+                                "[snap @{done}] {path} ({}x{}) render={} polys={} tris={} tex={} bad={} gdrom={}",
+                                f.width, f.height, g.cpu.mem.render_count, rs.polys, rs.tris, rs.textures, rs.bad_params, g.bios.gdrom_reads
+                            );
+                        }
+                        None => println!("[snap @{done}] {path}: nessun frame (render={})", g.cpu.mem.render_count),
+                    }
+                }
             }
         }
         if done < steps && g.stopped.is_none() {
@@ -587,6 +708,7 @@ fn main() {
         g.cpu.mem.read32(0xA05F_805C)
     );
     if print_state {
+        println!("HW: {}", g.cpu.mem.diag_hw_summary());
         println!("SH-4 registers: {:?}", g.cpu.r);
         println!("SH-4 PR=0x{:08x} SR=0x{:08x} GBR=0x{:08x}", g.cpu.pr, g.cpu.sr, g.cpu.gbr);
         println!(
@@ -668,5 +790,37 @@ fn main() {
         },
         (None, _) => println!("nessun frame richiesto"),
         (Some(_), None) => println!("nessun frame del guest da salvare"),
+    }
+}
+
+#[cfg(test)]
+mod diag_script_tests {
+    use super::{parse_press_spec, parse_snap_spec, ScriptInput};
+
+    #[test]
+    fn parse_press_spec_maps_buttons_triggers_and_optional_duration() {
+        assert_eq!(
+            parse_press_spec("3250000000:down"),
+            Some(ScriptInput { at: 3_250_000_000, duration: 15_000_000, buttons: 0x0020, rtrig: 0, ltrig: 0 })
+        );
+        assert_eq!(
+            parse_press_spec("3400000000:a:20000000"),
+            Some(ScriptInput { at: 3_400_000_000, duration: 20_000_000, buttons: 0x0004, rtrig: 0, ltrig: 0 })
+        );
+        assert_eq!(
+            parse_press_spec("5000000000:gas:50000000"),
+            Some(ScriptInput { at: 5_000_000_000, duration: 50_000_000, buttons: 0, rtrig: 255, ltrig: 0 })
+        );
+        assert_eq!(parse_press_spec("bad"), None);
+        assert_eq!(parse_press_spec("100:unknown"), None);
+    }
+
+    #[test]
+    fn parse_snap_spec_splits_step_and_path() {
+        assert_eq!(
+            parse_snap_spec("3500000000:target/s1.png"),
+            Some((3_500_000_000, "target/s1.png".to_string()))
+        );
+        assert_eq!(parse_snap_spec("no_colon"), None);
     }
 }

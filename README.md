@@ -41,20 +41,25 @@ playable.
 
 ![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.255 Trasferimenti DMA al TA](assets/progress.svg)
 
-**The interpreter-driven `diag` path boots the original game and navigates via Maple controller
-input into the authentic 640×480 Sega GT `MODE SELECT` Main Menu (`Championship`, `Single race`,
-`Time attack`, `Dual race`, `Replay booth`, `Memory card`, `Internet`, `Options`). The strict native
-AOT executable has not reached that menu or a playable race yet.**
-With SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`), Area 3 RAM mirroring, ARM7 FIQ banking/writeback
-fixes, `GDCC_GETTOC2` (`0x13`) from the NRG TOC, 32/64-bit VRAM interleaving, and the software
-PVR2 TA rasterizer in place, the optimized interpreter `diag` build advances cleanly through the
-real Dreamcast boot and menu sequence:
+**The interpreter-driven `diag` path boots the original game, navigates via Maple controller
+input through `MODE SELECT` → `SINGLE RACE` → `CLASS SELECT` → `CAR SELECT` → `COURSE SELECT` →
+`RACE SESSION`, and renders authentic 640×480 3D Sega GT gameplay scenes on `DEEP ROCK ROAD`
+(`tris=7023, textures=71, bad=0`). The strict native AOT executable has not reached the menu or
+a playable race yet.**
+With SH-4 FPU `0x__FD` decode/execution fixes (`FTRV`, `FSCHG`, `FRCHG`, `FPCHG`, `FIPR`),
+PVR2 TA 32B/64B header framing and empty-EOL fixes, SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`),
+Area 3 RAM mirroring, ARM7 FIQ banking/writeback fixes, `GDCC_GETTOC2` (`0x13`) from the NRG TOC,
+32/64-bit VRAM interleaving, and the software PVR2 TA rasterizer in place, the optimized
+interpreter `diag` build advances cleanly through the real Dreamcast boot, menu, and 3D race load:
 
 - **350M–700M instructions**: `Presented by SEGA®` (640×480, `frame=178`, `render=77`, `polys=9`, `tris=16`, `textures=2`, `bad=0`)
 - **1.2B instructions**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=140`, `polys=8`, `tris=12`, `textures=4`, `SQ=4610`, `bad=0`)
 - **2.2B instructions (`--start-after 1700000000`)**: authentic **Sega GT Title Screen (`PRESS START BUTTON`)** (640×480, `frame=553`, `render=337`, `polys=54`, `tris=104`, `textures=8`, `bad=0`)
 - **2.7B instructions (+ `--start-after 2230000000 --start-after 2350000000`)**: **`NEW GAME / CONTINUE`** selector (640×480, `frame=678`, `render=399`, `polys=47`, `tris=90`, `textures=7`, `bad=0`)
 - **3.2B instructions (+ `--start-after 2500000000`)**: **`MODE SELECT` Main Menu** (640×480, `frame=803`, `render=462`, `SQ=88997`, `TA dma=1255 pkgs=88544`, `polys=184`, `tris=366`, `textures=3`, `bad=0`)
+- **5.6B instructions (`--press` into `SINGLE RACE` → `EASY` → `PEUGEOT 206 XS`)**: authentic **3D Peugeot 206 XS Car Preview** with floor reflection (640×480, `render=701`, `polys=174`, `tris=2207`, `textures=17`, `bad=0`)
+- **6.1B–9.2B instructions**: **`COURSE SELECT`** & **`RACE SESSION` (`QUALIFY / TRANSMISSION: AT / TYPE: GRIP`)** with rotating 3D **`DEEP ROCK ROAD`** diorama (`render=1106`, `polys=295`, `tris=2251`, `textures=6`, `bad=0`)
+- **9.5B–10.5B instructions (`+ 8.2B:a` confirming `GRIP`)**: authentic **3D `DEEP ROCK ROAD` Race Track** (sunset canyons, buildings, asphalt, `DAIHATSU`/`Eurosport`/`McDonald's`/`Bridgestone`/`Ford Racing`/`Pioneer`/`STi`/`Nissan` trackside structures; `render=1268`, `polys=1311`, `sprites=6`, `tris=7023`, `culled=756`, `textures=71`, `bad=0`, `GDROM reads=111 sectors=9135`)
 
 These title and menu observations are from interpreter `diag`; strict native AOT now renders the
 authentic 640×480 splash screens with zero interpreter fallback:
@@ -69,16 +74,16 @@ authentic 640×480 splash screens with zero interpreter fallback:
 | Prepares SH-4 code (bounded) | works | `--prepare --max 6500`: 6,504 functions discovered / 113,014 unique SH-4 addresses in 4,380 local modules; this does not establish complete native AOT coverage |
 | Runs the recompiled program | partial | Interpreter `diag` reaches **`MODE SELECT`** at 3.2B; strict native AOT (`--native`) executes **1.345B** instructions (`298.3M` translated blocks), renders `Presented by SEGA®` (700M) and `MPEG Sofdec` (1.2B) in 640×480, and stops at CRI thunk `0x8c1b8398` (siblings staged in `functions.extra`, rebuild pending) |
 | Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
-| PVR2 / TA software rasterizer | partial | Interpreter `diag` renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, and **`MODE SELECT`** cleanly (`bad=0`); strict native AOT renders `Presented by SEGA®` (`polys=10, tris=18, textures=2`) and `MPEG Sofdec` (`polys=8, tris=12, textures=4`, `bad=0`) |
+| PVR2 / TA software rasterizer | partial | Interpreter `diag` renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, `MODE SELECT`, **3D `PEUGEOT 206 XS`** (`tris=2207`), **3D `DEEP ROCK ROAD` diorama** (`tris=2251`), and **3D `DEEP ROCK ROAD` in-race track** (`polys=1311, tris=7023, textures=71, bad=0`); strict native AOT renders `Presented by SEGA®` and `MPEG Sofdec` (`bad=0`) |
 | ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with fixed FIQ banking/LDM writeback (`pietr-sg93`), AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
-| Controller (Maple bus) | works (menu) | active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME / CONTINUE` → `MODE SELECT`; live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
+| Controller (Maple bus) | works (menus & race entry) | active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME` → `MODE SELECT` → `SINGLE RACE` → `EASY` → `206 XS` → `DEEP ROCK ROAD` → `QUALIFY / AT / GRIP`; live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
 | Desktop launcher & RecompLauncher SDK | partial | `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`) and schema-validated `recomplauncher.json` (`start.opens = "game"`) |
 | Reaches Main Menu (original binary via interpreter `diag`) | **works** | authentic 640×480 `MODE SELECT` rendered at 3.2B (`render=462, polys=184, tris=366, bad=0`); native AOT has not reached it |
-| Reaches a 3D race (original binary) | **in progress** | navigating `MODE SELECT` → `Single race` / `Time attack` → car/track select next |
+| Reaches a 3D race (original binary via interpreter `diag`) | **works (intro/track)** | authentic 640×480 3D **`DEEP ROCK ROAD`** track rendered at 9.5B–10.5B (`render=1268, polys=1311, tris=7023, textures=71, bad=0`); driving input/HUD verification, native AOT race, and GPU hardware rendering (`pietr-uuew.9`) remain open |
 | Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
 | Host audio, VMU saves | unverified | depends on the steps above |
 
-Unit tests: `cargo test --bin diag` passes **179/179** (0 failures); `cargo test --bin segagt` (bootstrap) passes **200/200** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml` passes **2/2** (0 failures).
+Unit tests: `cargo test --bin diag` passes **187/187** (0 failures); `cargo test --bin segagt` (bootstrap) passes **207/207** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml` passes **2/2** (0 failures).
 
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
