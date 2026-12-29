@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-29
+
+**8.4x faster local native x86-64 AOT compilation (`19m 33s → 2m 19s` cold, `0.3s` warm runtime rebuilds)** via 32-crate parallel compilation and a decoupled `segagt-core` library crate.
+
+### Improved (2026-12-29)
+- **Multi-crate parallel local AOT workspace (`src/launcher.rs`, `src/main.rs`, `src/dc/`, `src/sh4/emit.rs`)**:
+  - Decoupled `segagt-core` (`dc`, `disc`, `sh4`, `sha256`) from `gen` via startup `register_aot_lookup(gen::lookup)` (`split-gen` feature) and public FPU/CPU AOT helpers.
+  - Updated `--launcher-prepare` to translate the 6,914 SH-4 functions round-robin into **32 parallel library crates** (`gen_crates/part_000..part_031`), so Cargo runs lexing, parsing, typechecking, MIR, and LLVM codegen concurrently across all CPU cores (`19m 33s → 2m 19s` measured cold `--release` build on Windows).
+  - Tracked `translation.stamp` independently of runtime/UI/version changes so updating `gpu/`, `settings.rs`, `win.rs`, `main.rs`, or the app version preserves all 32 compiled `.rlib` crates and rebuilds in seconds (`0.3s` measured cache-preserved pass).
+
 ## [0.1.3] - 2026-12-29
 
 Zero-prerequisite local native x86-64 AOT compilation: automatic portable Rust toolchain installer (`--install-rust`) on Windows and Linux (no manual Rust or Visual Studio Build Tools install required).

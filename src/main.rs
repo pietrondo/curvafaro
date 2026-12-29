@@ -10,8 +10,18 @@ mod canvas;
 #[path = "canvas_sw.rs"]
 mod canvas;
 
+#[cfg(not(feature = "split-gen"))]
 mod dc;
+#[cfg(not(feature = "split-gen"))]
 mod disc;
+#[cfg(not(feature = "split-gen"))]
+mod sh4;
+#[cfg(not(feature = "split-gen"))]
+mod sha256;
+
+#[cfg(feature = "split-gen")]
+pub(crate) use segagt_core::{dc, disc, sh4, sha256};
+
 mod drive;
 mod font;
 mod game;
@@ -22,8 +32,6 @@ mod launcher;
 mod mechanics;
 mod png;
 mod settings;
-mod sh4;
-mod sha256;
 mod verify;
 mod view;
 
@@ -681,14 +689,33 @@ fn translation_seeds(seeds: Option<&str>, base: u32, data: &[u8], sha: &str) -> 
 /// funzioni, dentro `src_dir`. Il modulo prodotto è la copia locale del gioco:
 /// non va distribuito, si rigenera con `--prepare`.
 fn build_generated_dispatch_source(num_parts: usize, revision: &str, sha256: &str) -> String {
+    build_generated_dispatch_source_with_mode(num_parts, revision, sha256, false)
+}
+
+pub(crate) fn build_generated_crate_dispatch_source(
+    num_parts: usize,
+    revision: &str,
+    sha256: &str,
+) -> String {
+    build_generated_dispatch_source_with_mode(num_parts, revision, sha256, true)
+}
+
+fn build_generated_dispatch_source_with_mode(
+    num_parts: usize,
+    revision: &str,
+    sha256: &str,
+    external_crates: bool,
+) -> String {
     let mut gen = format!(
         "// Generato dal traduttore SH-4 → Rust dalla copia {revision} ({sha256}).\n\
          // È la copia locale del gioco: non va distribuita.\n\
          use std::sync::OnceLock;\n\
          use crate::dc::Cpu;\n\n"
     );
-    for i in 0..num_parts {
-        gen.push_str(&format!("mod part_{i:03};\n"));
+    if !external_crates {
+        for i in 0..num_parts {
+            gen.push_str(&format!("mod part_{i:03};\n"));
+        }
     }
     gen.push_str(
         "\nconst P1_START: u32 = 0x8C00_0000;\n\
@@ -850,6 +877,110 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
         dir.display(),
         program.revision
     );
+}
+
+/// Translates `1ST_READ.BIN` into parallel standalone Rust library crates under
+/// `{workspace_root}/gen_crates/part_000..part_NNN` so `cargo` compiles every
+/// partition concurrently across all CPU cores and caches them across runtime-only updates.
+pub(crate) fn translate_crates(
+    disc_path: &str,
+    workspace_root: &std::path::Path,
+    max_functions: usize,
+    seeds: Option<&str>,
+) -> Result<usize, String> {
+    let program = verify::load(disc_path)?;
+    if !program.is_known() {
+        return Err("copia non riconosciuta: nessun modulo generato".to_owned());
+    }
+    let data = &program.data;
+    let base = 0x8C01_0000u32;
+    let p1_seeds = translation_seeds(seeds, base, data, &program.sha256);
+    let p1_functions = sh4::discover::discover_from(data, base, &p1_seeds, max_functions);
+    let p2_functions = p2_seed_functions(data, max_functions, &program.sha256);
+    let vector_function = runtime_vector_function(data);
+    let rte_vector_function = runtime_rte_vector_function(data);
+    println!(
+        "pass indirizzi: P1 {} funzioni, P2 {} funzioni, vettori runtime {}+{} (max_functions={} applicato separatamente per spazio indirizzi)",
+        p1_functions.len(),
+        p2_functions.len(),
+        if vector_function.is_some() { 1 } else { 0 },
+        if rte_vector_function.is_some() { 1 } else { 0 },
+        max_functions
+    );
+    let mut functions = p1_functions;
+    functions.extend(p2_functions);
+    if let Some(vector) = vector_function {
+        functions.push(vector);
+    }
+    if let Some(rte_vector) = rte_vector_function {
+        functions.push(rte_vector);
+    }
+
+    const TARGET_CRATES: usize = 32;
+    let num_crates = TARGET_CRATES.min(functions.len().max(1));
+    let mut buckets: Vec<Vec<usize>> = (0..num_crates).map(|_| Vec::new()).collect();
+    // Round-robin distribution balances large and small functions across all crates.
+    for idx in 0..functions.len() {
+        buckets[idx % num_crates].push(idx);
+    }
+
+    let crates_dir = workspace_root.join("gen_crates");
+    std::fs::create_dir_all(&crates_dir).map_err(|e| e.to_string())?;
+    let gen_dir = workspace_root.join("src").join("gen");
+    std::fs::create_dir_all(&gen_dir).map_err(|e| e.to_string())?;
+    // Remove any legacy inline part_*.rs files from single-crate builds.
+    if let Ok(old) = std::fs::read_dir(&gen_dir) {
+        for entry in old.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("part_") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let write_if_changed = |path: &std::path::Path, content: &str| -> Result<(), String> {
+        if std::fs::read_to_string(path).ok().as_deref() == Some(content) {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, content).map_err(|e| e.to_string())
+    };
+
+    for (crate_idx, func_indices) in buckets.iter().enumerate() {
+        let crate_name = format!("part_{crate_idx:03}");
+        let crate_root = crates_dir.join(&crate_name);
+        let manifest = format!(
+            "[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nsegagt-core = {{ path = \"../../core\" }}\n"
+        );
+        write_if_changed(&crate_root.join("Cargo.toml"), &manifest)?;
+
+        let mut text = sh4::emit::header_for("segagt_core");
+        let mut entries: Vec<(u32, u32)> = Vec::new();
+        for &fi in func_indices {
+            let f = &functions[fi];
+            let context_ops =
+                f.entry == PAL_VECTOR_RELOCATED_LITERAL || f.entry == PAL_VECTOR_FPU_WRAPPER;
+            text.push_str(&sh4::emit::emit_function_with(f, context_ops));
+            entries.extend(f.blocks.iter().map(|block| (block.addr, f.entry)));
+        }
+        entries.sort_by_key(|(addr, _)| *addr);
+        entries.dedup_by_key(|(addr, _)| *addr);
+        text.push_str(&sh4::emit::entries_table(&entries));
+        write_if_changed(&crate_root.join("src").join("lib.rs"), &text)?;
+    }
+
+    let gen_src = build_generated_crate_dispatch_source(num_crates, &program.revision, &program.sha256);
+    write_if_changed(&gen_dir.join("generated.rs"), &gen_src)?;
+    write_if_changed(&gen_dir.join("stamp.txt"), &program.sha256)?;
+    println!(
+        "tradotte {} funzioni in {} crate paralleli dentro {} (copia {})",
+        functions.len(),
+        num_crates,
+        crates_dir.display(),
+        program.revision
+    );
+    Ok(num_crates)
 }
 
 /// Passo di preparazione senza finestra, come lo esegue RecompLauncher:
@@ -1607,6 +1738,7 @@ fn audit_release(root_arg: &str) {
 }
 
 fn main() {
+    dc::cpu::register_aot_lookup(gen::lookup);
     let args: Vec<String> = std::env::args().collect();
     let disc = arg_value(&args, "--disc").unwrap_or_else(default_disc);
     let started = Instant::now();

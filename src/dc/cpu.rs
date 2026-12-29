@@ -1,7 +1,32 @@
 //! Stato della CPU SH-4 ed esecuzione di una istruzione per volta.
 
 use super::mem::{Memory, CCN_INTEVT_ADDRESS};
+use std::sync::OnceLock;
 use crate::sh4::{decode, Insn, Op};
+
+static AOT_LOOKUP: OnceLock<fn(u32) -> Option<fn(&mut Cpu)>> = OnceLock::new();
+
+/// Registers the compiled AOT dispatch table (`gen::lookup`) at startup so
+/// `segagt-core` can be compiled as a standalone crate decoupled from `gen`.
+pub fn register_aot_lookup(f: fn(u32) -> Option<fn(&mut Cpu)>) {
+    let _ = AOT_LOOKUP.set(f);
+}
+
+#[inline]
+fn lookup_aot(addr: u32) -> Option<fn(&mut Cpu)> {
+    #[cfg(feature = "split-gen")]
+    {
+        AOT_LOOKUP.get().and_then(|f| f(addr))
+    }
+    #[cfg(not(feature = "split-gen"))]
+    {
+        if let Some(f) = AOT_LOOKUP.get() {
+            f(addr)
+        } else {
+            crate::gen::lookup(addr)
+        }
+    }
+}
 
 pub struct Cpu {
     pub r: [u32; 16],
@@ -95,11 +120,11 @@ impl Cpu {
             .aot_cache
             .entry(addr)
             .or_insert_with(|| {
-                if let Some(function) = crate::gen::lookup(addr) {
+                if let Some(function) = lookup_aot(addr) {
                     Some((function, addr))
                 } else {
                     p2_alias_to_p1(addr).and_then(|entry| {
-                        crate::gen::lookup(entry).map(|function| (function, entry))
+                        lookup_aot(entry).map(|function| (function, entry))
                     })
                 }
             })
@@ -738,7 +763,7 @@ impl Cpu {
     }
 
     /// DIV1: un passo della divisione a 32 bit (semantica dalla specifica SLEIGH).
-    pub(crate) fn div1(&mut self, m: usize, n: usize) {
+    pub fn div1(&mut self, m: usize, n: usize) {
         let tmp2 = self.r[m];
         let mut rn = self.r[n];
         let old_q = self.q();
@@ -822,7 +847,7 @@ impl Cpu {
     /// then interprets until returning to `ret`.
     pub fn call_target(&mut self, target: u32, ret: u32) {
         let saved = self.pc;
-        match crate::gen::lookup(target) {
+        match lookup_aot(target) {
             Some(f) => f(self),
             None => self.pc = target,
         }

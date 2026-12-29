@@ -98,22 +98,22 @@ fn emit_insn_mode(
         Op::Fldi1 => format!(
             "if cpu.fpscr & 0x200000 != 0 {{ cpu.xf[{n}] = 0x3f800000; }} else {{ cpu.fr[{n}] = 0x3f800000; }}"
         ),
-        Op::Fadd => format!("crate::dc::fpu::aot_fadd(cpu, {n}, {m});"),
-        Op::Fmul => format!("crate::dc::fpu::aot_fmul(cpu, {n}, {m});"),
-        Op::Fmac => format!("crate::dc::fpu::aot_fmac(cpu, {n}, {m});"),
-        Op::Fsub => format!("crate::dc::fpu::aot_fsub(cpu, {n}, {m});"),
-        Op::Fabs => format!("crate::dc::fpu::aot_fabs(cpu, {n});"),
-        Op::Fsqrt => format!("crate::dc::fpu::aot_fsqrt(cpu, {n});"),
-        Op::Fsrra => format!("crate::dc::fpu::aot_fsrra(cpu, {n});"),
-        Op::Flds => format!("crate::dc::fpu::aot_flds(cpu, {n});"),
-        Op::Fsts => format!("crate::dc::fpu::aot_fsts(cpu, {n});"),
-        Op::Ftrc => format!("crate::dc::fpu::aot_ftrc(cpu, {n});"),
-        Op::Fdiv => format!("crate::dc::fpu::aot_fdiv(cpu, {n}, {m});"),
-        Op::Fneg => format!("crate::dc::fpu::aot_fneg(cpu, {n});"),
-        Op::Float => format!("crate::dc::fpu::aot_float(cpu, {n});"),
-        Op::FcmpEq => format!("crate::dc::fpu::aot_fcmp_eq(cpu, {n}, {m});"),
-        Op::FcmpGt => format!("crate::dc::fpu::aot_fcmp_gt(cpu, {n}, {m});"),
-        Op::FmovReg => format!("crate::dc::fpu::aot_fmov_reg(cpu, {n}, {m});"),
+        Op::Fadd => format!("dc::fpu::aot_fadd(cpu, {n}, {m});"),
+        Op::Fmul => format!("dc::fpu::aot_fmul(cpu, {n}, {m});"),
+        Op::Fmac => format!("dc::fpu::aot_fmac(cpu, {n}, {m});"),
+        Op::Fsub => format!("dc::fpu::aot_fsub(cpu, {n}, {m});"),
+        Op::Fabs => format!("dc::fpu::aot_fabs(cpu, {n});"),
+        Op::Fsqrt => format!("dc::fpu::aot_fsqrt(cpu, {n});"),
+        Op::Fsrra => format!("dc::fpu::aot_fsrra(cpu, {n});"),
+        Op::Flds => format!("dc::fpu::aot_flds(cpu, {n});"),
+        Op::Fsts => format!("dc::fpu::aot_fsts(cpu, {n});"),
+        Op::Ftrc => format!("dc::fpu::aot_ftrc(cpu, {n});"),
+        Op::Fdiv => format!("dc::fpu::aot_fdiv(cpu, {n}, {m});"),
+        Op::Fneg => format!("dc::fpu::aot_fneg(cpu, {n});"),
+        Op::Float => format!("dc::fpu::aot_float(cpu, {n});"),
+        Op::FcmpEq => format!("dc::fpu::aot_fcmp_eq(cpu, {n}, {m});"),
+        Op::FcmpGt => format!("dc::fpu::aot_fcmp_gt(cpu, {n}, {m});"),
+        Op::FmovReg => format!("dc::fpu::aot_fmov_reg(cpu, {n}, {m});"),
         Op::MovBStoreDec => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(1); cpu.mem.write8(cpu.r[{n}], cpu.r[{m}] as u8);"
         ),
@@ -132,22 +132,22 @@ fn emit_insn_mode(
             "cpu.mem.write16(cpu.r[{m}].wrapping_add({du:#x}u32), cpu.r[0] as u16);"
         ),
         Op::FmovStoreDec => format!(
-            "crate::dc::fpu::aot_fmov_store_dec(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_store_dec(cpu, {n}, {m});"
         ),
         Op::FmovLoadRn => format!(
-            "crate::dc::fpu::aot_fmov_load_rn(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_load_rn(cpu, {n}, {m});"
         ),
         Op::FmovLoadInc => format!(
-            "crate::dc::fpu::aot_fmov_load_inc(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_load_inc(cpu, {n}, {m});"
         ),
         Op::FmovStoreR0 => format!(
-            "crate::dc::fpu::aot_fmov_store_r0(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_store_r0(cpu, {n}, {m});"
         ),
         Op::FmovStoreRn => format!(
-            "crate::dc::fpu::aot_fmov_store_rn(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_store_rn(cpu, {n}, {m});"
         ),
         Op::FmovLoadR0 => format!(
-            "crate::dc::fpu::aot_fmov_load_r0(cpu, {n}, {m});"
+            "dc::fpu::aot_fmov_load_r0(cpu, {n}, {m});"
         ),
         Op::MovImm => format!("cpu.r[{n}] = {du:#x}u32;"),
         Op::MovReg => format!("cpu.r[{n}] = cpu.r[{m}];"),
@@ -352,9 +352,9 @@ fn emit_insn_mode(
         ),
         Op::LdsFpul => format!("cpu.fpul = cpu.r[{n}];"),
         Op::LdsFpscr => format!("cpu.fpscr = cpu.r[{n}];"),
-        Op::Fsca => format!("crate::dc::fpu::aot_fsca(cpu, {n});"),
-        Op::Fipr => format!("crate::dc::fpu::aot_fipr(cpu, {n});"),
-        Op::Ftrv => format!("crate::dc::fpu::aot_ftrv(cpu, {n});"),
+        Op::Fsca => format!("dc::fpu::aot_fsca(cpu, {n});"),
+        Op::Fipr => format!("dc::fpu::aot_fipr(cpu, {n});"),
+        Op::Ftrv => format!("dc::fpu::aot_ftrv(cpu, {n});"),
         Op::Frchg => "cpu.fpscr ^= 1 << 21;".to_string(),
         Op::Fschg => "cpu.fpscr ^= 1 << 20;".to_string(),
         Op::Fpchg => "cpu.fpscr ^= 1 << 19;".to_string(),
@@ -497,10 +497,16 @@ pub fn emit_function_with(f: &Function, context_ops: bool) -> String {
 
 /// L'intestazione di un modulo di codice tradotto.
 pub fn header() -> String {
+    header_for("crate")
+}
+
+/// Header for either an inline module (`core_path = "crate"`) or a standalone
+/// parallel generated crate (`core_path = "segagt_core"`).
+pub fn header_for(core_path: &str) -> String {
     let mut out = String::new();
     out.push_str("// Generato dal traduttore SH-4 → Rust. Non modificare a mano.\n");
     out.push_str("#![allow(dead_code, unused_imports, unused_mut, unused_parens, unreachable_code)]\n");
-    out.push_str("use crate::dc::Cpu;\nuse crate::sh4;\n\n");
+    out.push_str(&format!("use {core_path}::dc::{{self, Cpu}};\nuse {core_path}::sh4;\n\n"));
     out
 }
 
@@ -1308,7 +1314,7 @@ mod tests {
     #[test]
     fn context_switch_and_fcmp_eq_opcodes_emit_without_aot_fault() {
         let cases = [
-            (0xf534_u16, "crate::dc::fpu::aot_fcmp_eq(cpu, 5, 3);"),
+            (0xf534_u16, "dc::fpu::aot_fcmp_eq(cpu, 5, 3);"),
             (0x403e_u16, "cpu.ssr = cpu.r[0];"),
             (0x404e_u16, "cpu.spc = cpu.r[0];"),
             (0x4ff3_u16, "cpu.mem.write32(a, cpu.bank[7]);"),

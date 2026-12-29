@@ -559,13 +559,13 @@ impl Memory {
     }
 
     /// Advances logical SH-4 time and video state for side-effect-free skipped instructions.
-    pub(crate) fn advance_skipped_instructions(&mut self, steps: u64) {
+    pub fn advance_skipped_instructions(&mut self, steps: u64) {
         self.instr_count = self.instr_count.wrapping_add(steps);
         self.tick_video_clock(steps);
     }
 
     /// True while any SH-4 timer can underflow during a video-time fast-forward.
-    pub(crate) fn any_tmu_running(&self) -> bool {
+    pub fn any_tmu_running(&self) -> bool {
         self.tmu_tstr & 0x7 != 0
     }
 
@@ -1072,7 +1072,7 @@ impl Memory {
     }
 
     /// Returns true only for the side-effect-free `NOP; BRA PC; NOP` loop in RAM.
-    pub(crate) fn idle_spin_loop_at(&self, pc: u32) -> bool {
+    pub fn idle_spin_loop_at(&self, pc: u32) -> bool {
         if pc & 1 != 0 {
             return false;
         }

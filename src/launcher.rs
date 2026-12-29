@@ -113,7 +113,7 @@ fn run_cargo(root: &Path, lang: Language) -> Result<ExitStatus, String> {
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("RUSTFLAGS", "-Awarnings")
-        .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"])
+        .args(["build", "--release", "--bin", "segagt", "--offline"])
         .spawn()
         .map_err(|error| {
             let reason = lang.text(
@@ -266,6 +266,73 @@ fn check_copy(disc: &str) -> Result<crate::verify::Program, String> {
     Err("wrong-input game Choose your own verified European Sega GT .nrg or .cdi disc image (Sega GT.nrg or Sega GT (Europe)[DCP].cdi). GDI and CHD are not supported yet.".to_owned())
 }
 
+fn is_core_source(name: &str) -> bool {
+    name.starts_with("src/dc/")
+        || name.starts_with("src/sh4/")
+        || matches!(name, "src/disc.rs" | "src/sha256.rs")
+}
+
+fn translation_identity(program: &crate::verify::Program, sources: &[(&str, Vec<u8>)]) -> String {
+    let relevant: Vec<_> = sources
+        .iter()
+        .filter(|(name, _)| *name == "functions.extra" || name.starts_with("src/sh4/"))
+        .map(|(name, bytes)| format!("{name}:{}", crate::sha256::sha256(bytes)))
+        .collect();
+    format!(
+        "v2-split-crates\n{}\n{}\n{}\n",
+        program.sha256,
+        program.layout_sha256,
+        crate::sha256::sha256(relevant.join("\n").as_bytes())
+    )
+}
+
+fn write_if_changed_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+fn build_workspace_manifest(num_crates: usize) -> String {
+    let mut out = String::new();
+    out.push_str("[workspace]\nresolver = \"2\"\nmembers = [\n    \"core\",\n");
+    for i in 0..num_crates {
+        out.push_str(&format!("    \"gen_crates/part_{i:03}\",\n"));
+    }
+    out.push_str("    \".\",\n]\n\n");
+    out.push_str(
+        "[package]\n\
+         name = \"segagt-recomp\"\n\
+         version = \"0.1.0\"\n\
+         edition = \"2021\"\n\
+         license = \"GPL-2.0-or-later\"\n\n\
+         [[bin]]\n\
+         name = \"segagt\"\n\
+         path = \"src/main.rs\"\n\n\
+         [features]\n\
+         default = [\"split-gen\"]\n\
+         split-gen = []\n\n\
+         [dependencies]\n\
+         segagt-core = { path = \"core\" }\n",
+    );
+    for i in 0..num_crates {
+        out.push_str(&format!(
+            "part_{i:03} = {{ path = \"gen_crates/part_{i:03}\" }}\n"
+        ));
+    }
+    out.push_str(
+        "\n[profile.release]\n\
+         opt-level = 1\n\
+         debug = false\n\
+         codegen-units = 16\n\
+         panic = \"abort\"\n",
+    );
+    out
+}
+
 pub fn prepare(disc: &str) -> Result<(), String> {
     let lang = Language::from_env();
     report(SetupStage::Verify, lang, None);
@@ -278,6 +345,7 @@ pub fn prepare(disc: &str) -> Result<(), String> {
         )
     })?;
     let expected = identity(&program, &sources);
+    let expected_translation = translation_identity(&program, &sources);
     let root = workspace();
     let done = root.join("prepare.done");
     if binary(&root).is_file() && fs::read_to_string(&done).is_ok_and(|stamp| stamp == expected) {
@@ -288,31 +356,60 @@ pub fn prepare(disc: &str) -> Result<(), String> {
     report(SetupStage::Stage, lang, None);
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     remove_if_present(&done)?;
-    for (name, bytes) in sources {
-        let path = root.join(name);
-        if fs::read(&path).is_ok_and(|old| old == bytes) {
+
+    // Stage segagt-core crate (only writes changed files so Cargo preserves cached .rlibs).
+    let core_dir = root.join("core");
+    let core_manifest = "[package]\nname = \"segagt-core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\ndefault = [\"split-gen\"]\nsplit-gen = []\n";
+    let core_lib = "#![allow(dead_code, unused_imports, unused_mut, unused_parens, unreachable_code, unreachable_patterns, unused_variables)]\npub mod dc;\npub mod disc;\npub mod sh4;\npub mod sha256;\n";
+    write_if_changed_bytes(&core_dir.join("Cargo.toml"), core_manifest.as_bytes())?;
+    write_if_changed_bytes(&core_dir.join("src").join("lib.rs"), core_lib.as_bytes())?;
+
+    for (name, bytes) in &sources {
+        if *name == "Cargo.toml" || *name == "Cargo.lock" {
             continue;
         }
-        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        fs::write(path, bytes).map_err(|e| e.to_string())?;
+        if is_core_source(name) {
+            write_if_changed_bytes(&core_dir.join(name), bytes)?;
+        } else {
+            write_if_changed_bytes(&root.join(name), bytes)?;
+        }
     }
 
-    report(SetupStage::Translate, lang, None);
-    let src = root.join("src");
-    let stamp = src.join("gen").join("stamp.txt");
-    remove_if_present(&stamp)?;
-    crate::translate(
-        disc,
-        src.to_str().ok_or("The build path is not valid UTF-8.")?,
-        MAX_FUNCTIONS,
-        None,
-    );
-    if fs::read_to_string(&stamp).ok().as_deref().map(str::trim) != Some(program.sha256.as_str())
-        || !src.join("gen").join("generated.rs").is_file()
-    {
-        return Err(
-            "The translation did not finish. Check the setup log and try again.".to_owned(),
-        );
+    // Translate into 32 parallel library crates only when disc, functions.extra, or sh4/ changed.
+    let gen_dir = root.join("src").join("gen");
+    let stamp = gen_dir.join("stamp.txt");
+    let trans_stamp = root.join("gen_crates").join("translation.stamp");
+    let count_file = root.join("gen_crates").join("crate_count.txt");
+    let cached_crates = fs::read_to_string(&trans_stamp)
+        .ok()
+        .filter(|s| s == &expected_translation)
+        .and_then(|_| fs::read_to_string(&count_file).ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0 && gen_dir.join("generated.rs").is_file() && stamp.is_file());
+
+    let num_crates = if let Some(n) = cached_crates {
+        n
+    } else {
+        report(SetupStage::Translate, lang, None);
+        remove_if_present(&stamp)?;
+        let n = crate::translate_crates(disc, &root, MAX_FUNCTIONS, None)?;
+        if fs::read_to_string(&stamp).ok().as_deref().map(str::trim) != Some(program.sha256.as_str())
+            || !gen_dir.join("generated.rs").is_file()
+        {
+            return Err(
+                "The translation did not finish. Check the setup log and try again.".to_owned(),
+            );
+        }
+        write_if_changed_bytes(&count_file, n.to_string().as_bytes())?;
+        write_if_changed_bytes(&trans_stamp, expected_translation.as_bytes())?;
+        n
+    };
+
+    let workspace_toml = build_workspace_manifest(num_crates);
+    let manifest_path = root.join("Cargo.toml");
+    if fs::read_to_string(&manifest_path).ok().as_deref() != Some(workspace_toml.as_str()) {
+        remove_if_present(&root.join("Cargo.lock"))?;
+        fs::write(&manifest_path, workspace_toml).map_err(|e| e.to_string())?;
     }
 
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
@@ -455,5 +552,19 @@ mod tests {
         let path = binary(Path::new("native-build"));
         let expected = if cfg!(windows) { "segagt.exe" } else { "segagt" };
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(expected));
+    }
+
+    #[test]
+    fn split_workspace_manifest_wires_core_and_parallel_part_crates() {
+        let toml = build_workspace_manifest(4);
+        assert!(toml.contains("\"core\""));
+        assert!(toml.contains("\"gen_crates/part_000\""));
+        assert!(toml.contains("\"gen_crates/part_003\""));
+        assert!(toml.contains("default = [\"split-gen\"]"));
+        assert!(toml.contains("segagt-core = { path = \"core\" }"));
+        assert!(is_core_source("src/dc/cpu.rs"));
+        assert!(is_core_source("src/sh4/emit.rs"));
+        assert!(!is_core_source("src/gpu/d3d11.rs"));
+        assert!(!is_core_source("src/settings.rs"));
     }
 }

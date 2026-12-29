@@ -35,14 +35,14 @@ fn transfer_bank(cpu: &mut Cpu, field: usize) -> &mut [u32; 16] {
     }
 }
 
-pub(crate) fn aot_fsca(cpu: &mut Cpu, n: usize) {
+pub fn aot_fsca(cpu: &mut Cpu, n: usize) {
     let base = n & 0xE;
     let angle = (cpu.fpul & 0xFFFF) as f32 * std::f32::consts::TAU / 65536.0;
     set_f(cpu, base, angle.sin());
     set_f(cpu, base + 1, angle.cos());
 }
 
-pub(crate) fn aot_fipr(cpu: &mut Cpu, n: usize) {
+pub fn aot_fipr(cpu: &mut Cpu, n: usize) {
     let fv_n = n & 0xC;
     let fv_m = (n & 3) << 2;
     let mut sum = 0.0f64;
@@ -52,7 +52,7 @@ pub(crate) fn aot_fipr(cpu: &mut Cpu, n: usize) {
     set_f(cpu, fv_n + 3, sum as f32);
 }
 
-pub(crate) fn aot_ftrv(cpu: &mut Cpu, n: usize) {
+pub fn aot_ftrv(cpu: &mut Cpu, n: usize) {
     let fv_n = n & 0xC;
     let xmtrx = if cpu.fpscr & FR != 0 { cpu.fr } else { cpu.xf };
     let v: [f64; 4] = [
@@ -75,7 +75,7 @@ pub(crate) fn aot_ftrv(cpu: &mut Cpu, n: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m];
     if is_wide(cpu) {
         let lo = cpu.mem.read32(address);
@@ -89,7 +89,7 @@ pub(crate) fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_load_inc(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_load_inc(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m];
     if is_wide(cpu) {
         let lo = cpu.mem.read32(address);
@@ -105,7 +105,7 @@ pub(crate) fn aot_fmov_load_inc(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_load_r0(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_load_r0(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m].wrapping_add(cpu.r[0]);
     if is_wide(cpu) {
         let lo = cpu.mem.read32(address);
@@ -119,7 +119,7 @@ pub(crate) fn aot_fmov_load_r0(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_store_dec(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_store_dec(cpu: &mut Cpu, n: usize, m: usize) {
     let size = if is_wide(cpu) { 8 } else { 4 };
     let address = cpu.r[n].wrapping_sub(size);
     cpu.r[n] = address;
@@ -135,7 +135,7 @@ pub(crate) fn aot_fmov_store_dec(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_store_r0(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_store_r0(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[n].wrapping_add(cpu.r[0]);
     if is_wide(cpu) {
         let b = transfer_bank(cpu, m);
@@ -149,7 +149,7 @@ pub(crate) fn aot_fmov_store_r0(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmov_store_rn(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_store_rn(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[n];
     if is_wide(cpu) {
         let b = transfer_bank(cpu, m);
@@ -163,7 +163,7 @@ pub(crate) fn aot_fmov_store_rn(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fadd(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fadd(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
         set_d(cpu, n, left + right);
@@ -173,7 +173,7 @@ pub(crate) fn aot_fadd(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fdiv(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fdiv(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
         set_d(cpu, n, left / right);
@@ -183,7 +183,7 @@ pub(crate) fn aot_fdiv(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
         set_d(cpu, n, left * right);
@@ -193,12 +193,12 @@ pub(crate) fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_fmac(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmac(cpu: &mut Cpu, n: usize, m: usize) {
     let (a, b, c) = (get_f(cpu, 0), get_f(cpu, m), get_f(cpu, n));
     set_f(cpu, n, a * b + c);
 }
 
-pub(crate) fn aot_fneg(cpu: &mut Cpu, n: usize) {
+pub fn aot_fneg(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = -get_d(cpu, n);
         set_d(cpu, n, value);
@@ -242,7 +242,7 @@ fn trunc_to_i32(v: f64) -> u32 {
     }
 }
 
-pub(crate) fn aot_fabs(cpu: &mut Cpu, n: usize) {
+pub fn aot_fabs(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = get_d(cpu, n).abs();
         set_d(cpu, n, value);
@@ -252,7 +252,7 @@ pub(crate) fn aot_fabs(cpu: &mut Cpu, n: usize) {
     }
 }
 
-pub(crate) fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
+pub fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = get_d(cpu, n).sqrt();
         set_d(cpu, n, value);
@@ -262,12 +262,12 @@ pub(crate) fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
     }
 }
 
-pub(crate) fn aot_fsrra(cpu: &mut Cpu, n: usize) {
+pub fn aot_fsrra(cpu: &mut Cpu, n: usize) {
     let value = 1.0 / get_f(cpu, n).sqrt();
     set_f(cpu, n, value);
 }
 
-pub(crate) fn aot_float(cpu: &mut Cpu, n: usize) {
+pub fn aot_float(cpu: &mut Cpu, n: usize) {
     let v = cpu.fpul as i32;
     if is_double(cpu) && n % 2 == 0 {
         set_d(cpu, n, v as f64);
@@ -276,7 +276,7 @@ pub(crate) fn aot_float(cpu: &mut Cpu, n: usize) {
     }
 }
 
-pub(crate) fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
     let t = if is_double(cpu) {
         get_d(cpu, n) == get_d(cpu, m)
     } else {
@@ -285,7 +285,7 @@ pub(crate) fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
     cpu.set_t(t);
 }
 
-pub(crate) fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
     let t = if is_double(cpu) {
         get_d(cpu, n) > get_d(cpu, m)
     } else {
@@ -294,7 +294,7 @@ pub(crate) fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
     cpu.set_t(t);
 }
 
-pub(crate) fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
     if is_wide(cpu) {
         let (lo, hi) = {
             let src = transfer_bank(cpu, m);
@@ -309,15 +309,15 @@ pub(crate) fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
-pub(crate) fn aot_flds(cpu: &mut Cpu, n: usize) {
+pub fn aot_flds(cpu: &mut Cpu, n: usize) {
     cpu.fpul = bank(cpu)[n & 15];
 }
 
-pub(crate) fn aot_fsts(cpu: &mut Cpu, n: usize) {
+pub fn aot_fsts(cpu: &mut Cpu, n: usize) {
     bank(cpu)[n & 15] = cpu.fpul;
 }
 
-pub(crate) fn aot_fsub(cpu: &mut Cpu, n: usize, m: usize) {
+pub fn aot_fsub(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (a, b) = (get_d(cpu, n), get_d(cpu, m));
         set_d(cpu, n, a - b);
@@ -329,7 +329,7 @@ pub(crate) fn aot_fsub(cpu: &mut Cpu, n: usize, m: usize) {
 
 /// Converts the active FR/DR register to FPUL using the interpreter's existing
 /// truncation behavior. FPU exception delivery is not modeled by this CPU yet.
-pub(crate) fn aot_ftrc(cpu: &mut Cpu, n: usize) {
+pub fn aot_ftrc(cpu: &mut Cpu, n: usize) {
     let value = if is_double(cpu) {
         get_d(cpu, n)
     } else {
