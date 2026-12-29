@@ -59,9 +59,9 @@ pub fn draw(c: &Canvas, g: &Game, disc: &str) {
         }
     }
 
-    line("POWERVR2 (VIDEO) IS NOT EMULATED YET", RED, 1, &mut y);
-    line("THE ORIGINAL MENU AND RACE CANNOT BE SHOWN YET", DIM, 1, &mut y);
-    line("MAPLE CONTROLLER IS WIRED; --PLAY OPENS THE PRACTICE RACE", DIM, 1, &mut y);
+    line("NATIVE x86-64 AOT + DIRECT3D 11 GPU RENDERER ACTIVE", ACCENT, 1, &mut y);
+    line("PRESS F9 FOR GRAPHICS, UPSCALING, AUDIO, AND CONTROLS", DIM, 1, &mut y);
+    line("MAPLE CONTROLLER & 128 KB VMU SAVES ARE WIRED", DIM, 1, &mut y);
 
     let name = disc.rsplit(['/', '\\']).next().unwrap_or(disc);
     c.text_scaled(40, h - 36, &format!("DISC {}", name.to_ascii_uppercase()), DIM, 1);

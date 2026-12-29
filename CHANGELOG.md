@@ -5,6 +5,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-30
+
+**6.2x faster native x86-64 AOT runtime (`1.5B` steps: `51s–59s → 8.88s`, ~169M SH-4 steps/sec)**, clean CRI Sofdec FMV playback (fixed SH-4 `SWAP.B` bug + live D3D11 VRAM texture refresh), and clean black screen transitions between splashes/FMVs/menus.
+
+### Fixed (2026-12-30)
+- **CRI Sofdec MPEG-1 video corruption (`src/dc/cpu.rs`, `src/sh4/emit.rs`)**:
+  - Fixed SH-4 `SWAP.B Rm, Rn` (`6nm8`) in both AOT codegen and the SH-4 core: real SH-4 hardware swaps only the lower two bytes and preserves the upper 16 bits (`(v & 0xFFFF_0000) | ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF)`), whereas Curvafaro previously swapped all four bytes, breaking the standard `SWAP.B; SWAP.W; SWAP.B` 32-bit big-endian bitstream refill in CRI Sofdec's MPEG-1 decoder (green/purple horizontal rainbow bars and checkerboard).
+  - Fixed `MovBLoadInc` / `MovLLoadInc` when destination and source register are identical (`n == m`).
+  - Added regression test `swap_b_preserves_upper_half_and_bswap32_idiom_matches_sh4`.
+- **Stale Direct3D 11 GPU textures on VRAM updates (`src/gpu/d3d11.rs`)**:
+  - Switched cached GPU textures from `D3D11_USAGE_IMMUTABLE` to `D3D11_USAGE_DEFAULT` with 8-byte-chunked FNV-1a content hashing and in-place `ID3D11DeviceContext::UpdateSubresource` refresh when VRAM pixels change at the same address (FMV frames, dynamic UI, transitions).
+  - Added GPU regression test `d3d11_gpu_updates_cached_texture_when_vram_pixels_change`.
+- **Diagnostic overlay flash between scenes (`src/main.rs`, `src/view.rs`)**:
+  - Stopped flashing the debug status panel (`view::draw`) during blank display transitions between SEGA splash, CRI Sofdec, intro movie, and menus; normal interactive gameplay now presents a clean black frame during PVR2 display blanking.
+
+### Improved (2026-12-30)
+- **Native x86-64 AOT throughput (`51s–59s → 8.88s` at `1.5B` instructions, `~6.2x` speedup)**:
+  - **Intra-function AOT loops (`src/sh4/emit.rs`)**: internal `Fallthrough`/`Branch` edges now stay inside the generated Rust function (`budget = 128` with immediate exit on `cpu.mem.irq_pending()`) instead of returning to the dispatcher on every 4-instruction basic block.
+  - **Block-level step & video-clock coalescing (`src/sh4/emit.rs`, `src/dc/mem.rs`)**: coalesced `cpu.steps` and `cpu.mem.tick_video(N)` from once per instruction to once per basic block, with an `#[inline(always)]` `tick_video` fast path.
+  - **Inlined RAM/AICA bus & direct O(1) P1 dispatch (`src/dc/mem.rs`, `src/dc/cpu.rs`, `src/dc/fpu.rs`, `src/game.rs`)**: added `#[inline(always)]` RAM fast paths, removed the per-block `HashMap` `aot_cache`, avoided `BTreeMap` `IPRA` lookups in `tmu_interrupt()` when no TMU channel has `UNF|UNIE` set, eliminated double `arm7_read32` fetches, added `run_native_fast` using `gen::p1_table()` directly with batched ARM7 stepping, capped `ta_fifo` growth, and compiled both `segagt-core` and `segagt-recomp` at `opt-level = 3`.
+  - **Zero-churn HUD/overlay rendering (`src/settings.rs`, `src/gpu/d3d11.rs`, `src/main.rs`)**: cached the 640×480 ARGB overlay buffer and GPU upload, skipped redundant CPU `display_frame` decoding when GPU scene rendering is active, and synchronized interactive frames with `run_native_frame`.
+- **Documentation & roadmap sync**: updated `README.md`, `TODO.md`, `docs/runtime-performance.md`, `assets/playable-preview-status.svg` (8/10 gates, 80%), and `assets/progress.svg`.
+
 ## [0.1.4] - 2026-12-29
 
 **8.4x faster local native x86-64 AOT compilation (`19m 33s → 2m 19s` cold, `0.3s` warm runtime rebuilds)** via 32-crate parallel compilation and a decoupled `segagt-core` library crate.

@@ -553,9 +553,19 @@ impl Memory {
     /// Avanza il tempo video; a ogni evento alza il bit corrispondente di
     /// SB_ISTNRM, come fa Holly, e a ogni nuovo frame esegue il Maple DMA
     /// sincronizzato col vertical blank.
+    #[inline(always)]
     pub fn tick_video(&mut self, steps: u64) {
-        self.instr_count = self.instr_count.wrapping_add(1);
-        self.tick_video_clock(steps);
+        self.instr_count = self.instr_count.wrapping_add(steps);
+        let next_pos = self.video.position + steps;
+        if (self.tmu_tstr & 7) == 0
+            && !self.render_done_pending
+            && self.spg_revision == self.video.spg_revision
+            && next_pos < self.video.next_line_at
+        {
+            self.video.position = next_pos;
+            return;
+        }
+        self.tick_video_clock_slow(steps);
     }
 
     /// Advances logical SH-4 time and video state for side-effect-free skipped instructions.
@@ -565,6 +575,7 @@ impl Memory {
     }
 
     /// True while any SH-4 timer can underflow during a video-time fast-forward.
+    #[inline(always)]
     pub fn any_tmu_running(&self) -> bool {
         self.tmu_tstr & 0x7 != 0
     }
@@ -582,6 +593,12 @@ impl Memory {
     /// Avanza il clock video e gli interrupt senza consumare un'istruzione:
     /// serve per i salti di attesa del guest, che su hardware bruciano tempo.
     pub fn tick_video_clock(&mut self, steps: u64) {
+        self.tick_video_clock_slow(steps);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_video_clock_slow(&mut self, steps: u64) {
         self.tick_tmu(steps);
         if self.render_done_pending {
             self.render_done_pending = false;
@@ -631,7 +648,9 @@ impl Memory {
 
     fn submit_ta_packet(&mut self, dst: u32, packet: [u8; 32]) {
         self.stat_ta_pkgs += 1;
-        self.ta_fifo.push((dst, packet));
+        if self.ta_fifo.len() < 65_536 {
+            self.ta_fifo.push((dst, packet));
+        }
         self.ta_streams.entry(self.ta_current_isp_base).or_default().push(packet);
         self.accept_ta_packet(&packet);
     }
@@ -1061,17 +1080,18 @@ impl Memory {
 
     /// Offset nella RAM principale, se l'indirizzo cade in una delle finestre
     /// dell'Area 3 (16 MB + 3 mirror su 64 MB, Flycast addrspace.cpp:453).
-    #[inline]
+    #[inline(always)]
     fn ram_offset(a: u32) -> Option<usize> {
-        match a {
-            0x8C00_0000..=0x8FFF_FFFF
-            | 0xAC00_0000..=0xAFFF_FFFF
-            | 0x0C00_0000..=0x0FFF_FFFF => Some((a & 0x00FF_FFFF) as usize),
-            _ => None,
+        let hi = a >> 26;
+        if hi == 0x23 || hi == 0x2B || hi == 0x03 {
+            Some((a & 0x00FF_FFFF) as usize)
+        } else {
+            None
         }
     }
 
     /// Returns true only for the side-effect-free `NOP; BRA PC; NOP` loop in RAM.
+    #[inline(always)]
     pub fn idle_spin_loop_at(&self, pc: u32) -> bool {
         if pc & 1 != 0 {
             return false;
@@ -1079,27 +1099,13 @@ impl Memory {
         let Some(start) = Self::ram_offset(pc) else {
             return false;
         };
-        let Some(branch) = Self::ram_offset(pc.wrapping_add(2)) else {
-            return false;
-        };
-        let Some(delay) = Self::ram_offset(pc.wrapping_add(4)) else {
-            return false;
-        };
-        if branch != start + 2 || delay != branch + 2 {
+        if start + 6 > self.ram.len() || self.ram[start] != 0x09 || self.ram[start + 1] != 0x00 {
             return false;
         }
-        let Some(first) = self.ram.get(start..start + 2) else {
-            return false;
-        };
-        let Some(second) = self.ram.get(branch..branch + 2) else {
-            return false;
-        };
-        let Some(third) = self.ram.get(delay..delay + 2) else {
-            return false;
-        };
-        u16::from_le_bytes([first[0], first[1]]) == 0x0009
-            && u16::from_le_bytes([second[0], second[1]]) == 0xAFFD
-            && u16::from_le_bytes([third[0], third[1]]) == 0x0009
+        self.ram[start + 2] == 0xFD
+            && self.ram[start + 3] == 0xAF
+            && self.ram[start + 4] == 0x09
+            && self.ram[start + 5] == 0x00
     }
 
     #[inline]
@@ -1315,6 +1321,7 @@ impl Memory {
     }
 
     /// Indice nella wave memory: un accesso non puo' uscire dal vettore.
+    #[inline(always)]
     fn aica_index(&self, addr: u32, size: usize) -> usize {
         let o = (addr & 0x001F_FFFF) as usize;
         if o + size > self.aica.len() {
@@ -1327,8 +1334,11 @@ impl Memory {
     /// Lettura dal punto di vista dell'ARM7: sotto 0x00800000 c'e' la wave
     /// memory, da 0x00800000 in poi ci sono i registri AICA (Flycast,
     /// arm_mem.h).
+    #[inline(always)]
     pub fn arm7_read8(&mut self, addr: u32) -> u8 {
-        self.note_arm7_read(addr);
+        if self.hw_trace {
+            self.note_arm7_read(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 1);
@@ -1338,8 +1348,11 @@ impl Memory {
         }
     }
 
+    #[inline(always)]
     pub fn arm7_read16(&mut self, addr: u32) -> u16 {
-        self.note_arm7_read(addr);
+        if self.hw_trace {
+            self.note_arm7_read(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 2);
@@ -1349,24 +1362,26 @@ impl Memory {
         }
     }
 
+    #[inline(always)]
     pub fn arm7_read32(&mut self, addr: u32) -> u32 {
-        self.note_arm7_read(addr);
+        if self.hw_trace {
+            self.note_arm7_read(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 4);
-            u32::from_le_bytes([
-                self.aica[o],
-                self.aica[o + 1],
-                self.aica[o + 2],
-                self.aica[o + 3],
-            ])
+            let b = &self.aica[o..o + 4];
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
         } else {
             self.aica_regs.read(a & 0x7FFF, 4)
         }
     }
 
+    #[inline(always)]
     pub fn arm7_write8(&mut self, addr: u32, value: u8) {
-        self.note_arm7_write(addr);
+        if self.hw_trace {
+            self.note_arm7_write(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 1);
@@ -1376,8 +1391,11 @@ impl Memory {
         }
     }
 
+    #[inline(always)]
     pub fn arm7_write16(&mut self, addr: u32, value: u16) {
-        self.note_arm7_write(addr);
+        if self.hw_trace {
+            self.note_arm7_write(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 2);
@@ -1387,8 +1405,11 @@ impl Memory {
         }
     }
 
+    #[inline(always)]
     pub fn arm7_write32(&mut self, addr: u32, value: u32) {
-        self.note_arm7_write(addr);
+        if self.hw_trace {
+            self.note_arm7_write(addr);
+        }
         let a = addr & 0x00FF_FFFF;
         if a < 0x0080_0000 {
             let o = self.aica_index(a, 4);
@@ -1598,9 +1619,32 @@ impl Memory {
         }
     }
 
+    /// Fast check for whether either Holly or any SH-4 TMU channel has a
+    /// pending unmasked interrupt source (used by intra-function AOT loops).
+    #[inline(always)]
+    pub fn irq_pending(&self) -> bool {
+        self.irq_level != 0
+            || (self.tmu_tcr[0] & 0x0120) == 0x0120
+            || (self.tmu_tcr[1] & 0x0120) == 0x0120
+            || (self.tmu_tcr[2] & 0x0120) == 0x0120
+    }
+
     /// Highest-priority pending TMU interrupt, as encoded by SH-4 IPRA.
     /// This is a CPU event and does not use Holly's SB_ISTNRM source bits.
+    #[inline(always)]
     pub fn tmu_interrupt(&self) -> Option<(u32, u8)> {
+        if (self.tmu_tcr[0] & 0x0120) != 0x0120
+            && (self.tmu_tcr[1] & 0x0120) != 0x0120
+            && (self.tmu_tcr[2] & 0x0120) != 0x0120
+        {
+            return None;
+        }
+        self.tmu_interrupt_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tmu_interrupt_slow(&self) -> Option<(u32, u8)> {
         let ipra = self.register_value(0xFFD0_0004);
         (0..3)
             .filter_map(|ch| {
@@ -1806,16 +1850,23 @@ impl Memory {
         true
     }
 
+    #[inline(always)]
     pub fn read8(&mut self, addr: u32) -> u8 {
+        if let Some(o) = Self::ram_offset(addr) {
+            return self.ram[o];
+        }
+        self.read8_slow(addr)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read8_slow(&mut self, addr: u32) -> u8 {
         let a = addr & 0xFFFF_FFFF;
         if Self::is_oc_address_array(a) {
             return 0;
         }
         if Self::is_store_queue(a) {
             return self.sq[(a & 0x3F) as usize];
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            return self.ram[o];
         }
         if let Some(o) = Self::vram_offset(a) {
             return self.vram[o];
@@ -1858,17 +1909,24 @@ impl Memory {
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 3) * 8)) as u8
     }
 
+    #[inline(always)]
     pub fn read16(&mut self, addr: u32) -> u16 {
         let a = addr & !1;
+        if let Some(o) = Self::ram_offset(a) {
+            return u16::from_le_bytes([self.ram[o], self.ram[o + 1]]);
+        }
+        self.read16_slow(a)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read16_slow(&mut self, a: u32) -> u16 {
         if Self::is_oc_address_array(a) {
             return 0;
         }
         if Self::is_store_queue(a) {
             let o = (a & 0x3E) as usize;
             return u16::from_le_bytes([self.sq[o], self.sq[o + 1]]);
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            return u16::from_le_bytes([self.ram[o], self.ram[o + 1]]);
         }
         if let Some(o) = Self::vram_offset(a) {
             return u16::from_le_bytes([self.vram[o], self.vram[o + 1]]);
@@ -1911,8 +1969,19 @@ impl Memory {
         (self.regs.get(&(a & !3)).copied().unwrap_or(0) >> ((a & 2) * 8)) as u16
     }
 
+    #[inline(always)]
     pub fn read32(&mut self, addr: u32) -> u32 {
         let a = addr & !3;
+        if let Some(o) = Self::ram_offset(a) {
+            let b = &self.ram[o..o + 4];
+            return u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        self.read32_slow(a)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read32_slow(&mut self, a: u32) -> u32 {
         if Self::is_oc_address_array(a) {
             return 0;
         }
@@ -1922,9 +1991,6 @@ impl Memory {
         }
         if let Some(v) = self.qacr_read(a) {
             return v;
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            return u32::from_le_bytes([self.ram[o], self.ram[o + 1], self.ram[o + 2], self.ram[o + 3]]);
         }
         if let Some(o) = Self::vram_offset(a) {
             return u32::from_le_bytes([self.vram[o], self.vram[o + 1], self.vram[o + 2], self.vram[o + 3]]);
@@ -2044,17 +2110,24 @@ impl Memory {
         self.regs.get(&a).copied().unwrap_or(0)
     }
 
+    #[inline(always)]
     pub fn write8(&mut self, addr: u32, v: u8) {
+        if let Some(o) = Self::ram_offset(addr) {
+            self.ram[o] = v;
+            return;
+        }
+        self.write8_slow(addr, v);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write8_slow(&mut self, addr: u32, v: u8) {
         let a = addr & 0xFFFF_FFFF;
         if Self::is_oc_address_array(a) {
             return;
         }
         if Self::is_store_queue(a) {
             self.sq[(a & 0x3F) as usize] = v;
-            return;
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            self.ram[o] = v;
             return;
         }
         if let Some(o) = Self::vram_offset(a) {
@@ -2108,18 +2181,25 @@ impl Memory {
         self.maple_write(base);
     }
 
+    #[inline(always)]
     pub fn write16(&mut self, addr: u32, v: u16) {
         let a = addr & !1;
+        if let Some(o) = Self::ram_offset(a) {
+            self.ram[o..o + 2].copy_from_slice(&v.to_le_bytes());
+            return;
+        }
+        self.write16_slow(a, v);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write16_slow(&mut self, a: u32, v: u16) {
         if Self::is_oc_address_array(a) {
             return;
         }
         if Self::is_store_queue(a) {
             let o = (a & 0x3E) as usize;
             self.sq[o..o + 2].copy_from_slice(&v.to_le_bytes());
-            return;
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            self.ram[o..o + 2].copy_from_slice(&v.to_le_bytes());
             return;
         }
         if let Some(o) = Self::vram_offset(a) {
@@ -2176,8 +2256,19 @@ impl Memory {
         self.maple_write(base);
     }
 
+    #[inline(always)]
     pub fn write32(&mut self, addr: u32, v: u32) {
         let a = addr & !3;
+        if let Some(o) = Self::ram_offset(a) {
+            self.ram[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            return;
+        }
+        self.write32_slow(a, v);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write32_slow(&mut self, a: u32, v: u32) {
         if Self::is_oc_address_array(a) {
             return;
         }
@@ -2187,10 +2278,6 @@ impl Memory {
             return;
         }
         if self.qacr_write(a, v) {
-            return;
-        }
-        if let Some(o) = Self::ram_offset(a) {
-            self.ram[o..o + 4].copy_from_slice(&v.to_le_bytes());
             return;
         }
         if let Some(o) = Self::vram_offset(a) {

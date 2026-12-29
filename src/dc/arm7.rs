@@ -18,6 +18,34 @@ use crate::dc::mem::Memory;
 /// Vettore del FIQ dell'ARM7.
 const FIQ_VECTOR: u32 = 0x0000_001C;
 
+/// Fixed-size 64-entry ring buffer of recent ARM7 PCs (zero heap churn).
+#[derive(Clone)]
+pub struct ArmPcRing {
+    buf: [u32; 64],
+    head: usize,
+    len: usize,
+}
+
+impl ArmPcRing {
+    pub fn new() -> Self {
+        Self { buf: [0; 64], head: 0, len: 0 }
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, pc: u32) {
+        self.buf[self.head] = pc;
+        self.head = (self.head + 1) & 63;
+        if self.len < 64 {
+            self.len += 1;
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let start = if self.len < 64 { 0 } else { self.head };
+        (0..self.len).map(move |i| self.buf[(start + i) & 63])
+    }
+}
+
 pub struct Arm7 {
     /// Registri generali.
     pub r: [u32; 16],
@@ -44,7 +72,7 @@ pub struct Arm7 {
     /// Istogramma dei PC: dice dove l'ARM7 passa il tempo.
     pub pc_hist: std::collections::BTreeMap<u32, u64>,
     /// Ultimi PC eseguiti: mostrano il cammino che porta fuori strada.
-    pub pc_ring: std::collections::VecDeque<u32>,
+    pub pc_ring: ArmPcRing,
     /// CPSR salvato dall'ultima eccezione (FIQ): serve al ritorno.
     pub spsr: u32,
     /// Banco dei registri dell'altra modalita' (user/SVC <-> FIQ).
@@ -77,7 +105,7 @@ impl Arm7 {
             pc_hist: std::collections::BTreeMap::new(),
             bank: [0; 16],
             mode: 0x13,
-            pc_ring: std::collections::VecDeque::with_capacity(64),
+            pc_ring: ArmPcRing::new(),
             trace: std::env::var_os("SEGAGT_ARM7_TRACE").is_some(),
             trace_limit: std::env::var("SEGAGT_ARM7_TRACE")
                 .ok()
@@ -204,15 +232,13 @@ impl Arm7 {
         }
         while count > 0 {
             if !self.fiq_masked && mem.aica_regs.arm_interrupt {
-                self.step(mem);
+                self.take_fiq();
                 count -= 1;
-                if self.since_sample >= 512 {
-                    self.since_sample -= 512;
-                    mem.tick_aica_sample();
-                }
                 continue;
             }
-            if mem.arm7_read32(self.pc) == 0xEAFF_FFFE {
+            let pc = self.pc;
+            let insn = mem.arm7_read32(pc);
+            if insn == 0xEAFF_FFFE {
                 let to_sample = 512u64.saturating_sub(self.since_sample as u64).max(1);
                 let chunk = count.min(to_sample);
                 self.instructions = self.instructions.wrapping_add(chunk);
@@ -224,11 +250,14 @@ impl Arm7 {
                 }
                 continue;
             }
-            self.step(mem);
+            self.step_fetched(mem, pc, insn);
             count -= 1;
             if self.since_sample >= 512 {
                 self.since_sample -= 512;
                 mem.tick_aica_sample();
+            }
+            if !self.enabled {
+                return;
             }
         }
     }
@@ -245,20 +274,22 @@ impl Arm7 {
             return;
         }
         let pc = self.pc;
+        let insn = mem.arm7_read32(pc);
+        self.step_fetched(mem, pc, insn);
+    }
+
+    #[inline(always)]
+    fn step_fetched(&mut self, mem: &mut Memory, pc: u32, insn: u32) {
         self.last_pc = pc;
         // r15 vale pc+8 durante l'istruzione: serve alle LDR/STR relative
         // al PC (dc-recomp, Cpu::run: r[15] = cur + 8).
         self.r[15] = pc.wrapping_add(8);
-        // Il campione ogni 64 istruzioni: conta dove passa il tempo senza
-        // rallentare l'interprete.
-        if self.instructions % 64 == 0 && self.pc_hist.len() < 4096 {
+        // Sample PC histogram only when tracing is enabled; avoid BTreeMap
+        // lookups on every 64th ARM7 step during normal gameplay.
+        if (mem.hw_trace || self.trace) && (self.instructions & 63) == 0 && self.pc_hist.len() < 4096 {
             *self.pc_hist.entry(pc).or_insert(0) += 1;
         }
-        if self.pc_ring.len() >= 64 {
-            self.pc_ring.pop_front();
-        }
-        self.pc_ring.push_back(pc);
-        let insn = mem.arm7_read32(pc);
+        self.pc_ring.push(pc);
         // Traccia opzionale delle prime istruzioni: serve a controllare a
         // mano la decodifica (SEGAGT_ARM7_TRACE).
         if self.trace && self.trace_count < self.trace_limit {

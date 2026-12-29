@@ -80,9 +80,10 @@ fn emit_insn_mode(
         Op::MovLStoreR0 => format!(
             "cpu.mem.write32(cpu.r[{n}].wrapping_add(cpu.r[0]), cpu.r[{m}]);"
         ),
-        Op::MovLLoadInc => format!(
-            "cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}]); cpu.r[{m}] = cpu.r[{m}].wrapping_add(4);"
-        ),
+        Op::MovLLoadInc => {
+            let load = format!("cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}]);");
+            if n == m { load } else { format!("{load} cpu.r[{m}] = cpu.r[{m}].wrapping_add(4);") }
+        }
         Op::MovLLoadR0 => format!(
             "cpu.r[{n}] = cpu.mem.read32(cpu.r[{m}].wrapping_add(cpu.r[0]));"
         ),
@@ -251,7 +252,7 @@ fn emit_insn_mode(
         Op::Extub => format!("cpu.r[{n}] = cpu.r[{m}] & 0xFF;"),
         Op::Extuw => format!("cpu.r[{n}] = cpu.r[{m}] & 0xFFFF;"),
         Op::SwapB => format!(
-            "cpu.r[{n}] = ((cpu.r[{m}] & 0x00FF_00FF) << 8) | ((cpu.r[{m}] & 0xFF00_FF00) >> 8);"
+            "let swapb_v = cpu.r[{m}]; cpu.r[{n}] = (swapb_v & 0xFFFF_0000) | ((swapb_v & 0x00FF) << 8) | ((swapb_v >> 8) & 0x00FF);"
         ),
         Op::SwapW => format!("cpu.r[{n}] = cpu.r[{m}].rotate_left(16);"),
         Op::StsLPr => format!(
@@ -382,18 +383,26 @@ fn emit_insn_mode(
     true
 }
 
-fn emit_control_begin(pc: u32, out: &mut String) {
-    out.push_str(&format!("cpu.mem.pc = {pc:#x};\ncpu.steps = cpu.steps.wrapping_add(1);\n"));
+fn emit_control_begin(pc: u32, total_steps: u64, out: &mut String) {
+    out.push_str(&format!("cpu.mem.pc = {pc:#x};\ncpu.steps = cpu.steps.wrapping_add({total_steps});\n"));
 }
 
-fn emit_control_end(out: &mut String) {
-    out.push_str("cpu.mem.tick_video(1);\n");
+fn emit_control_end(total_steps: u64, out: &mut String) {
+    out.push_str(&format!("cpu.mem.tick_video({total_steps});\n"));
 }
 
-fn emit_block(b: &super::discover::Block, context_ops: bool, out: &mut String) {
+fn emit_block(
+    b: &super::discover::Block,
+    context_ops: bool,
+    internal_blocks: Option<&std::collections::HashSet<u32>>,
+    out: &mut String,
+) {
+    let is_internal = |addr: u32| internal_blocks.is_some_and(|set| set.contains(&addr));
     let mut next_insn_pc = b.addr;
+    let mut block_steps: u64 = 0;
     for insn in &b.insns {
-        let _ = emit_insn_mode(insn, next_insn_pc, true, context_ops, out);
+        let _ = emit_insn_mode(insn, next_insn_pc, false, context_ops, out);
+        block_steps += 1;
         next_insn_pc = next_insn_pc.wrapping_add(2);
     }
     let delay = |out: &mut String, d: &Option<Insn>| {
@@ -401,66 +410,100 @@ fn emit_block(b: &super::discover::Block, context_ops: bool, out: &mut String) {
             let _ = emit_insn_mode(d, next_insn_pc.wrapping_add(2), false, context_ops, out);
         }
     };
+    let ctrl_steps = block_steps + 1;
     match &b.end {
-        End::Fallthrough { next } => out.push_str(&format!("cpu.pc = {next:#x};\nreturn;\n")),
+        End::Fallthrough { next } => {
+            if block_steps > 0 {
+                out.push_str(&format!(
+                    "cpu.steps = cpu.steps.wrapping_add({block_steps});\ncpu.mem.tick_video({block_steps});\n"
+                ));
+            }
+            if is_internal(*next) {
+                out.push_str(&format!("cpu.pc = {next:#x};\n"));
+            } else {
+                out.push_str(&format!("cpu.pc = {next:#x};\nreturn;\n"));
+            }
+        }
         End::Branch { target, cond: None, delay: d, .. } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             delay(out, d);
-            emit_control_end(out);
-            out.push_str(&format!("cpu.pc = {target:#x};\nreturn;\n"));
+            emit_control_end(ctrl_steps, out);
+            if is_internal(*target) {
+                out.push_str(&format!("cpu.pc = {target:#x};\n"));
+            } else {
+                out.push_str(&format!("cpu.pc = {target:#x};\nreturn;\n"));
+            }
         }
         End::Branch { target, cond: Some(want_t), fallthrough, delay: d } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             out.push_str(&format!("let take = cpu.t() == {want_t};\n"));
             delay(out, d);
-            emit_control_end(out);
-            out.push_str(&format!(
-                "if take {{ cpu.pc = {target:#x}; }} else {{ cpu.pc = {fallthrough:#x}; }} return;\n"
-            ));
+            emit_control_end(ctrl_steps, out);
+            let t_in = is_internal(*target);
+            let f_in = is_internal(*fallthrough);
+            match (t_in, f_in) {
+                (true, true) => out.push_str(&format!(
+                    "if take {{ cpu.pc = {target:#x}; }} else {{ cpu.pc = {fallthrough:#x}; }}\n"
+                )),
+                (true, false) => out.push_str(&format!(
+                    "if take {{ cpu.pc = {target:#x}; }} else {{ cpu.pc = {fallthrough:#x}; return; }}\n"
+                )),
+                (false, true) => out.push_str(&format!(
+                    "if take {{ cpu.pc = {target:#x}; return; }} else {{ cpu.pc = {fallthrough:#x}; }}\n"
+                )),
+                (false, false) => out.push_str(&format!(
+                    "if take {{ cpu.pc = {target:#x}; }} else {{ cpu.pc = {fallthrough:#x}; }} return;\n"
+                )),
+            }
         }
         End::Call { target, ret, delay: d } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             out.push_str(&format!("cpu.pr = {ret:#x};\n"));
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str(&format!("cpu.pc = {target:#x};\nreturn;\n"));
         }
         End::CallReg { reg, ret, delay: d } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             // il bersaglio si legge prima del delay slot, come fa l'hardware
             out.push_str(&format!("let call_target = cpu.r[{reg}];\ncpu.pr = {ret:#x};\n"));
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str("cpu.pc = call_target;\nreturn;\n");
         }
         End::Return { delay: d, from_exception: false } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str("cpu.pc = cpu.pr;\nreturn;\n");
         }
         End::Return { delay: d, from_exception: true } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             out.push_str("cpu.sr = cpu.ssr;\ncpu.sync_bank();\n");
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str("cpu.mem.on_rte();\ncpu.pc = cpu.spc;\nreturn;\n");
         }
         End::Indirect { reg, delay: d } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             out.push_str(&format!("let jump_target = cpu.r[{reg}];\n"));
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str("cpu.pc = jump_target;\nreturn;\n");
         }
         End::Braf { reg, base, delay: d } => {
-            emit_control_begin(next_insn_pc, out);
+            emit_control_begin(next_insn_pc, ctrl_steps, out);
             out.push_str(&format!("let jump_target = {base:#x}u32.wrapping_add(cpu.r[{reg}]);\n"));
             delay(out, d);
-            emit_control_end(out);
+            emit_control_end(ctrl_steps, out);
             out.push_str("cpu.pc = jump_target;\nreturn;\n");
         }
         End::Fallback { addr } => {
+            if block_steps > 0 {
+                out.push_str(&format!(
+                    "cpu.steps = cpu.steps.wrapping_add({block_steps});\ncpu.mem.tick_video({block_steps});\n"
+                ));
+            }
             out.push_str(&format!("cpu.aot_fault = Some({addr:#x});\ncpu.pc = {addr:#x};\nreturn;\n"));
         }
     }
@@ -476,22 +519,54 @@ pub fn emit_function(f: &Function) -> String {
 /// the conservative fallback so the known boot path stays byte-identical.
 pub fn emit_function_with(f: &Function, context_ops: bool) -> String {
     let name = format!("f_{:08x}", f.entry);
+    let block_addrs: std::collections::HashSet<u32> = f.blocks.iter().map(|b| b.addr).collect();
+    let has_internal_edge = f.blocks.iter().any(|b| match &b.end {
+        End::Fallthrough { next } => block_addrs.contains(next),
+        End::Branch { target, cond, fallthrough, .. } => {
+            block_addrs.contains(target) || (cond.is_some() && block_addrs.contains(fallthrough))
+        }
+        _ => false,
+    });
     let mut out = String::new();
     out.push_str(&format!("pub fn {name}(cpu: &mut Cpu) {{\n"));
-    out.push_str("    match cpu.pc {\n");
-    for b in &f.blocks {
-        out.push_str(&format!("            {:#x}u32 => {{\n", b.addr));
-        let mut body = String::new();
-        emit_block(b, context_ops, &mut body);
-        for line in body.lines() {
-            out.push_str("                ");
-            out.push_str(line);
-            out.push('\n');
+    if has_internal_edge {
+        out.push_str("    let mut budget: u32 = 128;\n");
+        out.push_str("    loop {\n");
+        out.push_str("        match cpu.pc {\n");
+        for b in &f.blocks {
+            out.push_str(&format!("            {:#x}u32 => {{\n", b.addr));
+            let mut body = String::new();
+            emit_block(b, context_ops, Some(&block_addrs), &mut body);
+            for line in body.lines() {
+                out.push_str("                ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push_str("            }\n");
         }
-        out.push_str("            }\n");
+        out.push_str("            _ => return,\n");
+        out.push_str("        }\n");
+        out.push_str("        budget -= 1;\n");
+        out.push_str("        if budget == 0 || cpu.mem.irq_pending() {\n");
+        out.push_str("            return;\n");
+        out.push_str("        }\n");
+        out.push_str("    }\n}\n\n");
+    } else {
+        out.push_str("    match cpu.pc {\n");
+        for b in &f.blocks {
+            out.push_str(&format!("            {:#x}u32 => {{\n", b.addr));
+            let mut body = String::new();
+            emit_block(b, context_ops, None, &mut body);
+            for line in body.lines() {
+                out.push_str("                ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push_str("            }\n");
+        }
+        out.push_str("        _ => {}\n");
+        out.push_str("    }\n}\n\n");
     }
-    out.push_str("        _ => {}\n");
-    out.push_str("    }\n}\n\n");
     out
 }
 
@@ -579,7 +654,7 @@ mod tests {
         emit_insn(&insn, 0x8C0C_AB46, true, &mut distinct);
         assert!(
             distinct.contains(
-                "cpu.r[3] = ((cpu.r[1] & 0x00FF_00FF) << 8) | ((cpu.r[1] & 0xFF00_FF00) >> 8);"
+                "let swapb_v = cpu.r[1]; cpu.r[3] = (swapb_v & 0xFFFF_0000) | ((swapb_v & 0x00FF) << 8) | ((swapb_v >> 8) & 0x00FF);"
             ),
             "{distinct}"
         );
@@ -591,7 +666,7 @@ mod tests {
         emit_insn(&insn, 0x8C0C_AB46, true, &mut same);
         assert!(
             same.contains(
-                "cpu.r[3] = ((cpu.r[3] & 0x00FF_00FF) << 8) | ((cpu.r[3] & 0xFF00_FF00) >> 8);"
+                "let swapb_v = cpu.r[3]; cpu.r[3] = (swapb_v & 0xFFFF_0000) | ((swapb_v & 0x00FF) << 8) | ((swapb_v >> 8) & 0x00FF);"
             ),
             "{same}"
         );
@@ -1360,6 +1435,61 @@ mod tests {
         assert!(generated.contains("pub const ENTRIES: &[(u32, fn(&mut Cpu))] = &["));
         assert!(generated.contains("(0x8c010000, f_8c010000),"));
         assert!(generated.contains("(0x8c010010, f_8c010000),"));
+    }
+
+    #[test]
+    fn emit_block_coalesces_step_and_video_tick_accounting_to_once_per_block() {
+        let function = Function {
+            entry: 0x8c01_0000,
+            blocks: vec![Block {
+                addr: 0x8c01_0000,
+                insns: vec![
+                    crate::sh4::decode::decode(0x6013, 0x8c01_0000), // mov r1, r0
+                    crate::sh4::decode::decode(0x302C, 0x8c01_0002), // add r2, r0
+                    crate::sh4::decode::decode(0x6303, 0x8c01_0004), // mov r0, r3
+                ],
+                end: End::Return {
+                    delay: Some(crate::sh4::decode::decode(0x0009, 0x8c01_0008)),
+                    from_exception: false,
+                },
+            }],
+        };
+        let generated = emit_function(&function);
+        assert_eq!(generated.matches("cpu.steps = cpu.steps.wrapping_add(").count(), 1, "{generated}");
+        assert!(generated.contains("cpu.steps = cpu.steps.wrapping_add(4);"), "{generated}");
+        assert_eq!(generated.matches("cpu.mem.tick_video(").count(), 1, "{generated}");
+        assert!(generated.contains("cpu.mem.tick_video(4);"), "{generated}");
+    }
+
+    #[test]
+    fn emit_function_keeps_internal_loops_inside_function_with_irq_exit() {
+        let function = Function {
+            entry: 0x8c01_0000,
+            blocks: vec![
+                Block {
+                    addr: 0x8c01_0000,
+                    insns: vec![crate::sh4::decode::decode(0x4510, 0x8c01_0000)], // dt r5
+                    end: End::Branch {
+                        target: 0x8c01_0000,
+                        cond: Some(false),
+                        fallthrough: 0x8c01_0004,
+                        delay: None,
+                    },
+                },
+                Block {
+                    addr: 0x8c01_0004,
+                    insns: vec![],
+                    end: End::Return { delay: None, from_exception: false },
+                },
+            ],
+        };
+        let generated = emit_function(&function);
+        assert!(generated.contains("let mut budget: u32 = 128;"), "{generated}");
+        assert!(generated.contains("if budget == 0 || cpu.mem.irq_pending()"), "{generated}");
+        assert!(
+            generated.contains("if take { cpu.pc = 0x8c010000; } else { cpu.pc = 0x8c010004; }"),
+            "{generated}"
+        );
     }
 
     #[test]

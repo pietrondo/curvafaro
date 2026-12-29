@@ -12,7 +12,7 @@ pub fn register_aot_lookup(f: fn(u32) -> Option<fn(&mut Cpu)>) {
     let _ = AOT_LOOKUP.set(f);
 }
 
-#[inline]
+#[inline(always)]
 fn lookup_aot(addr: u32) -> Option<fn(&mut Cpu)> {
     #[cfg(feature = "split-gen")]
     {
@@ -62,10 +62,6 @@ pub struct Cpu {
     pub unknown_samples: Vec<(u32, u16)>,
     /// First untranslated guest PC reached by strict AOT calls.
     pub aot_fault: Option<u32>,
-    /// Cache dei blocchi AOT: `gen::lookup` scandisce linearmente 2856
-    /// moduli, piu' costoso del codice che esegue. La mappa e' gia' nota,
-    /// basta ricordare la risposta per ogni indirizzo visitato.
-    pub aot_cache: std::collections::HashMap<u32, Option<(fn(&mut Cpu), u32)>>,
     /// Istogramma dei PC del guest: dice dove passa il tempo. Campionato
     /// ogni 64 istruzioni, quindi vale solo in modalita' interpretata.
     pub pc_hist: std::collections::HashMap<u32, u64>,
@@ -109,29 +105,22 @@ impl Cpu {
             fpu_half_insns: 0,
             unknown_samples: Vec::new(),
             aot_fault: None,
-            aot_cache: std::collections::HashMap::new(),
             pc_hist: std::collections::HashMap::new(),
         }
     }
 
-    /// Il blocco AOT di un indirizzo guest, con cache.
+    /// Direct O(1) AOT block lookup (no HashMap overhead).
+    #[inline(always)]
     pub fn aot_block(&mut self, addr: u32) -> Option<(fn(&mut Cpu), u32)> {
-        *self
-            .aot_cache
-            .entry(addr)
-            .or_insert_with(|| {
-                if let Some(function) = lookup_aot(addr) {
-                    Some((function, addr))
-                } else {
-                    p2_alias_to_p1(addr).and_then(|entry| {
-                        lookup_aot(entry).map(|function| (function, entry))
-                    })
-                }
-            })
+        if let Some(function) = lookup_aot(addr) {
+            return Some((function, addr));
+        }
+        p2_alias_to_p1(addr).and_then(|entry| lookup_aot(entry).map(|function| (function, entry)))
     }
 
     /// Scambia i banchi R0-R7 quando SR.RB cambia, come il SH-4: le
     /// istruzioni normali vedono sempre r[0..8] attivi.
+    #[inline]
     pub fn sync_bank(&mut self) {
         let rb = self.sr & 0x2000_0000 != 0;
         if rb != self.rb {
@@ -176,7 +165,7 @@ impl Cpu {
         true
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn t(&self) -> bool {
         self.sr & 1 != 0
     }
@@ -185,32 +174,33 @@ impl Cpu {
     pub fn intevt(&self) -> u32 {
         self.mem.ccn_intevt()
     }
-    #[inline]
+    #[inline(always)]
     pub fn set_t(&mut self, v: bool) {
         if v { self.sr |= 1 } else { self.sr &= !1 }
     }
 
     /// TAS.B: T is set only when the whole byte read is zero, then bit 7 is
     /// set without changing the other bits.
+    #[inline]
     pub fn aot_tas(&mut self, n: usize) {
         let a = self.r[n];
         let v = self.mem.read8(a);
         self.set_t(v == 0);
         self.mem.write8(a, v | 0x80);
     }
-    #[inline]
+    #[inline(always)]
     pub fn q(&self) -> bool {
         self.sr & 0x100 != 0
     }
-    #[inline]
+    #[inline(always)]
     pub fn set_q(&mut self, v: bool) {
         if v { self.sr |= 0x100 } else { self.sr &= !0x100 }
     }
-    #[inline]
+    #[inline(always)]
     pub fn m(&self) -> bool {
         self.sr & 0x200 != 0
     }
-    #[inline]
+    #[inline(always)]
     pub fn set_m(&mut self, v: bool) {
         if v { self.sr |= 0x200 } else { self.sr &= !0x200 }
     }
@@ -284,7 +274,9 @@ impl Cpu {
             Op::MovBLoadInc => {
                 let a = r!(m);
                 self.r[n] = self.mem.read8(a) as i8 as i32 as u32;
-                self.r[m] = a.wrapping_add(1);
+                if n != m {
+                    self.r[m] = a.wrapping_add(1);
+                }
             }
             Op::MovWLoadInc => {
                 let a = r!(m);
@@ -296,7 +288,9 @@ impl Cpu {
             Op::MovLLoadInc => {
                 let a = r!(m);
                 self.r[n] = self.mem.read32(a);
-                self.r[m] = a.wrapping_add(4);
+                if n != m {
+                    self.r[m] = a.wrapping_add(4);
+                }
             }
             Op::MovBStoreR0 => self.mem.write8(r!(n).wrapping_add(r!(0)), r!(m) as u8),
             Op::MovWStoreR0 => self.mem.write16(r!(n).wrapping_add(r!(0)), r!(m) as u16),
@@ -389,7 +383,10 @@ impl Cpu {
             Op::Extsw => self.r[n] = r!(m) as u16 as i16 as i32 as u32,
             Op::Extub => self.r[n] = r!(m) & 0xFF,
             Op::Extuw => self.r[n] = r!(m) & 0xFFFF,
-            Op::SwapB => self.r[n] = ((r!(m) & 0x00FF_00FF) << 8) | ((r!(m) & 0xFF00_FF00) >> 8),
+            Op::SwapB => {
+                let v = r!(m);
+                self.r[n] = (v & 0xFFFF_0000) | ((v & 0x00FF) << 8) | ((v >> 8) & 0x00FF);
+            }
             Op::SwapW => self.r[n] = r!(m).rotate_left(16),
             Op::Xtrct => self.r[n] = (r!(m) << 16) | (r!(n) >> 16),
             Op::MulL => self.macl = r!(n).wrapping_mul(r!(m)),
@@ -1173,5 +1170,24 @@ mod shift_tests {
             exec_raw(&mut cpu, 0x3304); // DIV1 R0, R3
             assert_eq!(cpu.r[3], rem);
         }
+    }
+
+    #[test]
+    fn swap_b_preserves_upper_half_and_bswap32_idiom_matches_sh4() {
+        let mut cpu = Cpu::new();
+        cpu.r[1] = 0x1234_5678;
+        // SWAP.B R1, R2 (0x6218): only lower 16 bits swap bytes; upper 16 bits unchanged.
+        exec_raw(&mut cpu, 0x6218);
+        assert_eq!(cpu.r[2], 0x1234_7856);
+
+        // Classic SH-4 32-bit byte-swap idiom (used by CRI Sofdec MPEG bitstream reader):
+        // SWAP.B R12, R12; SWAP.W R12, R12; SWAP.B R12, R12
+        cpu.r[12] = 0x1234_5678;
+        exec_raw(&mut cpu, 0x6CC8); // SWAP.B R12, R12 -> 0x1234_7856
+        assert_eq!(cpu.r[12], 0x1234_7856);
+        exec_raw(&mut cpu, 0x6CC9); // SWAP.W R12, R12 -> 0x7856_1234
+        assert_eq!(cpu.r[12], 0x7856_1234);
+        exec_raw(&mut cpu, 0x6CC8); // SWAP.B R12, R12 -> 0x7856_3412
+        assert_eq!(cpu.r[12], 0x7856_3412);
     }
 }

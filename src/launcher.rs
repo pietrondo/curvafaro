@@ -328,7 +328,11 @@ fn build_workspace_manifest(num_crates: usize) -> String {
          opt-level = 1\n\
          debug = false\n\
          codegen-units = 16\n\
-         panic = \"abort\"\n",
+         panic = \"abort\"\n\n\
+         [profile.release.package.segagt-core]\n\
+         opt-level = 3\n\n\
+         [profile.release.package.segagt-recomp]\n\
+         opt-level = 3\n",
     );
     out
 }

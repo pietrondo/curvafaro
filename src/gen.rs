@@ -20,3 +20,8 @@ pub const fn is_compiled() -> bool { false }
 pub fn lookup(_addr: u32) -> Option<fn(&mut crate::dc::Cpu)> {
     None
 }
+
+#[cfg(not(segagt_game_module))]
+pub fn p1_table() -> &'static [Option<fn(&mut crate::dc::Cpu)>] {
+    &[]
+}

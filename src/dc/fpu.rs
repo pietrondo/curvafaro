@@ -11,13 +11,16 @@ const PR: u32 = 1 << 19; // precisione doppia
 const SZ: u32 = 1 << 20; // trasferimenti a 64 bit
 const FR: u32 = 1 << 21; // banco dei registri
 
+#[inline(always)]
 fn is_double(cpu: &Cpu) -> bool {
     cpu.fpscr & PR != 0
 }
+#[inline(always)]
 fn is_wide(cpu: &Cpu) -> bool {
     cpu.fpscr & SZ != 0
 }
 
+#[inline(always)]
 fn bank<'a>(cpu: &'a mut Cpu) -> &'a mut [u32; 16] {
     if cpu.fpscr & FR != 0 {
         &mut cpu.xf
@@ -26,6 +29,7 @@ fn bank<'a>(cpu: &'a mut Cpu) -> &'a mut [u32; 16] {
     }
 }
 
+#[inline(always)]
 fn transfer_bank(cpu: &mut Cpu, field: usize) -> &mut [u32; 16] {
     let active = cpu.fpscr & FR != 0;
     let alternate = is_wide(cpu) && field & 1 != 0;
@@ -75,6 +79,7 @@ pub fn aot_ftrv(cpu: &mut Cpu, n: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m];
     if is_wide(cpu) {
@@ -89,6 +94,7 @@ pub fn aot_fmov_load_rn(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_load_inc(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m];
     if is_wide(cpu) {
@@ -105,6 +111,7 @@ pub fn aot_fmov_load_inc(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_load_r0(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[m].wrapping_add(cpu.r[0]);
     if is_wide(cpu) {
@@ -119,6 +126,7 @@ pub fn aot_fmov_load_r0(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_store_dec(cpu: &mut Cpu, n: usize, m: usize) {
     let size = if is_wide(cpu) { 8 } else { 4 };
     let address = cpu.r[n].wrapping_sub(size);
@@ -135,6 +143,7 @@ pub fn aot_fmov_store_dec(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_store_r0(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[n].wrapping_add(cpu.r[0]);
     if is_wide(cpu) {
@@ -149,6 +158,7 @@ pub fn aot_fmov_store_r0(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmov_store_rn(cpu: &mut Cpu, n: usize, m: usize) {
     let address = cpu.r[n];
     if is_wide(cpu) {
@@ -163,6 +173,7 @@ pub fn aot_fmov_store_rn(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fadd(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
@@ -173,6 +184,7 @@ pub fn aot_fadd(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fdiv(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
@@ -183,6 +195,7 @@ pub fn aot_fdiv(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (left, right) = (get_d(cpu, n), get_d(cpu, m));
@@ -193,11 +206,13 @@ pub fn aot_fmul(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fmac(cpu: &mut Cpu, n: usize, m: usize) {
     let (a, b, c) = (get_f(cpu, 0), get_f(cpu, m), get_f(cpu, n));
     set_f(cpu, n, a * b + c);
 }
 
+#[inline]
 pub fn aot_fneg(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = -get_d(cpu, n);
@@ -208,21 +223,25 @@ pub fn aot_fneg(cpu: &mut Cpu, n: usize) {
     }
 }
 
+#[inline(always)]
 fn get_f(cpu: &mut Cpu, i: usize) -> f32 {
     f32::from_bits(bank(cpu)[i & 15])
 }
 
+#[inline(always)]
 fn set_f(cpu: &mut Cpu, i: usize, v: f32) {
     bank(cpu)[i & 15] = v.to_bits();
 }
 
+#[inline(always)]
 fn get_d(cpu: &mut Cpu, i: usize) -> f64 {
     let b = bank(cpu);
-    let lo = b[(i & 14)] as u64;
+    let lo = b[i & 14] as u64;
     let hi = b[(i & 14) + 1] as u64;
     f64::from_bits((hi << 32) | lo)
 }
 
+#[inline(always)]
 fn set_d(cpu: &mut Cpu, i: usize, v: f64) {
     let bits = v.to_bits();
     let b = bank(cpu);
@@ -230,6 +249,7 @@ fn set_d(cpu: &mut Cpu, i: usize, v: f64) {
     b[(i & 14) + 1] = (bits >> 32) as u32;
 }
 
+#[inline(always)]
 fn trunc_to_i32(v: f64) -> u32 {
     if v.is_nan() {
         0x7FFF_FFFF
@@ -242,6 +262,7 @@ fn trunc_to_i32(v: f64) -> u32 {
     }
 }
 
+#[inline]
 pub fn aot_fabs(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = get_d(cpu, n).abs();
@@ -252,6 +273,7 @@ pub fn aot_fabs(cpu: &mut Cpu, n: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
     if is_double(cpu) {
         let value = get_d(cpu, n).sqrt();
@@ -262,11 +284,13 @@ pub fn aot_fsqrt(cpu: &mut Cpu, n: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fsrra(cpu: &mut Cpu, n: usize) {
     let value = 1.0 / get_f(cpu, n).sqrt();
     set_f(cpu, n, value);
 }
 
+#[inline]
 pub fn aot_float(cpu: &mut Cpu, n: usize) {
     let v = cpu.fpul as i32;
     if is_double(cpu) && n % 2 == 0 {
@@ -276,6 +300,7 @@ pub fn aot_float(cpu: &mut Cpu, n: usize) {
     }
 }
 
+#[inline]
 pub fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
     let t = if is_double(cpu) {
         get_d(cpu, n) == get_d(cpu, m)
@@ -285,6 +310,7 @@ pub fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
     cpu.set_t(t);
 }
 
+#[inline]
 pub fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
     let t = if is_double(cpu) {
         get_d(cpu, n) > get_d(cpu, m)
@@ -294,6 +320,7 @@ pub fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
     cpu.set_t(t);
 }
 
+#[inline]
 pub fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
     if is_wide(cpu) {
         let (lo, hi) = {
@@ -309,14 +336,17 @@ pub fn aot_fmov_reg(cpu: &mut Cpu, n: usize, m: usize) {
     }
 }
 
+#[inline]
 pub fn aot_flds(cpu: &mut Cpu, n: usize) {
     cpu.fpul = bank(cpu)[n & 15];
 }
 
+#[inline]
 pub fn aot_fsts(cpu: &mut Cpu, n: usize) {
     bank(cpu)[n & 15] = cpu.fpul;
 }
 
+#[inline]
 pub fn aot_fsub(cpu: &mut Cpu, n: usize, m: usize) {
     if is_double(cpu) {
         let (a, b) = (get_d(cpu, n), get_d(cpu, m));
@@ -329,6 +359,7 @@ pub fn aot_fsub(cpu: &mut Cpu, n: usize, m: usize) {
 
 /// Converts the active FR/DR register to FPUL using the interpreter's existing
 /// truncation behavior. FPU exception delivery is not modeled by this CPU yet.
+#[inline]
 pub fn aot_ftrc(cpu: &mut Cpu, n: usize) {
     let value = if is_double(cpu) {
         get_d(cpu, n)

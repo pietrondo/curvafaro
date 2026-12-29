@@ -65,3 +65,18 @@ del PVR2 presentato a 640x480, DMA della TA attivo, Maple che risponde.
   gioco, trascurabile rispetto alla RAM da 16 MB.
 - `aot_block` memorizza anche i `None`: in modalita' nativa un indirizzo
   senza blocco ferma il runner, quindi la voce negativa non viene riletta.
+
+## Ottimizzazioni native x86-64 AOT (`v0.1.5`, 2026-12-30)
+
+| Revisione | Benchmark (`--boot 1500000000 --native`) | Tempo | Throughput SH-4 |
+|---|---|---|---|
+| `v0.1.4` (baseline) | 1.500.000.000 istruzioni (378 frame) | `51s–59s` | ~25–29M/s |
+| `v0.1.5` Wave 1 (RAM/tick inline + block coalescing) | 1.500.000.000 istruzioni (378 frame) | `22.69s` | ~66M/s |
+| `v0.1.5` Wave 2 (intra-fn loops + `run_native_fast` + `-O3` runtime) | 1.500.000.000 istruzioni (378 frame) | **`8.88s`** | **~169M/s (`6.2×`)** |
+
+Principali interventi applicati:
+1. **Loop intra-funzione AOT (`src/sh4/emit.rs`)**: i branch interni a una funzione restano nel `loop { match cpu.pc { ... } }` con `budget = 128` e uscita immediata su `cpu.mem.irq_pending()`, dimezzando le uscite verso il dispatcher (`327M → 162M`).
+2. **Coalescing di `cpu.steps` e `tick_video(N)` per blocco base**: una sola chiamata inline a `tick_video(N)` per blocco invece di 1,5 miliardi di chiamate cross-crate per istruzione.
+3. **Fast-path `#[inline(always)]` su bus RAM/AICA e `tmu_interrupt()` (`src/dc/mem.rs`)**: eliminati ~1 miliardo di lookup `BTreeMap` su `IPRA` quando nessun canale TMU ha `UNF|UNIE`, e accesso diretto alla RAM prima dei controlli MMIO.
+4. **Dispatcher nativo diretto `run_native_fast` (`src/game.rs`, `src/gen.rs`)**: indicizzazione diretta della slice `gen::p1_table()` senza `HashMap`/`OnceLock`, rimozione di `aot_cache`, batching dell'ARM7 ogni 256 istruzioni SH-4 e singola fetch `arm7_read32` per istruzione ARM7.
+5. **Profilo `-O3` su `segagt-core` e `segagt-recomp` (`src/launcher.rs`)** + cache dell'overlay ARGB (`src/settings.rs`, `src/gpu/d3d11.rs`) e skip del decode framebuffer CPU quando la scena GPU D3D11 è attiva.

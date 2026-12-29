@@ -17,6 +17,10 @@ mod gen {
     pub fn lookup(_addr: u32) -> Option<fn(&mut crate::dc::Cpu)> {
         None
     }
+
+    pub fn p1_table() -> &'static [Option<fn(&mut crate::dc::Cpu)>] {
+        &[]
+    }
 }
 
 #[cfg(windows)]

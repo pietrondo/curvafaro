@@ -775,9 +775,27 @@ fn pvr2_depth_func(isp: u32) -> u32 {
     }
 }
 
+fn hash_rgba(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        h ^= w;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    for &b in chunks.remainder() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
 struct CachedGpuTex {
     tex: ComPtr,
     srv: ComPtr,
+    width: u32,
+    height: u32,
+    content_hash: u64,
     last_used: u64,
 }
 
@@ -811,6 +829,7 @@ pub struct GpuRenderer {
     ov_srv: ComPtr,
     ov_w: u32,
     ov_h: u32,
+    ov_hash: u64,
 
     // Shaders & input layout
     vs_pvr2: ComPtr,
@@ -1232,6 +1251,7 @@ impl GpuRenderer {
             ov_srv: null_mut(),
             ov_w: 0,
             ov_h: 0,
+            ov_hash: 0,
             vs_pvr2,
             ps_pvr2,
             input_layout,
@@ -1717,12 +1737,44 @@ impl GpuRenderer {
             }
         }
         for (&key, tex) in &scene.textures {
-            if let Some(entry) = self.tex_cache.get_mut(&key) {
-                entry.last_used = self.frame_counter;
-                continue;
-            }
             if tex.width == 0 || tex.height == 0 || tex.rgba.len() < (tex.width * tex.height * 4) as usize {
                 continue;
+            }
+            let content_hash = hash_rgba(&tex.rgba);
+            if let Some(entry) = self.tex_cache.get_mut(&key) {
+                entry.last_used = self.frame_counter;
+                if entry.width == tex.width && entry.height == tex.height {
+                    if entry.content_hash != content_hash {
+                        unsafe {
+                            let update_subres: unsafe extern "system" fn(
+                                ComPtr,
+                                ComPtr,
+                                u32,
+                                *const c_void,
+                                *const c_void,
+                                u32,
+                                u32,
+                            ) = std::mem::transmute(vtbl(self.ctx, 48));
+                            update_subres(
+                                self.ctx,
+                                entry.tex,
+                                0,
+                                null(),
+                                tex.rgba.as_ptr() as *const c_void,
+                                tex.width * 4,
+                                0,
+                            );
+                        }
+                        entry.content_hash = content_hash;
+                    }
+                    continue;
+                }
+                if let Some(old) = self.tex_cache.remove(&key) {
+                    unsafe {
+                        com_release(old.srv);
+                        com_release(old.tex);
+                    }
+                }
             }
             unsafe {
                 let create_tex: unsafe extern "system" fn(
@@ -1740,7 +1792,7 @@ impl GpuRenderer {
                     array_size: 1,
                     format: DXGI_FORMAT_R8G8B8A8_UNORM,
                     sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
-                    usage: D3D11_USAGE_IMMUTABLE,
+                    usage: D3D11_USAGE_DEFAULT,
                     bind_flags: D3D11_BIND_SHADER_RESOURCE,
                     cpu_access_flags: 0,
                     misc_flags: 0,
@@ -1764,6 +1816,9 @@ impl GpuRenderer {
                     CachedGpuTex {
                         tex: gtex,
                         srv: gsrv,
+                        width: tex.width,
+                        height: tex.height,
+                        content_hash,
                         last_used: self.frame_counter,
                     },
                 );
@@ -2049,6 +2104,7 @@ impl GpuRenderer {
 
             if let Some(ov) = overlay {
                 if ov.width > 0 && ov.height > 0 && !ov.pixels.is_empty() {
+                    let prev_tex = self.ov_tex;
                     Self::ensure_dynamic_tex(
                         self.device,
                         &mut self.ov_tex,
@@ -2058,7 +2114,16 @@ impl GpuRenderer {
                         ov.width,
                         ov.height,
                     )?;
-                    Self::upload_argb_texture(self.ctx, self.ov_tex, ov.pixels, ov.width, ov.height, false);
+                    let mut ov_h: u64 = 0xcbf2_9ce4_8422_2325;
+                    for &p in ov.pixels.iter().step_by(4) {
+                        ov_h ^= p as u64;
+                        ov_h = ov_h.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                    ov_h ^= ((ov.width as u64) << 32) | ov.height as u64;
+                    if self.ov_tex != prev_tex || ov_h != self.ov_hash {
+                        Self::upload_argb_texture(self.ctx, self.ov_tex, ov.pixels, ov.width, ov.height, false);
+                        self.ov_hash = ov_h;
+                    }
                     let full_vp = D3D11Viewport {
                         top_left_x: 0.0,
                         top_left_y: 0.0,
@@ -2279,5 +2344,111 @@ mod tests {
             assert!(rgba[0] > 240 && rgba[1] < 15 && rgba[2] < 15, "expected red center pixel, got {rgba:?}");
             assert!(bg[0] < 10 && bg[1] < 10 && bg[2] < 10, "expected black corner pixel, got {bg:?}");
         }
+    }
+
+    #[test]
+    fn d3d11_gpu_updates_cached_texture_when_vram_pixels_change() {
+        use crate::dc::pvr2_ta::GpuTexture;
+
+        let mut gpu = GpuRenderer::init_offscreen_for_test().expect("D3D11 init failed");
+        gpu.ensure_internal_targets(640, 480).unwrap();
+
+        let make_scene = |scene_id: u64, rgba_pixel: [u8; 4]| -> TaScene {
+            let mut rgba = Vec::with_capacity(8 * 8 * 4);
+            for _ in 0..64 {
+                rgba.extend_from_slice(&rgba_pixel);
+            }
+            let mut textures = HashMap::new();
+            textures.insert(
+                0x1E0C_5B00_0000_003Eu64,
+                GpuTexture { width: 8, height: 8, rgba },
+            );
+            TaScene {
+                scene_id,
+                width: 640,
+                height: 480,
+                bg_color: [0.0, 0.0, 0.0, 1.0],
+                bg_depth: 0.0,
+                alpha_ref: 0.0,
+                vertices: vec![
+                    GpuVertex { pos: [0.0, 0.0, 1.0], uv: [0.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                    GpuVertex { pos: [640.0, 0.0, 1.0], uv: [1.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                    GpuVertex { pos: [0.0, 480.0, 1.0], uv: [0.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+                    GpuVertex { pos: [640.0, 0.0, 1.0], uv: [1.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                    GpuVertex { pos: [640.0, 480.0, 1.0], uv: [1.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+                    GpuVertex { pos: [0.0, 480.0, 1.0], uv: [0.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+                ],
+                batches: vec![GpuBatch {
+                    start: 0,
+                    count: 6,
+                    list: 0,
+                    tex_key: Some(0x1E0C_5B00_0000_003Eu64),
+                    pcw: 0x8080_0008,
+                    isp: 0xE000_0000,
+                    tsp: 0, // decal
+                    clip: None,
+                }],
+                textures,
+                stats: RenderStats { polys: 1, tris: 2, textures: 1, ..Default::default() },
+            }
+        };
+
+        let read_center = |gpu: &GpuRenderer| -> [u8; 4] {
+            unsafe {
+                let create_tex: unsafe extern "system" fn(
+                    ComPtr,
+                    *const D3D11Texture2dDesc,
+                    *const D3D11SubresourceData,
+                    *mut ComPtr,
+                ) -> HResult = std::mem::transmute(vtbl(gpu.device, 5));
+                let copy_res: unsafe extern "system" fn(ComPtr, ComPtr, ComPtr) =
+                    std::mem::transmute(vtbl(gpu.ctx, 47));
+                let map: unsafe extern "system" fn(
+                    ComPtr,
+                    ComPtr,
+                    u32,
+                    u32,
+                    u32,
+                    *mut D3D11MappedSubresource,
+                ) -> HResult = std::mem::transmute(vtbl(gpu.ctx, 14));
+                let unmap: unsafe extern "system" fn(ComPtr, ComPtr, u32) =
+                    std::mem::transmute(vtbl(gpu.ctx, 15));
+
+                let stage_desc = D3D11Texture2dDesc {
+                    width: 640,
+                    height: 480,
+                    mip_levels: 1,
+                    array_size: 1,
+                    format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
+                    usage: D3D11_USAGE_STAGING,
+                    bind_flags: 0,
+                    cpu_access_flags: D3D11_CPU_ACCESS_READ,
+                    misc_flags: 0,
+                };
+                let mut stage = null_mut();
+                assert!(create_tex(gpu.device, &stage_desc, null(), &mut stage) >= 0);
+                copy_res(gpu.ctx, stage, gpu.scene_tex);
+                let mut mapped = D3D11MappedSubresource { data: null_mut(), row_pitch: 0, depth_pitch: 0 };
+                assert!(map(gpu.ctx, stage, 0, D3D11_MAP_READ, 0, &mut mapped) >= 0);
+                let p = (mapped.data as *const u8).add(240 * mapped.row_pitch as usize + 320 * 4);
+                let out = [*p, *p.add(1), *p.add(2), *p.add(3)];
+                unmap(gpu.ctx, stage, 0);
+                com_release(stage);
+                out
+            }
+        };
+
+        // Frame 1: solid red at key 0x1E0C_5B00_0000_003E
+        let scene1 = make_scene(1, [255, 0, 0, 255]);
+        gpu.render_3d_scene_to_internal(&scene1).unwrap();
+        let c1 = read_center(&gpu);
+        assert!(c1[0] > 240 && c1[1] < 15 && c1[2] < 15, "frame 1 expected red, got {c1:?}");
+
+        // Frame 2: guest overwrites VRAM at the SAME tex_key with solid blue (Sofdec FMV / dynamic UI).
+        let scene2 = make_scene(2, [0, 0, 255, 255]);
+        gpu.render_3d_scene_to_internal(&scene2).unwrap();
+        let c2 = read_center(&gpu);
+        assert!(c2[0] < 15 && c2[1] < 15 && c2[2] > 240, "frame 2 expected updated blue, got {c2:?}");
     }
 }

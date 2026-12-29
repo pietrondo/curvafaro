@@ -755,6 +755,10 @@ fn build_generated_dispatch_source_with_mode(
              })\n\
          }\n\n\
          #[inline]\n\
+         pub fn p1_table() -> &'static [Option<fn(&mut Cpu)>] {\n\
+             &dispatch_table().p1\n\
+         }\n\n\
+         #[inline]\n\
          pub fn lookup(addr: u32) -> Option<fn(&mut Cpu)> {\n\
              let table = dispatch_table();\n\
              if (addr & 1) == 0 && (P1_START..P1_END).contains(&addr) {\n\
@@ -1393,12 +1397,16 @@ fn run_app(
     let mut fps_mark = std::time::Instant::now();
     let mut fps_frames = 0u32;
     let mut fps_display = 0.0f64;
+    let mut last_title_mark = std::time::Instant::now();
+    let mut last_title_frame = u64::MAX;
+    let black_frame = vec![0xFF00_0000u32; (WIDTH * HEIGHT) as usize];
 
     for _frame in 0..total_frames {
         let frame_start = std::time::Instant::now();
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
-        let steps = if shot.is_some() || frame_out.is_some() { 500_000 } else { 2_000_000 };
+        let fixed_shot = shot.is_some() || frame_out.is_some();
+        let steps = if fixed_shot { 500_000 } else { 4_000_000 };
         let mut settings_blocked_frame = false;
         let use_gpu = !background
             && gpu.is_some()
@@ -1439,7 +1447,15 @@ fn run_app(
             }
         }
         if !settings_blocked_frame {
-            if native_window { g.run_native(steps); } else { g.run(steps); }
+            if native_window {
+                if fixed_shot {
+                    g.run_native(steps);
+                } else {
+                    g.run_native_frame(steps);
+                }
+            } else {
+                g.run(steps);
+            }
         }
         if !background {
             if let Some(w) = window.as_mut() {
@@ -1469,16 +1485,27 @@ fn run_app(
                 if use_gpu {
                     if let Some(renderer) = gpu.as_mut() {
                         let cfg = settings_overlay.config.present_config();
-                        let ov_buf = settings_overlay.render_argb_overlay(&hud);
-                        let ov_layer = ov_buf.as_ref().map(|(pixels, ow, oh)| gpu::OverlayLayer {
+                        let ov_buf = settings_overlay.render_argb_overlay_cached(&hud);
+                        let ov_layer = ov_buf.map(|(pixels, ow, oh)| gpu::OverlayLayer {
                             pixels,
-                            width: *ow,
-                            height: *oh,
+                            width: ow,
+                            height: oh,
                         });
                         let res = if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
                             gpu::GpuBackend::present_scene(renderer, scene, &cfg, ov_layer)
                         } else if let Some(f) = &g.frame {
                             gpu::GpuBackend::present_framebuffer(renderer, &f.pixels, f.width, f.height, &cfg, ov_layer)
+                        } else if !fixed_shot && g.stopped.is_none() {
+                            // Keep blank display transitions between splashes, FMVs, and menus clean black
+                            // instead of flashing the diagnostic status panel.
+                            gpu::GpuBackend::present_framebuffer(
+                                renderer,
+                                &black_frame,
+                                WIDTH as u32,
+                                HEIGHT as u32,
+                                &cfg,
+                                ov_layer,
+                            )
                         } else if let Some(c) = &canvas {
                             view::draw(c, &g, disc_path);
                             let px = c.pixels();
@@ -1511,6 +1538,17 @@ fn run_app(
                         } else {
                             w.present(&f.pixels, f.width as i32, f.height as i32);
                         }
+                    } else if !fixed_shot && g.stopped.is_none() {
+                        if needs_overlay {
+                            if let Some(overlay_canvas) = canvas::Canvas::new(WIDTH, HEIGHT) {
+                                settings_overlay.draw_over(&overlay_canvas, &black_frame, WIDTH, HEIGHT, &hud);
+                                w.present(&overlay_canvas.pixels(), WIDTH, HEIGHT);
+                            } else {
+                                w.present(&black_frame, WIDTH, HEIGHT);
+                            }
+                        } else {
+                            w.present(&black_frame, WIDTH, HEIGHT);
+                        }
                     } else if let Some(c) = &canvas {
                         view::draw(c, &g, disc_path);
                         if needs_overlay {
@@ -1520,23 +1558,27 @@ fn run_app(
                         w.present(&c.pixels(), WIDTH, HEIGHT);
                     }
                 }
-                let backend_tag = if presented_gpu {
-                    format!(
-                        "GPU {} {}",
-                        settings_overlay.config.internal_scale.short_label(),
-                        settings::upscaler_label(settings_overlay.config.upscaler)
-                    )
-                } else {
-                    "CPU SW".to_owned()
-                };
-                w.set_title(&format!(
-                    "Curvafaro - Sega GT | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
-                    backend_tag,
-                    fps_display,
-                    g.cpu.mem.video.frame,
-                    g.cpu.steps / 1_000_000,
-                    g.cpu.pc
-                ));
+                if last_title_mark.elapsed().as_millis() >= 250 || g.cpu.mem.video.frame != last_title_frame {
+                    last_title_mark = std::time::Instant::now();
+                    last_title_frame = g.cpu.mem.video.frame;
+                    let backend_tag = if presented_gpu {
+                        format!(
+                            "GPU {} {}",
+                            settings_overlay.config.internal_scale.short_label(),
+                            settings::upscaler_label(settings_overlay.config.upscaler)
+                        )
+                    } else {
+                        "CPU SW".to_owned()
+                    };
+                    w.set_title(&format!(
+                        "Curvafaro - Sega GT | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
+                        backend_tag,
+                        fps_display,
+                        g.cpu.mem.video.frame,
+                        g.cpu.steps / 1_000_000,
+                        g.cpu.pc
+                    ));
+                }
             }
         } else if let Some(c) = &canvas {
             view::draw(c, &g, disc_path);

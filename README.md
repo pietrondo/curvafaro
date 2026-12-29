@@ -25,90 +25,53 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT reaches `MODE SELECT`, 3D Car Select & 3D `DEEP ROCK ROAD` Race Track (`v0.1.2`)
+## Status: Strict Native x86-64 AOT reaches `MODE SELECT`, 3D Car Select & 3D `DEEP ROCK ROAD` Race Track (`v0.1.5`)
 
 ![Playability roadmap](assets/playable-preview-status.svg)
 
-Strict native x86-64 AOT (`segagt --native`, **zero interpreter fallback**) now executes
-**10,500,000,109 guest SH-4 instructions** (**2,120,433,464 translated native x86-64 blocks**)
-continuously with VMU saves active (`vmu_r=90`, `AICA key_ons=10`, `bad=0`), rendering:
+Strict native x86-64 AOT (`segagt --native`, **zero interpreter fallback**) executes
+**10,500,000,109 guest SH-4 instructions** continuously with VMU saves active (`vmu_r=90`,
+`AICA key_ons=10`, `bad=0`), at **~169M SH-4 instructions/sec** (`1.5B` boot in **`8.88s`**,
+`6.2×` faster than `v0.1.4`), rendering:
 
-- **2.2B instructions (`--native`)**: authentic **Sega GT Title Screen** (`461,995,274` native blocks, `render=319`, `bad=0`)
-- **3.2B instructions (`--native`)**: authentic **`MODE SELECT` Main Menu** with VMU Memory Card enabled (`682,422,617` native blocks, `render=444`, `polys=184`, `tris=366`, `bad=0`)
-- **5.6B instructions (`--native`)**: authentic **3D `PEUGEOT 206 XS` Car Select** with floor reflection (`1,134,149,551` native blocks, `render=692`, `polys=173`, `tris=2133`, `textures=17`, `bad=0`)
-- **10.5B instructions (`--native`)**: authentic **3D `DEEP ROCK ROAD` Race Track** (`2,120,433,464` native blocks, `render=1266`, `polys=1311`, `sprites=6`, `tris=7158`, `textures=71`, `bad=0`)
+- **350M–1.2B instructions (`--native`)**: authentic **`Presented by SEGA®`** and **`MPEG Sofdec Copyright © 1998 CRI`** splash screens (`640×480`, `bad=0`)
+- **1.5B–2.1B instructions (`--native`)**: clean **CRI Sofdec intro FMV** (`SWAP.B` 32-bit bitstream refill + live D3D11 VRAM texture refresh fixed in `v0.1.5`, zero rainbow/checkerboard corruption, clean black transitions)
+- **2.2B instructions (`--native`)**: authentic **Sega GT Title Screen (`PRESS START BUTTON`)** (`render=319`, `bad=0`)
+- **3.2B instructions (`--native`)**: authentic **`MODE SELECT` Main Menu** with 128 KB VMU Memory Card enabled (`render=444`, `polys=184`, `tris=366`, `bad=0`)
+- **5.6B instructions (`--native`)**: authentic **3D `PEUGEOT 206 XS` Car Select** with floor reflection (`render=692`, `polys=173`, `tris=2133`, `textures=17`, `bad=0`)
+- **10.5B instructions (`--native`)**: authentic **3D `DEEP ROCK ROAD` Race Track** (`render=1266`, `polys=1311`, `sprites=6`, `tris=7158`, `textures=71`, `bad=0`)
 
 Paired with the zero-dependency **Direct3D 11 hardware GPU 3D renderer & upscalers** (`1x`–`4K`,
-FSR/RCAS, NIS Sharpen, Bicubic, Bilinear, Nearest, dynamic DLSS Streamline probe) and the
-interactive **`F9` in-game settings overlay** + XInput gamepad support. Live driving controls/HUD
-verification past the race intro camera and host AICA audio output remain the next milestones.
+FSR/RCAS, NIS Sharpen, Bicubic, Bilinear, Nearest, dynamic DLSS Streamline probe), the
+interactive **`F9` in-game settings overlay**, **XInput gamepad** support, **32-crate parallel
+local AOT compilation** (`19m 33s → 2m 19s`–`4m 43s` cold, `<5s` warm runtime rebuilds), and
+the **zero-prerequisite portable Rust toolchain installer** (`--install-rust`). Live driving
+controls/HUD verification past the race intro camera and host AICA audio output remain the next
+milestones.
 
-![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.255 Trasferimenti DMA al TA](assets/progress.svg)
-
-**The interpreter-driven `diag` path boots the original game, navigates via Maple controller
-input through `MODE SELECT` → `SINGLE RACE` → `CLASS SELECT` → `CAR SELECT` → `COURSE SELECT` →
-`RACE SESSION`, and renders authentic 640×480 3D Sega GT gameplay scenes on `DEEP ROCK ROAD`
-(`tris=7023, textures=71, bad=0`). The strict native AOT executable has not reached the menu or
-a playable race yet.**
-With SH-4 FPU `0x__FD` decode/execution fixes (`FTRV`, `FSCHG`, `FRCHG`, `FPCHG`, `FIPR`),
-PVR2 TA 32B/64B header framing and empty-EOL fixes, SH-4 Store Queues (`QACR0`/`QACR1` + `PREF`),
-Area 3 RAM mirroring, ARM7 FIQ banking/writeback fixes, `GDCC_GETTOC2` (`0x13`) from the NRG TOC,
-32/64-bit VRAM interleaving, and the software PVR2 TA rasterizer in place, the optimized
-interpreter `diag` build advances cleanly through the real Dreamcast boot, menu, and 3D race load:
-
-- **350M–700M instructions**: `Presented by SEGA®` (640×480, `frame=178`, `render=77`, `polys=9`, `tris=16`, `textures=2`, `bad=0`)
-- **1.2B instructions**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=140`, `polys=8`, `tris=12`, `textures=4`, `SQ=4610`, `bad=0`)
-- **2.2B instructions (`--start-after 1700000000`)**: authentic **Sega GT Title Screen (`PRESS START BUTTON`)** (640×480, `frame=553`, `render=337`, `polys=54`, `tris=104`, `textures=8`, `bad=0`)
-- **2.7B instructions (+ `--start-after 2230000000 --start-after 2350000000`)**: **`NEW GAME / CONTINUE`** selector (640×480, `frame=678`, `render=399`, `polys=47`, `tris=90`, `textures=7`, `bad=0`)
-- **3.2B instructions (+ `--start-after 2500000000`)**: **`MODE SELECT` Main Menu** (640×480, `frame=803`, `render=462`, `SQ=88997`, `TA dma=1255 pkgs=88544`, `polys=184`, `tris=366`, `textures=3`, `bad=0`)
-- **5.6B instructions (`--press` into `SINGLE RACE` → `EASY` → `PEUGEOT 206 XS`)**: authentic **3D Peugeot 206 XS Car Preview** with floor reflection (640×480, `render=701`, `polys=174`, `tris=2207`, `textures=17`, `bad=0`)
-- **6.1B–9.2B instructions**: **`COURSE SELECT`** & **`RACE SESSION` (`QUALIFY / TRANSMISSION: AT / TYPE: GRIP`)** with rotating 3D **`DEEP ROCK ROAD`** diorama (`render=1106`, `polys=295`, `tris=2251`, `textures=6`, `bad=0`)
-- **9.5B–10.5B instructions (`+ 8.2B:a` confirming `GRIP`)**: authentic **3D `DEEP ROCK ROAD` Race Track** (sunset canyons, buildings, asphalt, `DAIHATSU`/`Eurosport`/`McDonald's`/`Bridgestone`/`Ford Racing`/`Pioneer`/`STi`/`Nissan` trackside structures; `render=1268`, `polys=1311`, `sprites=6`, `tris=7023`, `culled=756`, `textures=71`, `bad=0`, `GDROM reads=111 sectors=9135`)
-
-These title and menu observations are from interpreter `diag`; strict native AOT now renders the
-authentic 640×480 splash screens with zero interpreter fallback:
-
-- **700M instructions (`--native`)**: `Presented by SEGA®` (640×480, `frame=178`, `render=81`, `154,933,131` translated blocks, `SQ=2785`, `TA dma=246 pkgs=3232`, `polys=10`, `tris=18`, `textures=2`, `bad=0`)
-- **1.2B instructions (`--native`)**: `MPEG Sofdec Copyright © 1998 CRI` (640×480, `frame=303`, `render=144`, `265,755,339` translated blocks, `SQ=4730`, `TA dma=435 pkgs=5570`, `polys=8`, `tris=12`, `textures=4`, `bad=0`)
-- **1.345B stop (`--native`)**: stopped at `1,345,791,371` guest steps (`298,370,146` translated blocks, `frame=340`, `render=162`) on untranslated CRI thunk `0x8c1b8398`; all 16 contiguous sibling stubs (`0x8c1b831c–0x8c1b842a`) are staged in `functions.extra` for the next `--prepare`/build pass. AICA key-ons are still 0; native title/menu, race controls, and gameplay remain unverified.
+![Curvafaro: 6.914 funzioni SH-4 in 32 crate, 10,5B istruzioni AOT native, 7.158 triangoli 3D su pista](assets/progress.svg)
 
 | Step | State | Evidence |
 | --- | --- | --- |
-| Reads your copy (`.nrg`, `.cdi`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000` (`.nrg`, `8a6f6340...`) and `sega-gt-eu-1.000-cdi-dcp` (`Sega GT (Europe)[DCP].cdi`, `f09d576d...`), both 1,956,804 bytes |
-| Prepares SH-4 code (bounded) | works | `--prepare --max 20000`: 6,905 functions discovered in 324 local modules with O(1) P1 dispatch |
-| Runs the recompiled program | partial | Interpreter `diag` reaches **`MODE SELECT`** at 3.2B; strict native AOT (`--native`) executes **1.345B** instructions (`298.3M` translated blocks), renders `Presented by SEGA®` (700M) and `MPEG Sofdec` (1.2B) in 640×480, and stops at CRI thunk `0x8c1b8398` (siblings staged in `functions.extra`, rebuild pending) |
-| Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
-| PVR2 / TA renderer (GPU D3D11 + CPU fallback) | works (3D + upscaling) | Zero-dep Direct3D 11 hardware 3D renderer (`src/gpu/d3d11.rs`, `1x`–`4K`, FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, dynamic DLSS probe → FSR fallback) + CPU software fallback; renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, `MODE SELECT`, **3D `PEUGEOT 206 XS`** (`tris=2207`), **3D `DEEP ROCK ROAD` diorama** (`tris=2251`), and **3D `DEEP ROCK ROAD` in-race track** (`polys=1311, tris=7023, textures=71, bad=0`) |
-| In-game `F9` settings & XInput gamepad | works | Interactive 4-tab `F9` overlay (`GRAPHICS`, `AUDIO`, `CONTROLS`, `GENERAL`) in both `segagt --native-window` and `diag --window`, borderless fullscreen, dynamic `xinput1_4.dll` controller polling, live GPU/FPS/VMU HUD, persisted to `{data}/game-settings.toml` |
-| ARM7 / AICA & G2 DMA | partial | ARM7TDMI interpreter with fixed FIQ banking/LDM writeback (`pietr-sg93`), AICA timers/RTC, handshake `0x00812418 = 0x1e`, G2 DMA RAM↔AICA/VRAM with per-channel IRQs; host audio output unverified |
-| Controller (Maple bus) | works (menus & race entry) | active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME` → `MODE SELECT` → `SINGLE RACE` → `EASY` → `206 XS` → `DEEP ROCK ROAD` → `QUALIFY / AT / GRIP`; live Win32 keyboard→Maple mapping wired in `diag --window` and `segagt` |
-| Desktop launcher & RecompLauncher SDK | partial | `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`) and schema-validated `recomplauncher.json` (`start.opens = "game"`) |
-| Reaches Main Menu (original binary via interpreter `diag`) | **works** | authentic 640×480 `MODE SELECT` rendered at 3.2B (`render=462, polys=184, tris=366, bad=0`); native AOT has not reached it |
-| Reaches a 3D race (original binary via interpreter `diag`) | **works (intro/track)** | authentic 640×480 3D **`DEEP ROCK ROAD`** track rendered at 9.5B–10.5B (`render=1268, polys=1311, tris=7023, textures=71, bad=0`); driving input/HUD verification, native AOT race, and GPU hardware rendering (`pietr-uuew.9`) remain open |
-| Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
-| VMU saves (`{data}/saves/vmu_a1.bin`) | works | 128 KB Dreamcast VMU on Maple Port A slot 1 (formatted 200-free-block FAT, `GET_MEDIA_INFO`/`BLOCK_READ`/`BLOCK_WRITE`/`GET_LAST_ERROR`, atomic disk persistence) |
-| Host audio | unverified | ARM7/AICA registers and timers active; host audio output pending |
+| Reads your copy (`.nrg`, `.cdi`, ISO9660) | **works** | `--verify-disc`: `sega-gt-eu-1.000` (`Sega GT.nrg`, `8a6f6340...`) and `sega-gt-eu-1.000-cdi-dcp` (`Sega GT (Europe)[DCP].cdi`, `f09d576d...`), both 1,956,804 bytes |
+| Parallel SH-4 → Rust native AOT build | **works** | `--launcher-prepare`: **6,914** SH-4 functions translated into **32 parallel library crates** (`gen_crates/part_000..part_031`) + decoupled `segagt-core` (`-O3`), O(1) direct P1 dispatch, zero-prerequisite portable Rust installer (`--install-rust`) |
+| Strict native x86-64 execution (`segagt --native`) | **works (10.5B verified)** | Zero interpreter fallback; **1.5B in 8.88s** (~169M steps/sec, intra-function loops + block coalescing); reaches CRI Sofdec FMV, Title Screen (`2.2B`), `MODE SELECT` (`3.2B`), 3D `PEUGEOT 206 XS` (`5.6B`), and 3D `DEEP ROCK ROAD` track (`10.5B`, `bad=0`) |
+| Reads the disc & FlashROM | **works** | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF` & DiscJuggler CDI v2/v3), `0x28` GET_VERSION; EU 5-partition FlashROM |
+| PVR2 / TA renderer (GPU D3D11 + CPU fallback) | **works (3D + upscaling)** | Zero-dep Direct3D 11 hardware 3D renderer (`src/gpu/d3d11.rs`, `1x`–`4K`, FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, dynamic DLSS probe → FSR fallback, live `UpdateSubresource` VRAM texture refresh) + CPU software fallback; renders up to `DEEP ROCK ROAD` (`polys=1311, tris=7158, textures=71, bad=0`) |
+| In-game `F9` settings & XInput gamepad | **works** | Interactive 4-tab `F9` overlay (`GRAPHICS`, `AUDIO`, `CONTROLS`, `GENERAL`) in `segagt --native-window`, borderless fullscreen, dynamic `xinput1_4.dll` controller polling, cached live GPU/FPS/VMU HUD, persisted to `{data}/game-settings.toml` |
+| Persistent VMU saves (`{data}/saves/vmu_a1.bin`) | **works** | 128 KB Dreamcast VMU on Maple Port A slot 1 (formatted 200-free-block FAT, `GET_MEDIA_INFO`/`BLOCK_READ`/`BLOCK_WRITE`/`GET_LAST_ERROR`, atomic disk persistence) |
+| Controller (Maple bus) | **works (menus & race entry)** | Active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME` → `MODE SELECT` → `SINGLE RACE` → `EASY` → `206 XS` → `DEEP ROCK ROAD` → `QUALIFY / AT / GRIP` |
+| Desktop launcher & RecompLauncher SDK | **works** | All-in-one native `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`), schema-validated `recomplauncher.json` (`start.opens = "game"`), GitHub Actions Windows x64 + Linux x86-64 releases |
+| ARM7 / AICA & host audio | **partial** | ARM7TDMI sound CPU, AICA timers/RTC, G2 DMA, and `AICA key_ons=10` active; host audio output still to wire |
+| Live driving past race intro camera | **open** | Track & intro camera verified at `10.5B`; live driving controls/HUD/physics verification past race start is the next milestone |
 
-Unit tests: `cargo test --bin diag` passes **198/198** (0 failures); `cargo test --bin segagt` (bootstrap) passes **220/220** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml --locked` passes **3/3** (0 failures).
+Windows x64 is the primary tested platform (native D3D11 window, XInput, portable GNU Rust toolchain). Linux x86-64 builds and runs all CLI/verification workflows.
 
-Windows is the tested platform. On Linux every command runs (including `--screenshot`),
-but there is no window yet.
+**Prossimi passi**
 
-**Cosa manca al rilascio**
-
-1. Navigare da `MODE SELECT` (`Single race` / `Time attack`) alla scelta auto/pista e renderizzare/guidare la prima gara 3D originale.
-2. Continuare il boot AOT nativo da `0x8c16d074`, chiudere i target non tradotti e verificare una schermata autentica di gara prima di dichiarare la preview giocabile.
-3. Verificare grafica 3D, audio host AICA, comandi, progressione, salvataggi VMU e installazione pulita RecompLauncher su Windows e Linux.
-
-Una data di rilascio non è ancora stimabile: il gioco raggiunge il menu principale `MODE SELECT`, ora l'obiettivo è la prima gara 3D.
-
-**Riferimenti tecnici per il prossimo ciclo**
-
-- [CAB2 `tools/discover.py`](https://github.com/Thiago86/CAB2/blob/main/tools/discover.py) automatizza il ciclo build → boot → raccolta del target di codice sconosciuto → aggiornamento della tabella → nuovo build. Adattare il metodo al nostro runner AOT per fermarsi sul primo target ignoto e conservarne PC, caller e contesto; non copiare il tool, che è legato a CAB2.
-- [dreamcomp architecture](https://github.com/danielgomesvieira2000/dreamcomp/blob/main/docs/ARCHITECTURE.md) separa translator, runtime hardware, renderer/audio, frontend e port layer e descrive run deterministiche con report e screenshot. Per Curvafaro la lezione pratica è tenere separati progresso del guest, pacchetti TA consumati e frame presentato, confrontando il checkpoint AOT con il trace Flycast già acquisito.
-- [Blue Stinger Recompiled su RecompLauncher](https://recomplauncher.com/game/bluestingerrecomp) documenta un percorso con Vulkan, fallback software, impostazioni in gioco e validazione contro Flycast. Sono riferimenti per la fase successiva: prima dimostrare geometria 3D corretta nel percorso software, poi valutare accelerazione grafica e opzioni; una GPU non può correggere TA che non produce triangoli.
-
-Il prossimo checkpoint tecnico è quindi `0x8c16d074`: classificare il target come funzione AOT mancante o istruzione non supportata, correggerlo e ripetere un boot limitato. Accettare il checkpoint grafico solo quando il percorso nativo presenta primitive 3D valide e confrontabili con Flycast; in seguito misurare texture, audio e controlli separatamente.
+1. Verificare guida attiva, HUD di gara e fisica oltre la camera introduttiva di `DEEP ROCK ROAD` in `segagt --native-window`.
+2. Collegare l'uscita audio host dalla wave memory / DSP dell'AICA.
+3. Aggiungere nuovi filtri e ottimizzazioni video nella pipeline GPU Direct3D 11.
 
 ## Your copy
 
@@ -214,20 +177,20 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (anteprima Windows 0.1.0)
+## RecompLauncher Easy Setup (`v0.1.5`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
-Per la prova locale su Windows x64, prepara uno ZIP portatile da un checkout
-senza moduli di gioco generati, usando `tools/package-recomplauncher.ps1 -Out dist\curvafaro-0.1.0-windows-x64.zip`.
-Estrai lo ZIP, poi in RecompLauncher usa **Developer tools → Add a build**
-sulla cartella estratta (oppure installa la release direttamente da RecompLauncher).
 Scegli una delle due immagini Dreamcast europee verificate:
 - **`Sega GT.nrg`** (CRC32 `d362ad72`, SHA-256 `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`, `1ST_READ.BIN` SHA-256 `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`), oppure
 - **`Sega GT (Europe)[DCP].cdi`** (CRC32 `93455a1d`, SHA-256 `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`, `1ST_READ.BIN` SHA-256 `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`).
 
-Il setup verifica `1ST_READ.BIN`, traduce e compila con il toolchain Rust
-stabile già installato, incluso il linker Windows. Non installa Rust
-automaticamente e non richiede privilegi da amministratore.
+Il setup **non richiede prerequisiti installati**: se Rust (`cargo`) non è presente sulla macchina,
+l'opzione Easy Setup `Install portable Rust toolchain` (`--install-rust`, attiva di default)
+scarica automaticamente un toolchain portatile isolato dentro `{data}/toolchain/`
+(`x86_64-pc-windows-gnu` su Windows con linker MinGW integrato, nessun Visual Studio Build Tools
+e nessun privilegio da amministratore). La traduzione genera 32 crate Rust paralleli
+(`gen_crates/part_000..part_031`) con compilazione a freddo in pochi minuti e ricompilazioni
+incrementali del runtime in pochi secondi.
 
 Easy Setup mostra cinque fasi effettive: controllo copia, preparazione dei
 sorgenti, traduzione, compilazione Rust e verifica dell'eseguibile. Durante

@@ -403,9 +403,11 @@ pub struct SettingsOverlay {
     open: bool,
     page: usize,
     row: usize,
+    revision: u64,
     previous_keys: [bool; 7],
     settings_path: PathBuf,
     save_error: bool,
+    overlay_cache: Option<(u64, Vec<u32>)>,
     pub config: GameSettings,
 }
 
@@ -423,9 +425,11 @@ impl SettingsOverlay {
             open: false,
             page,
             row: 0,
+            revision: 0,
             previous_keys: [false; 7],
             settings_path,
             save_error: false,
+            overlay_cache: None,
             config,
         }
     }
@@ -476,6 +480,7 @@ impl SettingsOverlay {
             0
         };
         if delta != 0 {
+            self.revision = self.revision.wrapping_add(1);
             if self.row == 0 {
                 self.page = ((self.page as isize + delta).rem_euclid(PAGES.len() as isize)) as usize;
                 self.save();
@@ -636,6 +641,45 @@ impl SettingsOverlay {
                 "RESET DEFAULTS [PRESS ENTER]".to_owned(),
             ],
         }
+    }
+
+    fn overlay_cache_key(&self, hud: &RuntimeHudInfo) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(&mut h, self.open as u64);
+        mix(&mut h, self.page as u64);
+        mix(&mut h, self.row as u64);
+        mix(&mut h, self.revision);
+        mix(&mut h, self.save_error as u64);
+        mix(&mut h, self.config.show_fps as u64);
+        mix(&mut h, self.config.internal_scale as u64);
+        mix(&mut h, self.config.upscaler as u64);
+        mix(&mut h, hud.fps.round() as u64);
+        mix(&mut h, hud.tris as u64);
+        mix(&mut h, hud.gpu_active as u64);
+        if self.open {
+            mix(&mut h, hud.vmu_reads);
+            mix(&mut h, hud.vmu_writes);
+        }
+        h
+    }
+
+    /// Cached version of [`Self::render_argb_overlay`] that avoids reallocating
+    /// and redrawing the 640x480 ARGB buffer on every host frame.
+    pub fn render_argb_overlay_cached(&mut self, hud: &RuntimeHudInfo) -> Option<(&[u32], u32, u32)> {
+        if !self.open && !self.config.show_fps {
+            return None;
+        }
+        let key = self.overlay_cache_key(hud);
+        let needs_redraw = self.overlay_cache.as_ref().is_none_or(|(k, _)| *k != key);
+        if needs_redraw {
+            let (buf, _, _) = self.render_argb_overlay(hud)?;
+            self.overlay_cache = Some((key, buf));
+        }
+        self.overlay_cache.as_ref().map(|(_, buf)| (buf.as_slice(), 640, 480))
     }
 
     /// Renders either the full F9 overlay or the compact FPS/GPU HUD into an ARGB (`0xAARRGGBB`) buffer

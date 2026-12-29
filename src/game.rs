@@ -179,6 +179,36 @@ fn untranslated_native_reason(native: bool, pc: u32) -> Option<String> {
     native.then(|| format!("AOT block not compiled for guest PC 0x{pc:08x}"))
 }
 
+/// Fixed-size 64-entry ring buffer of recent guest PCs (zero heap churn).
+#[derive(Clone)]
+pub struct PcRing {
+    buf: [u32; 64],
+    head: usize,
+    len: usize,
+}
+
+impl Default for PcRing {
+    fn default() -> Self {
+        Self { buf: [0; 64], head: 0, len: 0 }
+    }
+}
+
+impl PcRing {
+    #[inline(always)]
+    pub fn push(&mut self, pc: u32) {
+        self.buf[self.head] = pc;
+        self.head = (self.head + 1) & 63;
+        if self.len < 64 {
+            self.len += 1;
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let start = if self.len < 64 { 0 } else { self.head };
+        (0..self.len).map(move |i| self.buf[(start + i) & 63])
+    }
+}
+
 pub struct Game {
     pub cpu: dc::Cpu,
     /// L'ARM7 dell'AICA: esegue il programma del suono che il gioco copia
@@ -201,7 +231,7 @@ pub struct Game {
     /// Ordered host-visible boot events (BIOS calls and delivered IRQs only).
     pub events: Vec<BootEvent>,
     /// Ultimi indirizzi eseguiti, per capire dove si è rotto il flusso.
-    pub recent: std::collections::VecDeque<u32>,
+    pub recent: PcRing,
     /// Prima volta che PR è diventato un indirizzo fuori dalla RAM:
     /// (istruzione che lo ha causato, PR, R15).
     pub bad_pr: Option<(u32, u32, u32)>,
@@ -250,54 +280,97 @@ impl Game {
         // i giochi scrivono i propri gestori nella tabella in 0x8C000000.
         cpu.vbr = 0x8C00_0000;
 
-        let mut bios = dc::bios::Bios::new();
+        let bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None, idle_skip: true, idle_skipped_steps: 0, aot_audit: None })
+        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: PcRing::default(), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None, idle_skip: true, idle_skipped_steps: 0, aot_audit: None })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
     /// dalla RAM o se resta bloccato in un ciclo stretto.
     pub fn run(&mut self, max_steps: u64) {
-        self.run_mode(max_steps, false);
-        self.frame = dc::pvr2::display_frame(&self.cpu.mem);
+        self.run_mode(max_steps, false, false);
+        self.refresh_display_frame();
     }
 
-    /// Esecuzione con blocchi tradotti. Refuse to call this native execution
-    /// when the generated module is absent from this executable.
-    pub fn run_native(&mut self, max_steps: u64) {
+    fn refresh_display_frame(&mut self) {
+        let gpu_has_scene = self.cpu.mem.gpu_scene_only
+            && self
+                .cpu
+                .mem
+                .last_ta_scene
+                .as_ref()
+                .is_some_and(|s| !s.batches.is_empty());
+        if !gpu_has_scene {
+            self.frame = dc::pvr2::display_frame(&self.cpu.mem);
+        }
+    }
+
+    fn validate_native_ready(&mut self) -> bool {
         if !crate::gen::is_compiled() {
             self.stopped = Some("native execution unavailable: generated game module was not compiled".to_string());
-            return;
+            return false;
         }
         match option_env!("SEGAGT_GAME_STAMP") {
-            Some(stamp) if stamp == self.program_sha256 => {}
+            Some(stamp) if stamp == self.program_sha256 => true,
             Some(stamp) => {
                 self.stopped = Some(format!(
                     "native execution refused: AOT stamp {} does not match loaded game {}",
                     &stamp[..stamp.len().min(12)],
                     &self.program_sha256[..self.program_sha256.len().min(12)]
                 ));
-                return;
+                false
             }
             None => {
                 self.stopped = Some("native execution unavailable: AOT module has no game stamp".to_string());
-                return;
+                false
             }
         }
-        self.cpu.aot_fault = None;
-        self.run_mode(max_steps, true);
-        self.frame = dc::pvr2::display_frame(&self.cpu.mem);
     }
 
-    fn run_mode(&mut self, max_steps: u64, native: bool) {
+    /// Esecuzione con blocchi tradotti. Refuse to call this native execution
+    /// when the generated module is absent from this executable.
+    pub fn run_native(&mut self, max_steps: u64) {
+        if !self.validate_native_ready() {
+            return;
+        }
+        self.cpu.aot_fault = None;
+        self.run_mode(max_steps, true, false);
+        self.refresh_display_frame();
+    }
+
+    /// Runs native AOT blocks until the next Dreamcast render or VBlank frame
+    /// completes, capped at `max_steps` SH-4 instructions for UI responsiveness.
+    pub fn run_native_frame(&mut self, max_steps: u64) {
+        if !self.validate_native_ready() {
+            return;
+        }
+        self.cpu.aot_fault = None;
+        self.run_mode(max_steps, true, true);
+        self.refresh_display_frame();
+    }
+
+    fn run_mode(&mut self, max_steps: u64, native: bool, stop_on_frame: bool) {
         let start_steps = self.cpu.steps;
+        let start_renders = self.cpu.mem.render_count;
+        let start_vframe = self.cpu.mem.video.frame;
         // La variabile d'ambiente si legge una volta: chiedere al sistema a
         // ogni blocco eseguito costa piu' del blocco stesso.
         let irq_probe = std::env::var_os("SEGAGT_IRQ_PROBE").is_some();
         // Con SEGAGT_PROGRESS il boot stampa i contatori ogni milione di
         // istruzioni: serve a capire dove va il tempo quando il gioco rallenta.
         let progress = std::env::var_os("SEGAGT_PROGRESS").is_some();
+        if native
+            && !irq_probe
+            && !progress
+            && self.watch.is_none()
+            && self.break_at.is_none()
+            && !self.hotspot
+            && self.aot_audit.is_none()
+        {
+            self.run_native_fast(max_steps, stop_on_frame);
+            return;
+        }
         // La cadenza della stampa diagnostica si sceglie con
         // SEGAGT_PROGRESS_EVERY: serve a isolare il punto in cui il boot
         // rallenta, non solo il milionesimo.
@@ -423,11 +496,13 @@ impl Game {
                     if self.cpu.mem.irq_log.len() < 60 {
                         self.cpu.mem.irq_log.push(detail.clone());
                     }
-                    self.events.push(BootEvent {
-                        instruction: self.cpu.steps,
-                        kind: "irq",
-                        detail,
-                    });
+                    if self.events.len() < 512 {
+                        self.events.push(BootEvent {
+                            instruction: self.cpu.steps,
+                            kind: "irq",
+                            detail,
+                        });
+                    }
                     if let Some(audit) = self.aot_audit.as_mut() {
                         audit.need_block_lookup = true;
                         audit.last_ctrl_pc = interrupted_pc;
@@ -505,17 +580,12 @@ impl Game {
             }
             let before = self.watch.map(|a| self.cpu.mem.read32(a));
             let steps_before = self.cpu.steps;
-            if self.recent.len() >= 64 {
-                self.recent.pop_front();
-            }
-            self.recent.push_back(pc);
+            self.recent.push(pc);
             match if native { self.cpu.aot_block(pc) } else { None } {
                 Some((f, entry)) => {
                     self.cpu.pc = entry;
                     self.cpu.mem.pc = entry;
-                    LAST_STAGE.store(3, std::sync::atomic::Ordering::Relaxed);
                     f(&mut self.cpu);
-                    LAST_STAGE.store(4, std::sync::atomic::Ordering::Relaxed);
                     self.native_blocks += 1;
                     if let Some(missing_pc) = self.cpu.aot_fault.take() {
                         self.cpu.pc = missing_pc;
@@ -539,6 +609,12 @@ impl Game {
             let arm7_total = arm7_budget as u64 + elapsed;
             self.arm7.advance_steps(&mut self.cpu.mem, arm7_total / 9);
             arm7_budget = (arm7_total % 9) as u32;
+            if stop_on_frame
+                && (self.cpu.mem.render_count != start_renders
+                    || self.cpu.mem.video.frame != start_vframe)
+            {
+                return;
+            }
             if self.sp_low.is_none() && self.cpu.r[15] < 0x8C00_C000 {
                 self.sp_low = Some((pc, self.cpu.r[15]));
             }
@@ -565,6 +641,170 @@ impl Game {
                 stuck = 0;
                 last_pc = self.cpu.pc;
             }
+        }
+    }
+
+    /// High-throughput native AOT execution loop for normal gameplay (no
+    /// probes, breakpoints, or watchpoints). Uses the direct P1 dispatch slice
+    /// without `OnceLock` indirection and batches ARM7 stepping.
+    fn run_native_fast(&mut self, max_steps: u64, stop_on_frame: bool) {
+        let start_steps = self.cpu.steps;
+        let start_renders = self.cpu.mem.render_count;
+        let start_vframe = self.cpu.mem.video.frame;
+        let p1 = crate::gen::p1_table();
+        let p1_bytes = (p1.len() as u32).saturating_mul(2);
+        let mut arm7_pending_sh4: u64 = 0;
+        let mut last_pc = 0u32;
+        let mut stuck = 0u64;
+
+        while self.cpu.steps.saturating_sub(start_steps) < max_steps {
+            let pc = self.cpu.pc;
+            if pc >= dc::bios::TRAP_BASE && pc < dc::bios::TRAP_BASE + 20 {
+                let bios_log_before = self.bios.log.len();
+                if self.bios.dispatch(&mut self.cpu, &mut self.disc) {
+                    for detail in self.bios.log.iter().skip(bios_log_before) {
+                        if self.events.len() < 512 {
+                            self.events.push(BootEvent {
+                                instruction: self.cpu.steps,
+                                kind: "bios",
+                                detail: detail.clone(),
+                            });
+                        }
+                    }
+                    if self.bios.system_reset {
+                        self.stopped = Some("il gioco ha chiesto il riavvio al menu del BIOS".to_string());
+                        break;
+                    }
+                    continue;
+                }
+            }
+            if self.cpu.mem.irq_pending() {
+                let holly_irq = match self.cpu.mem.irq_level {
+                    6 => Some((6, 0x320, self.cpu.mem.irq_bit)),
+                    4 => Some((4, 0x360, self.cpu.mem.irq_bit)),
+                    2 => Some((2, 0x3A0, self.cpu.mem.irq_bit)),
+                    _ => None,
+                };
+                let tmu_irq = self.cpu.mem.tmu_interrupt();
+                let selected_irq = match (holly_irq, tmu_irq) {
+                    (Some(holly), Some(tmu)) if tmu.1 > holly.0 => {
+                        Some((tmu.1, tmu.0, None, Some((tmu.0 - 0x400) / 0x20)))
+                    }
+                    (Some((level, event, bit)), _) => Some((level, event, Some(bit), None)),
+                    (None, Some((event, level))) => {
+                        Some((level, event, None, Some((event - 0x400) / 0x20)))
+                    }
+                    (None, None) => None,
+                };
+                if let Some((lvl, event, holly_bit, tmu_channel)) = selected_irq {
+                    let interrupted_pc = self.cpu.pc;
+                    if self.cpu.enter_interrupt_event(lvl, event) {
+                        self.cpu.mem.irq_active = holly_bit;
+                        self.cpu.mem.irq_count += 1;
+                        if self.cpu.mem.irq_log.len() < 60 || self.events.len() < 512 {
+                            let detail = if let Some(channel) = tmu_channel {
+                                format!(
+                                    "TMU channel {channel} level {lvl} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
+                                    self.cpu.intevt(), self.cpu.pc
+                                )
+                            } else {
+                                format!(
+                                    "IRQ level {lvl} bit {} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
+                                    holly_bit.unwrap_or_default(), self.cpu.intevt(), self.cpu.pc
+                                )
+                            };
+                            if self.cpu.mem.irq_log.len() < 60 {
+                                self.cpu.mem.irq_log.push(detail.clone());
+                            }
+                            if self.events.len() < 512 {
+                                self.events.push(BootEvent {
+                                    instruction: self.cpu.steps,
+                                    kind: "irq",
+                                    detail,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            if self.idle_skip
+                && !self.cpu.mem.any_tmu_running()
+                && (self.cpu.sr & (1 << 28)) == 0
+                && ((self.cpu.sr >> 4) & 0xF) < 15
+                && self.cpu.mem.idle_spin_loop_at(pc)
+            {
+                let remaining = max_steps.saturating_sub(self.cpu.steps.saturating_sub(start_steps));
+                let jump = self.cpu.mem.video.steps_to_next_line().min(remaining) & !1;
+                if jump > 1 {
+                    self.cpu.steps = self.cpu.steps.wrapping_add(jump);
+                    self.idle_skipped_steps = self.idle_skipped_steps.wrapping_add(jump);
+                    self.cpu.mem.advance_skipped_instructions(jump);
+                    arm7_pending_sh4 += jump;
+                    if arm7_pending_sh4 >= 256 {
+                        self.arm7.advance_steps(&mut self.cpu.mem, arm7_pending_sh4 / 9);
+                        arm7_pending_sh4 %= 9;
+                    }
+                    continue;
+                }
+            }
+
+            let off = pc.wrapping_sub(0x8C00_0000);
+            let target = if (off & 1) == 0 && off < p1_bytes {
+                p1[(off >> 1) as usize].map(|f| (f, pc))
+            } else {
+                if !matches!(
+                    pc,
+                    0x0C00_0000..=0x0FFF_FFFF | 0x8C00_0000..=0x8FFF_FFFF | 0xAC00_0000..=0xAFFF_FFFF
+                ) {
+                    self.stopped = Some(format!("PC fuori dalla RAM: 0x{pc:08x}"));
+                    break;
+                }
+                self.cpu.aot_block(pc)
+            };
+
+            let Some((f, entry)) = target else {
+                if let Some(reason) = untranslated_native_reason(true, pc) {
+                    self.stopped = Some(reason);
+                }
+                break;
+            };
+
+            let steps_before = self.cpu.steps;
+            self.recent.push(pc);
+            self.cpu.pc = entry;
+            self.cpu.mem.pc = entry;
+            f(&mut self.cpu);
+            self.native_blocks += 1;
+            if let Some(missing_pc) = self.cpu.aot_fault.take() {
+                self.cpu.pc = missing_pc;
+                self.stopped = Some(format!("AOT call reached untranslated guest PC 0x{missing_pc:08x}"));
+                break;
+            }
+            arm7_pending_sh4 += self.cpu.steps.saturating_sub(steps_before);
+            if arm7_pending_sh4 >= 256 {
+                self.arm7.advance_steps(&mut self.cpu.mem, arm7_pending_sh4 / 9);
+                arm7_pending_sh4 %= 9;
+            }
+            if stop_on_frame
+                && (self.cpu.mem.render_count != start_renders
+                    || self.cpu.mem.video.frame != start_vframe)
+            {
+                break;
+            }
+            if self.cpu.pc == last_pc {
+                stuck += 1;
+                if stuck > 5_000_000 {
+                    self.stopped = Some(format!("ciclo stretto a 0x{:08x}", self.cpu.pc));
+                    break;
+                }
+            } else {
+                stuck = 0;
+                last_pc = self.cpu.pc;
+            }
+        }
+        if arm7_pending_sh4 >= 9 {
+            self.arm7.advance_steps(&mut self.cpu.mem, arm7_pending_sh4 / 9);
         }
     }
 
