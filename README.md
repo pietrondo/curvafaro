@@ -70,8 +70,8 @@ authentic 640×480 splash screens with zero interpreter fallback:
 
 | Step | State | Evidence |
 | --- | --- | --- |
-| Reads your copy (`.nrg`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000`, 1,956,804 bytes |
-| Prepares SH-4 code (bounded) | works | `--prepare --max 6500`: 6,504 functions discovered / 113,014 unique SH-4 addresses in 4,380 local modules; this does not establish complete native AOT coverage |
+| Reads your copy (`.nrg`, `.cdi`, ISO9660) | works | `--verify-disc`: `sega-gt-eu-1.000` (`.nrg`, `8a6f6340...`) and `sega-gt-eu-1.000-cdi-dcp` (`Sega GT (Europe)[DCP].cdi`, `f09d576d...`), both 1,956,804 bytes |
+| Prepares SH-4 code (bounded) | works | `--prepare --max 20000`: 6,905 functions discovered in 324 local modules with O(1) P1 dispatch |
 | Runs the recompiled program | partial | Interpreter `diag` reaches **`MODE SELECT`** at 3.2B; strict native AOT (`--native`) executes **1.345B** instructions (`298.3M` translated blocks), renders `Presented by SEGA®` (700M) and `MPEG Sofdec` (1.2B) in 640×480, and stops at CRI thunk `0x8c1b8398` (siblings staged in `functions.extra`, rebuild pending) |
 | Reads the disc & FlashROM | works | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF`), `0x28` GET_VERSION (`status[2]` byte count); EU 5-partition FlashROM returning `0` on read success |
 | PVR2 / TA software rasterizer | partial | Interpreter `diag` renders `Presented by SEGA®`, `MPEG Sofdec`, `PRESS START BUTTON`, `NEW GAME / CONTINUE`, `MODE SELECT`, **3D `PEUGEOT 206 XS`** (`tris=2207`), **3D `DEEP ROCK ROAD` diorama** (`tris=2251`), and **3D `DEEP ROCK ROAD` in-race track** (`polys=1311, tris=7023, textures=71, bad=0`); strict native AOT renders `Presented by SEGA®` and `MPEG Sofdec` (`bad=0`) |
@@ -81,9 +81,10 @@ authentic 640×480 splash screens with zero interpreter fallback:
 | Reaches Main Menu (original binary via interpreter `diag`) | **works** | authentic 640×480 `MODE SELECT` rendered at 3.2B (`render=462, polys=184, tris=366, bad=0`); native AOT has not reached it |
 | Reaches a 3D race (original binary via interpreter `diag`) | **works (intro/track)** | authentic 640×480 3D **`DEEP ROCK ROAD`** track rendered at 9.5B–10.5B (`render=1268, polys=1311, tris=7023, textures=71, bad=0`); driving input/HUD verification, native AOT race, and GPU hardware rendering (`pietr-uuew.9`) remain open |
 | Playable race (practice, declared fallback) | works | `--play` drives a native car built from the original's values (`--mechanics`); `--self-test` runs it headless with scripted input |
-| Host audio, VMU saves | unverified | depends on the steps above |
+| VMU saves (`{data}/saves/vmu_a1.bin`) | works | 128 KB Dreamcast VMU on Maple Port A slot 1 (formatted 200-free-block FAT, `GET_MEDIA_INFO`/`BLOCK_READ`/`BLOCK_WRITE`/`GET_LAST_ERROR`, atomic disk persistence) |
+| Host audio | unverified | ARM7/AICA registers and timers active; host audio output pending |
 
-Unit tests: `cargo test --bin diag` passes **187/187** (0 failures); `cargo test --bin segagt` (bootstrap) passes **207/207** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml` passes **2/2** (0 failures).
+Unit tests: `cargo test --bin diag` passes **193/193** (0 failures); `cargo test --bin segagt` (bootstrap) passes **215/215** (0 failures); `cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml --locked` passes **3/3** (0 failures).
 
 Windows is the tested platform. On Linux every command runs (including `--screenshot`),
 but there is no window yet.
@@ -106,17 +107,20 @@ Il prossimo checkpoint tecnico è quindi `0x8c16d074`: classificare il target co
 
 ## Your copy
 
-One copy is verified so far:
+Two verified European copies of **Sega GT (Dreamcast, PAL EU 1.000)** are supported (both have 100% identical SH-4 code; only the 3-byte PVD FAD constant differs):
 
-- Revision `sega-gt-eu-1.000` (European release, 1.0).
-- `1ST_READ.BIN`: 1,956,804 bytes,
-  SHA-256 `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`.
-- Format tested: `.nrg`. A plain ISO9660 `.iso` is read by the same code but has not been
-  tested end to end; other formats are not read.
+1. **Option 1 — `Sega GT.nrg` (`sega-gt-eu-1.000`, Nero image)**:
+   - Disc size: `809,581,636` bytes · CRC32: `d362ad72`
+   - Disc SHA-256: `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`
+   - `1ST_READ.BIN`: `1,956,804` bytes · SHA-256: `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`
+2. **Option 2 — `Sega GT (Europe)[DCP].cdi` (`sega-gt-eu-1.000-cdi-dcp`, DiscJuggler image)**:
+   - Disc size: `798,970,711` bytes · CRC32: `93455a1d`
+   - Disc SHA-256: `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`
+   - `1ST_READ.BIN`: `1,956,804` bytes · SHA-256: `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`
 
-Any other revision is reported as unrecognised. It may still load, but no trace, no
-translation and no verified badge are claimed for it. `--verify-disc` prints the identity
-of the copy you have.
+A plain ISO9660 `.iso` is read by the same dynamic geometry detector (`2048`/`2336`/`2352` bytes/sector) but has not been tested end to end; `.chd` and `.gdi` are not supported yet.
+
+Keep your disc image after setup: Curvafaro reads game assets directly from it at runtime and never copies or distributes game files or BIOS. Any other revision is reported as unrecognised (`--verify-disc` prints the exact SHA-256 of your `1ST_READ.BIN`).
 
 ## Quick start (after the first race passes)
 
@@ -205,13 +209,17 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (anteprima Windows)
+## RecompLauncher Easy Setup (anteprima Windows 0.1.0)
 
-Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk).
+Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Per la prova locale su Windows x64, prepara uno ZIP portatile da un checkout
-senza moduli di gioco generati, usando `tools/package-recomplauncher.ps1 -Out <nuovo-zip>`.
+senza moduli di gioco generati, usando `tools/package-recomplauncher.ps1 -Out dist\curvafaro-0.1.0-windows-x64.zip`.
 Estrai lo ZIP, poi in RecompLauncher usa **Developer tools → Add a build**
-sulla cartella estratta. Scegli la tua immagine Dreamcast europea `.nrg`.
+sulla cartella estratta (oppure installa la release direttamente da RecompLauncher).
+Scegli una delle due immagini Dreamcast europee verificate:
+- **`Sega GT.nrg`** (CRC32 `d362ad72`, SHA-256 `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`, `1ST_READ.BIN` SHA-256 `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`), oppure
+- **`Sega GT (Europe)[DCP].cdi`** (CRC32 `93455a1d`, SHA-256 `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`, `1ST_READ.BIN` SHA-256 `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`).
+
 Il setup verifica `1ST_READ.BIN`, traduce e compila con il toolchain Rust
 stabile già installato, incluso il linker Windows. Non installa Rust
 automaticamente e non richiede privilegi da amministratore.
@@ -315,8 +323,8 @@ flow is adapted, not assumed.
 - GPU acceleration and original 3D gameplay are not verified.
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
-- One revision is verified; `.iso` is untested; all other disc formats are unsupported.
-- Host audio output and VMU saves are not implemented or not verified.
+- Two European PAL 1.000 copies are verified (`.nrg` and `Sega GT (Europe)[DCP].cdi`); plain `.iso` is untested; `.chd`/`.gdi` are unsupported.
+- Host audio output is not implemented or not verified yet; Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
 - The launcher integration is prepared but unproven until the checklist above passes.
 
 ## Pubblicazione

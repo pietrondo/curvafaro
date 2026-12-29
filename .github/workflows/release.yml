@@ -1,0 +1,236 @@
+name: Build & Release (Windows x64 + Linux x86-64)
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (without leading v, e.g. 0.1.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (full history for release audit)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python for RecompLauncher schema check
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema validator
+        run: python -m pip install --upgrade pip jsonschema
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref }}" -like "refs/tags/v*") {
+            "${{ github.ref_name }}"
+          } elseif ("${{ inputs.version }}" -ne "") {
+            "v${{ inputs.version }}"
+          } else {
+            "v0.1.0-ci"
+          }
+          $version = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "archive=curvafaro-$version-windows-x64.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run Rust unit tests (diag, segagt bootstrap, curvafaro-launcher)
+        shell: pwsh
+        run: |
+          cargo test --bin diag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --bin segagt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build bootstrap segagt and run release audit
+        shell: pwsh
+        run: |
+          cargo build --release --bin segagt --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release\segagt.exe --audit-release .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable RecompLauncher Windows x64 ZIP
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD "dist/${{ steps.meta.outputs.archive }}"
+          powershell -ExecutionPolicy Bypass -File tools/package-recomplauncher.ps1 -Out $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate recomplauncher.json and ZIP against official schema
+        shell: pwsh
+        run: |
+          $schema = Join-Path $env:RUNNER_TEMP "recomplauncher.schema.json"
+          Invoke-WebRequest -Uri "https://recomplauncher.com/schema/recomplauncher.json" -OutFile $schema
+          $archive = Join-Path $PWD "dist/${{ steps.meta.outputs.archive }}"
+          python tools/check-recomplauncher.py --schema $schema --archive $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          "$hash  ${{ steps.meta.outputs.archive }}" | Out-File -Encoding ascii -FilePath "$archive.sha256"
+          Write-Output "SHA-256: $hash"
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: curvafaro-windows-x64
+          path: |
+            dist/${{ steps.meta.outputs.archive }}
+            dist/${{ steps.meta.outputs.archive }}.sha256
+
+  linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for release audit)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux GUI/windowing build dependencies (eframe + rfd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libwayland-dev \
+            libx11-dev \
+            libgl-dev
+
+      - name: Set up stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python for RecompLauncher schema check
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema validator
+        run: python -m pip install --upgrade pip jsonschema
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            TAG="v${{ inputs.version }}"
+          else
+            TAG="v0.1.0-ci"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "archive=curvafaro-${VERSION}-linux-x86_64.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Run Rust unit tests (diag, segagt bootstrap, curvafaro-launcher)
+        run: |
+          cargo test --bin diag
+          cargo test --bin segagt
+          cargo test --manifest-path crates/curvafaro-launcher/Cargo.toml --locked
+
+      - name: Build bootstrap segagt and run release audit
+        run: |
+          cargo build --release --bin segagt --locked
+          ./target/release/segagt --audit-release .
+
+      - name: Package portable RecompLauncher Linux x86-64 tarball
+        run: |
+          sh tools/package-recomplauncher.sh "dist/${{ steps.meta.outputs.archive }}"
+
+      - name: Validate recomplauncher.json and tarball against official schema
+        run: |
+          SCHEMA="${RUNNER_TEMP}/recomplauncher.schema.json"
+          curl -fsSL "https://recomplauncher.com/schema/recomplauncher.json" -o "$SCHEMA"
+          ARCHIVE="dist/${{ steps.meta.outputs.archive }}"
+          python tools/check-recomplauncher.py --schema "$SCHEMA" --archive "$ARCHIVE"
+          (cd dist && sha256sum "${{ steps.meta.outputs.archive }}" > "${{ steps.meta.outputs.archive }}.sha256")
+          cat "${ARCHIVE}.sha256"
+
+      - name: Upload Linux x86-64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: curvafaro-linux-x86_64
+          path: |
+            dist/${{ steps.meta.outputs.archive }}
+            dist/${{ steps.meta.outputs.archive }}.sha256
+
+  publish:
+    needs: [windows-x64, linux-x86_64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows and Linux release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          NOTES="${RUNNER_TEMP}/release-notes.md"
+          printf '%s\n' \
+            "## Curvafaro ${TAG} (Windows x64 + Linux x86-64 — RecompLauncher Preview)" \
+            "" \
+            "Portable RecompLauncher packages for **Curvafaro**, an unofficial static SH-4 to Rust recompilation of *Sega GT* (Dreamcast PAL EU 1.000)." \
+            "" \
+            "### Required files (bring your own copy — no SEGA assets or BIOS included)" \
+            "" \
+            "Two verified European copies of *Sega GT* (identical SH-4 code) are supported:" \
+            "" \
+            '1. **Option 1 (`.nrg`) — `Sega GT.nrg`** (`sega-gt-eu-1.000`)' \
+            '   - Size: `809,581,636` bytes | CRC32: `d362ad72`' \
+            '   - Disc SHA-256: `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`' \
+            '   - `1ST_READ.BIN` SHA-256: `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`' \
+            '2. **Option 2 (`.cdi`) — `Sega GT (Europe)[DCP].cdi`** (`sega-gt-eu-1.000-cdi-dcp`)' \
+            '   - Size: `798,970,711` bytes | CRC32: `93455a1d`' \
+            '   - Disc SHA-256: `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`' \
+            '   - `1ST_READ.BIN` SHA-256: `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`' \
+            "" \
+            'Keep your disc image after setup: Curvafaro reads assets directly from your disc at runtime. Local native AOT compilation during Easy Setup requires stable Rust (`cargo`) and your platform C/C++ linker.' \
+            "" \
+            "### Platforms" \
+            "- **Windows x64** (\`curvafaro-${VERSION}-windows-x64.zip\`): native launcher GUI + Win32 game window + local AOT build." \
+            "- **Linux x86-64** (\`curvafaro-${VERSION}-linux-x86_64.tar.gz\`): native launcher GUI + CLI/AOT runtime (interactive Linux game window is pending \`wgpu\`/\`winit\` integration)." \
+            "" \
+            "### Highlights" \
+            '- Dual `.nrg` and `.cdi` support (dynamic 2048/2336/2352-byte ISO9660 geometry + DiscJuggler CDI TOC parser)' \
+            '- Official `recomplauncher.json` schema-validated manifest + in-launcher Required Files & Hashes guide (EN/IT)' \
+            '- Authentic 640x480 3D car preview (`PEUGEOT 206 XS`) and 3D `DEEP ROCK ROAD` race track rendering (`bad=0`)' \
+            '- O(1) direct-mapped P1 AOT dispatch table and expanded SH-4 FPU/opcode coverage' \
+            "" \
+            'See `CHANGELOG.md` for full technical details.' \
+            > "$NOTES"
+          ARGS=(release create "$TAG" release-assets/* --title "Curvafaro ${TAG}" --notes-file "$NOTES")
+          if [[ "$VERSION" == *-* ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh "${ARGS[@]}"

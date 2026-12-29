@@ -2,7 +2,9 @@
 # Ogni altro file e' vietato: dump, BIOS, asset SEGA, remake Godot e codice
 # generato dal gioco (src/gen/) non devono mai comparire qui ne' nella storia.
 .betterleaks.toml
+.codegraph/.gitignore
 .github/workflows/betterleaks.yml
+.github/workflows/release.yml
 .gitignore
 .pre-commit-config.yaml
 .recomp.json
@@ -17,6 +19,7 @@ README.md
 RELEASE-ALLOWLIST.txt
 TODO.md
 assets/branding/curvafaro.png
+assets/playable-preview-status.svg
 assets/progress.svg
 build.rs
 crates/curvafaro-launcher/Cargo.lock
@@ -26,6 +29,7 @@ crates/curvafaro-launcher/src/gui.rs
 crates/curvafaro-launcher/src/i18n.rs
 crates/curvafaro-launcher/src/main.rs
 crates/curvafaro-launcher/src/runner.rs
+docs/dreamcast-recomp-reference.md
 docs/pvr2-renderer.md
 docs/runtime-performance.md
 docs/tool-ecosystem.md
@@ -48,6 +52,7 @@ src/dc/mem.rs
 src/dc/mod.rs
 src/dc/pvr2.rs
 src/dc/pvr2_ta.rs
+src/dc/vmu.rs
 src/disc.rs
 src/drive.rs
 src/font.rs
@@ -73,6 +78,7 @@ tools/betterleaks.ps1
 tools/check-recomplauncher.py
 tools/icon.png
 tools/package-recomplauncher.ps1
+tools/package-recomplauncher.sh
 tools/package-release.ps1
 tools/package-release.sh
 tools/segagt.desktop

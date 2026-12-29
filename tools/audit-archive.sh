@@ -1,18 +1,26 @@
 #!/bin/sh
 # Controlla un archivio di release contro RELEASE-ALLOWLIST.txt.
-# Uso: tools/audit-archive.sh <archivio.zip|tar.gz|tgz>
+# Uso: tools/audit-archive.sh [--allow-bootstrap] <archivio.zip|tar.gz|tgz>
 set -eu
-archive=${1:?uso: audit-archive.sh <archivio>}
+allow_bootstrap=0
+if [ "${1:-}" = "--allow-bootstrap" ]; then
+  allow_bootstrap=1
+  shift
+fi
+archive=${1:?uso: audit-archive.sh [--allow-bootstrap] <archivio>}
 root=$(cd "$(dirname "$0")/.." && pwd)
 allow=$(mktemp)
 list=$(mktemp)
 trap 'rm -f "$allow" "$list"' EXIT
 
-grep -v '^[[:space:]]*#' "$root/RELEASE-ALLOWLIST.txt" | grep -v '^[[:space:]]*$' | sed 's|\\|/|g' | sort -u > "$allow"
+grep -v '^[[:space:]]*#' "$root/RELEASE-ALLOWLIST.txt" | grep -v '^[[:space:]]*$' | tr -d '\r' | sed 's|\\|/|g' | sort -u > "$allow"
+if [ "$allow_bootstrap" -eq 1 ]; then
+  printf 'curvafaro-launcher\ncurvafaro-launcher.exe\n' >> "$allow"
+fi
 
 case "$archive" in
   *.zip) unzip -Z1 "$archive" > "$list" ;;
-  *)     tar -tf "$archive" > "$list" ;;
+  *)     tar -tf "$archive" | sed 's|^\./||' > "$list" ;;
 esac
 
 bad=0

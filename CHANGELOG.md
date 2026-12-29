@@ -5,6 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-29
+
+First RecompLauncher-ready Windows x64 & Linux x86-64 development preview (`curvafaro-0.1.0-windows-x64.zip`, `curvafaro-0.1.0-linux-x86_64.tar.gz`) with dual verified European disc support (`.nrg` and `.cdi`), persistent 128 KB Dreamcast VMU saves (`{data}/saves/vmu_a1.bin`), authentic 3D car & `DEEP ROCK ROAD` track rendering, O(1) native AOT dispatch, and copyable in-launcher logs.
+
+### Added (2026-12-29)
+- **Dual verified European disc support (`.nrg` + `.cdi`) & RecompLauncher `0.1.0` standards**:
+  - Dynamic ISO9660 sector geometry detection (2048/2336/2352-byte `.nrg`, `.cdi`, `.iso`) and DiscJuggler CDI v2.0/v3.0/v3.5 TOC parser in `src/disc.rs`.
+  - Added second verified European copy `Sega GT (Europe)[DCP].cdi` (`sega-gt-eu-1.000-cdi-dcp`, size `798,970,711`, CRC32 `93455a1d`, file SHA-256 `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`, `1ST_READ.BIN` SHA-256 `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`) alongside `Sega GT.nrg` (`sega-gt-eu-1.000`, size `809,581,636`, CRC32 `d362ad72`, file SHA-256 `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`, `1ST_READ.BIN` SHA-256 `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`). Both copies have 100% identical SH-4 code and share the canonical `functions.extra` manifest key.
+  - Updated `recomplauncher.json` (`formats: ["nrg", "cdi"]`, dual `dumps` entries, Windows + Linux programs, full required-file/hash description), `.github/workflows/release.yml` (CI + automated Windows x64 and Linux x86-64 tag releases), `tools/package-recomplauncher.sh`, and `crates/curvafaro-launcher` GUI (in-app "Required files" card with both options & hashes, `.nrg`/`.cdi`/`.iso` picker & auto-detection, selectable Activity log + one-click Copy log button).
+- **Persistent 128 KB Dreamcast VMU saves (`src/dc/vmu.rs`)**:
+  - Implemented Maple Port A slot 1 Visual Memory Unit (`MFID_1_Storage | MFID_2_LCD | MFID_3_Clock`, `GET_DEVICE_INFO`, `GET_MEDIA_INFO`, `BLOCK_READ`, 4-phase `BLOCK_WRITE`, `GET_LAST_ERROR`) with a standard formatted 200-free-block Dreamcast FAT filesystem persisted atomically to `{data}/saves/vmu_a1.bin` (`RECOMPLAUNCHER_DATA/saves/vmu_a1.bin`).
+  - Updated Maple DMA routing in `src/dc/mem.rs` to advertise VMU subdevice 1 (`0x21`) on Port A and return `0xFFFF_FFFF` for unconnected ports/slots.
+- **O(1) AOT dispatch table, coarse module packing, and expanded SH-4 AOT coverage**:
+  - Replaced `O(log N)` dispatch with a direct-mapped `OnceLock` P1 lookup table (`0x8C00_0000..0x8C20_0000`) plus binary-search fallback; packed generated modules to 25,000 lines (`4,380 → 324` files) and raised default `--prepare --max` from `4000` to `20000` (`6,905` functions).
+  - Emitted all remaining SH-4 opcodes observed in the 10.5B boot-to-3D-race audit (`Fipr`, `Ftrv`, `Frchg`, `Fschg`, `Fpchg`, `XorImm`, `Xtrct`, `Movca`, `MovBStoreDec`, `MovWStoreDec`, `Sett`, `Clrt`, `DmuluL`, `DmulsL`, plus `FcmpEq`/context-switch opcodes) and added verified PAL P1 entries (including CRI Sofdec worker thread `0x8c164a38` and RTOS IRQ preemption trampoline `0x8c171f10`) to `functions.extra`.
+  - Added `--press` and `--snap` scripted input/capture flags to `segagt --boot`.
+
+### Fixed (2026-12-29)
+- **Triple SH-4 3D FPU bug + PVR2 TA framing & empty-EOL (`95f0e10`)**:
+  - Fixed `0x__FD` decode collision in `src/sh4/decode.rs` where `Op::Fsca` swallowed `Fschg`, `Frchg`, `Fpchg`, and `Ftrv`; implemented `FRCHG`/`FSCHG`/`FPCHG`, fixed `FIPR` vector indices and `FTRV` alternate-bank `XMTRX`, and fixed `aot_fsca` register masking (`n & 0xE`) in `src/dc/fpu.rs`.
+  - Fixed 32B/64B polygon header framing and empty-EOL Store Queue residue handling in `src/dc/mem.rs` and `src/dc/pvr2_ta.rs` (matching Flycast `ta.cpp`).
+  - Unblocked authentic 640×480 3D car preview (`PEUGEOT 206 XS`, `tris=2207, bad=0`), rotating 3D `DEEP ROCK ROAD` course diorama (`tris=2251, bad=0`), and **3D `DEEP ROCK ROAD` in-race track** (`polys=1311, tris=7023, textures=71, bad=0`).
+- **Release audit cleanliness**:
+  - Skipped local indexing folders (`.codegraph`, `graphify-out`) in `collect_files` and aligned `RELEASE-ALLOWLIST.txt` so `segagt --audit-release .` passes cleanly (`77` allowed files, 0 issues).
+
 ## [0.0.1] - 2026-12-28
 
 First public development preview of Curvafaro (not yet playable to a 3D race).

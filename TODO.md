@@ -34,5 +34,6 @@ This file summarizes the current state and remaining milestones.
 - [ ] `pietr-uuew.8` — **F9 In-game Settings Overlay & Launcher Configurator** (`settings.toml` + `recomplauncher.json`): F9 opens graphics/resolution/upscaling (DLSS/FSR/NIS), Audio, Controls and misc options; keyboard rebinding, native Windows XInput support (sticks/triggers/deadzone), audio volume/latency, resolution/fullscreen/aspect ratio, and renderer/backend selection.
 - [ ] Regenerate `src/gen/` via `--prepare` and verify full native x86-64 AOT `segagt` boot + performance through `MODE SELECT` and race.
 - [ ] Hook up host audio output from AICA wave memory / DSP (and fix remaining ARM7 instruction gaps).
-- [ ] Implement VMU save persistence under `RECOMPLAUNCHER_DATA`.
-- [ ] Complete RecompLauncher clean-PC packaging checklist (Windows + Linux) and pass `--audit-release`.
+- [x] **Persistent 128 KB Dreamcast VMU saves (`src/dc/vmu.rs`, 2026-12-29)**: Maple Port A slot 1 VMU (`vmu_a1.bin` under `RECOMPLAUNCHER_DATA/saves/`) with formatted 200-free-block FAT and atomic save persistence.
+- [x] **Dual-disc `.nrg` + `.cdi` (`Sega GT (Europe)[DCP].cdi`) & RecompLauncher `0.1.0` CI/Release (2026-12-29)**: dynamic ISO9660 geometry + DiscJuggler CDI TOC parser, dual verified hashes in launcher UI & `recomplauncher.json`, copyable Activity log, and GitHub Actions Windows x64 + Linux x86-64 release workflow.
+- [ ] Complete RecompLauncher clean-PC packaging verification on Windows + Linux.
