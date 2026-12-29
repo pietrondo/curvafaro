@@ -236,6 +236,7 @@ impl Game {
         let program_sha256 = crate::sha256::sha256(&data);
 
         let mut cpu = dc::Cpu::new();
+        cpu.mem.vmu.attach_file(dc::vmu::default_vmu_path());
         // il Dreamcast carica il binario a 0x8C010000
         let base = 0x0001_0000usize;
         cpu.mem.ram[base..base + data.len()].copy_from_slice(&data);

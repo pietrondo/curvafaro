@@ -37,6 +37,49 @@ fn video_evidence(
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptInput {
+    pub at: u64,
+    pub duration: u64,
+    pub buttons: u16,
+    pub rtrig: u8,
+    pub ltrig: u8,
+}
+
+pub fn parse_press_spec(spec: &str) -> Option<ScriptInput> {
+    let mut parts = spec.splitn(3, ':');
+    let at: u64 = parts.next()?.parse().ok()?;
+    let name = parts.next()?.to_ascii_lowercase();
+    let duration: u64 = match parts.next() {
+        Some(d) => d.parse().ok()?,
+        None => 15_000_000,
+    };
+    let (buttons, rtrig, ltrig) = match name.as_str() {
+        "b" => (0x0002, 0, 0),
+        "a" => (0x0004, 0, 0),
+        "start" => (0x0008, 0, 0),
+        "up" => (0x0010, 0, 0),
+        "down" => (0x0020, 0, 0),
+        "left" => (0x0040, 0, 0),
+        "right" => (0x0080, 0, 0),
+        "y" => (0x0200, 0, 0),
+        "x" => (0x0400, 0, 0),
+        "gas" | "rtrig" => (0, 255, 0),
+        "brake" | "ltrig" => (0, 0, 255),
+        _ => return None,
+    };
+    Some(ScriptInput { at, duration, buttons, rtrig, ltrig })
+}
+
+pub fn parse_snap_spec(spec: &str) -> Option<(u64, String)> {
+    let (at_s, path) = spec.split_once(':')?;
+    let at: u64 = at_s.parse().ok()?;
+    if path.is_empty() {
+        return None;
+    }
+    Some((at, path.to_string()))
+}
+
 /// Avvio diagnostico: esegue e stampa tutto quello che serve sapere.
 pub fn diagnostic(
     disc_path: &str,
@@ -49,6 +92,39 @@ pub fn diagnostic(
     start: bool,
     buttons: u16,
     start_after: &[u64],
+    frame_path: Option<&str>,
+) {
+    diagnostic_scripted(
+        disc_path,
+        max_steps,
+        watch,
+        dump,
+        native,
+        hw,
+        bp,
+        start,
+        buttons,
+        start_after,
+        &[],
+        &[],
+        frame_path,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn diagnostic_scripted(
+    disc_path: &str,
+    max_steps: u64,
+    watch: Option<u32>,
+    dump: Option<(u32, u32)>,
+    native: bool,
+    hw: bool,
+    bp: Option<u32>,
+    start: bool,
+    buttons: u16,
+    start_after: &[u64],
+    presses: &[ScriptInput],
+    snaps: &[(u64, String)],
     frame_path: Option<&str>,
 ) {
     if let Ok(program) = verify::load(disc_path) {
@@ -78,25 +154,81 @@ pub fn diagnostic(
             game.run(chunk);
         }
     };
-    if !start_after.is_empty() {
-        let mut sorted = start_after.to_vec();
-        sorted.sort_unstable();
+    let mut all_presses = presses.to_vec();
+    for &at in start_after {
+        all_presses.push(ScriptInput {
+            at,
+            duration: 15_000_000,
+            buttons: 0x0008,
+            rtrig: 0,
+            ltrig: 0,
+        });
+    }
+    if !all_presses.is_empty() || !snaps.is_empty() {
+        #[derive(Clone)]
+        enum Ev {
+            Down(u16, u8, u8),
+            Up(u16, u8, u8),
+            Snap(String),
+        }
+        let mut timeline: Vec<(u64, u8, Ev)> = Vec::new();
+        for p in &all_presses {
+            let start_at = p.at.min(max_steps);
+            let end_at = p.at.saturating_add(p.duration).min(max_steps);
+            timeline.push((start_at, 0, Ev::Down(p.buttons, p.rtrig, p.ltrig)));
+            timeline.push((end_at, 1, Ev::Up(p.buttons, p.rtrig, p.ltrig)));
+        }
+        for (at, path) in snaps {
+            timeline.push(((*at).min(max_steps), 2, Ev::Snap(path.clone())));
+        }
+        timeline.sort_by_key(|(at, ord, _)| (*at, *ord));
         let mut done = 0u64;
-        for at in sorted {
-            if g.stopped.is_some() || done >= max_steps {
+        for (at, _, ev) in timeline {
+            if g.stopped.is_some() || (done >= max_steps && at > done) {
                 break;
             }
-            let target = at.min(max_steps);
-            if target > done {
-                run_chunk(&mut g, target - done);
-                done = target;
+            if at > done {
+                run_chunk(&mut g, at - done);
+                done = at;
             }
-            if done < max_steps && g.stopped.is_none() {
-                let pulse = 15_000_000u64.min(max_steps - done);
-                g.cpu.mem.pad.buttons |= 0x08;
-                run_chunk(&mut g, pulse);
-                g.cpu.mem.pad.buttons &= !0x08;
-                done += pulse;
+            if g.stopped.is_some() {
+                break;
+            }
+            match ev {
+                Ev::Down(btns, rt, lt) => {
+                    g.cpu.mem.pad.buttons |= btns;
+                    if rt > 0 {
+                        g.cpu.mem.pad.right_trigger = rt;
+                    }
+                    if lt > 0 {
+                        g.cpu.mem.pad.left_trigger = lt;
+                    }
+                }
+                Ev::Up(btns, rt, lt) => {
+                    g.cpu.mem.pad.buttons &= !btns;
+                    if rt > 0 {
+                        g.cpu.mem.pad.right_trigger = 0;
+                    }
+                    if lt > 0 {
+                        g.cpu.mem.pad.left_trigger = 0;
+                    }
+                }
+                Ev::Snap(path) => {
+                    let rs = g.cpu.mem.last_render_stats;
+                    match &g.frame {
+                        Some(f) => {
+                            let _ = crate::png::save(&path, f.width, f.height, &f.pixels);
+                            println!(
+                                "[snap @{done}] {path} ({}x{}) native_blocks={} render={} polys={} tris={} tex={} bad={} gdrom={}",
+                                f.width, f.height, g.native_blocks, g.cpu.mem.render_count, rs.polys, rs.tris, rs.textures, rs.bad_params, g.bios.gdrom_reads
+                            );
+                        }
+                        None => println!(
+                            "[snap @{done}] {path} (no frame) native_blocks={} render={} gdrom={}",
+                            g.native_blocks, g.cpu.mem.render_count, g.bios.gdrom_reads
+                        ),
+                    }
+                }
             }
         }
         if done < max_steps && g.stopped.is_none() {
@@ -109,7 +241,7 @@ pub fn diagnostic(
         println!("{line}");
     }
     println!(
-        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={}",
+        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={} vmu_r={} vmu_w={}",
         g.bios.gdrom_reads,
         g.bios.gdrom_sectors,
         g.bios.gdrom_cmd_counts,
@@ -117,6 +249,8 @@ pub fn diagnostic(
         g.cpu.mem.aica_irq_count,
         g.cpu.mem.istext,
         g.cpu.mem.maple_dma_count,
+        g.cpu.mem.vmu.reads,
+        g.cpu.mem.vmu.writes,
     );
     match (frame_path, &g.frame) {
         (Some(path), Some(f)) => match crate::png::save(path, f.width, f.height, &f.pixels) {

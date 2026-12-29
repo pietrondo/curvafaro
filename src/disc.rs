@@ -20,6 +20,9 @@ pub const BASE_LBA: u32 = 205_023;
 
 pub struct Disc {
     file: File,
+    sector_size: u64,
+    base_data_off: u64,
+    base_lba: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -45,13 +48,105 @@ pub struct DiscToc {
 
 impl Disc {
     pub fn open(path: &str) -> std::io::Result<Disc> {
-        let file = File::open(path)?;
-        Ok(Disc { file })
+        let mut file = File::open(path)?;
+        let (sector_size, base_data_off, base_lba) = Self::detect_geometry(&mut file);
+        Ok(Disc {
+            file,
+            sector_size,
+            base_data_off,
+            base_lba,
+        })
+    }
+
+    fn detect_geometry(file: &mut File) -> (u64, u64, u32) {
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        // Fast path: known European Sega GT NRG layout (2336-byte sectors, 8-byte subheader).
+        for lba in 205_008..205_040u32 {
+            let rel = lba as i64 - BASE_LBA as i64;
+            let off = (BASE_OFF as i64 + rel * SECTOR_SIZE as i64 + DATA_OFFSET as i64).max(0) as u64;
+            if off + 7 <= file_len && file.seek(SeekFrom::Start(off)).is_ok() {
+                let mut sig = [0u8; 7];
+                if file.read_exact(&mut sig).is_ok() && &sig == b"\x01CD001\x01" {
+                    return (SECTOR_SIZE, BASE_OFF + DATA_OFFSET, BASE_LBA);
+                }
+            }
+        }
+        // General path: scan image for ISO9660 Primary Volume Descriptor ("\x01CD001\x01"),
+        // supporting DiscJuggler (.cdi), Nero (.nrg), and plain 2048-byte (.iso) images.
+        if let Some(found) = Self::scan_iso_geometry(file, file_len) {
+            return found;
+        }
+        (SECTOR_SIZE, BASE_OFF + DATA_OFFSET, BASE_LBA)
+    }
+
+    fn scan_iso_geometry(file: &mut File, file_len: u64) -> Option<(u64, u64, u32)> {
+        const SIG: &[u8; 7] = b"\x01CD001\x01";
+        const CHUNK: usize = 4 * 1024 * 1024;
+        if file_len < DATA_SIZE as u64 {
+            return None;
+        }
+        let mut buf = vec![0u8; CHUNK + SIG.len()];
+        let mut pos = 0u64;
+        let mut pvd_off = None;
+        while pos < file_len && pvd_off.is_none() {
+            file.seek(SeekFrom::Start(pos)).ok()?;
+            let to_read = (file_len - pos).min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..to_read]).ok()?;
+            if let Some(idx) = buf[..to_read].windows(SIG.len()).position(|w| w == SIG) {
+                let candidate = pos + idx as u64;
+                if candidate + DATA_SIZE as u64 <= file_len {
+                    pvd_off = Some(candidate);
+                    break;
+                }
+            }
+            if to_read <= SIG.len() {
+                break;
+            }
+            pos += (to_read - SIG.len() + 1) as u64;
+        }
+        let pvd_off = pvd_off?;
+        let mut pvd = [0u8; DATA_SIZE];
+        file.seek(SeekFrom::Start(pvd_off)).ok()?;
+        file.read_exact(&mut pvd).ok()?;
+        let root_lba = Self::le32(&pvd, 156 + 2);
+
+        // Detect sector stride from the subsequent ISO9660 volume descriptor (terminator/SVD).
+        let mut sec_sz = 2048u64;
+        for cand in [2048u64, 2336, 2352] {
+            if pvd_off + cand + 6 <= file_len && file.seek(SeekFrom::Start(pvd_off + cand + 1)).is_ok() {
+                let mut next_sig = [0u8; 5];
+                if file.read_exact(&mut next_sig).is_ok() && &next_sig == b"CD001" {
+                    sec_sz = cand;
+                    break;
+                }
+            }
+        }
+        // Locate the root directory's "." entry (name [0x00]) to derive the exact PVD LBA.
+        let mut pvd_lba = 16u32;
+        for delta in 1..64u32 {
+            let off = pvd_off + delta as u64 * sec_sz;
+            if off + 64 > file_len {
+                break;
+            }
+            let mut dir_head = [0u8; 64];
+            if file.seek(SeekFrom::Start(off)).is_ok() && file.read_exact(&mut dir_head).is_ok() {
+                if dir_head[0] >= 34
+                    && dir_head[32] == 1
+                    && dir_head[33] == 0
+                    && Self::le32(&dir_head, 2) == root_lba
+                    && root_lba >= delta
+                {
+                    pvd_lba = root_lba - delta;
+                    break;
+                }
+            }
+        }
+        Some((sec_sz, pvd_off, pvd_lba))
     }
 
     fn offset_of(&self, lba: u32) -> u64 {
-        let rel = lba as i64 - BASE_LBA as i64;
-        (BASE_OFF as i64 + rel * SECTOR_SIZE as i64 + DATA_OFFSET as i64).max(0) as u64
+        let rel = lba as i64 - self.base_lba as i64;
+        (self.base_data_off as i64 + rel * self.sector_size as i64).max(0) as u64
     }
 
     /// Legge `size` byte a partire dal settore `lba`.
@@ -75,7 +170,7 @@ impl Disc {
         })?;
         if sectors != 0 {
             let last_sector_offset = (sectors as u64 - 1)
-                .checked_mul(SECTOR_SIZE)
+                .checked_mul(self.sector_size)
                 .and_then(|span| self.offset_of(lba).checked_add(span))
                 .and_then(|offset| offset.checked_add(DATA_SIZE as u64))
                 .ok_or_else(|| {
@@ -94,7 +189,7 @@ impl Disc {
         let mut out = Vec::with_capacity(capacity);
         for i in 0..sectors {
             self.file.seek(SeekFrom::Start(
-                self.offset_of(lba) + i as u64 * SECTOR_SIZE,
+                self.offset_of(lba) + i as u64 * self.sector_size,
             ))?;
             let mut buf = vec![0u8; DATA_SIZE];
             self.file.read_exact(&mut buf)?;
@@ -111,8 +206,17 @@ impl Disc {
 
     /// Trova il descrittore di volume primario e ne restituisce i byte.
     pub fn primary_volume_descriptor(&mut self) -> std::io::Result<Vec<u8>> {
-        for lba in 205_008..205_040u32 {
-            let sector = self.read_sector(lba)?;
+        if let Ok(sector) = self.read_sector(self.base_lba) {
+            if sector[0] == 1 && &sector[1..6] == b"CD001" {
+                return Ok(sector);
+            }
+        }
+        let start = self.base_lba.saturating_sub(16);
+        let end = self.base_lba.saturating_add(32);
+        for lba in start..end {
+            let Ok(sector) = self.read_sector(lba) else {
+                continue;
+            };
             if sector[0] == 1 && &sector[1..6] == b"CD001" {
                 return Ok(sector);
             }
@@ -228,10 +332,13 @@ impl Disc {
             .cloned()
     }
 
-    /// Reads the disc's Table of Contents from NRG footer chunks (`DAOI`/`ETNF`).
-    /// Falls back to a single data track when the image has no NRG footer.
+    /// Reads the disc's Table of Contents from NRG (`DAOI`/`ETNF`) or DiscJuggler CDI
+    /// v2.0/v3.0/v3.5 footers. Falls back to a single data track otherwise.
     pub fn toc(&mut self) -> DiscToc {
         if let Some(parsed) = self.parse_nrg_toc() {
+            return parsed;
+        }
+        if let Some(parsed) = self.parse_cdi_toc() {
             return parsed;
         }
         DiscToc {
@@ -242,6 +349,123 @@ impl Disc {
             }],
             leadout_fad: 356_640,
         }
+    }
+
+    fn parse_cdi_toc(&mut self) -> Option<DiscToc> {
+        let file_len = self.file.seek(SeekFrom::End(0)).ok()?;
+        if file_len < 16 {
+            return None;
+        }
+        self.file.seek(SeekFrom::Start(file_len - 8)).ok()?;
+        let mut tail = [0u8; 8];
+        self.file.read_exact(&mut tail).ok()?;
+        let ver = u32::from_le_bytes(tail[0..4].try_into().ok()?);
+        let hdr_val = u32::from_le_bytes(tail[4..8].try_into().ok()?) as u64;
+        if !matches!(ver, 0x8000_0004 | 0x8000_0005 | 0x8000_0006) {
+            return None;
+        }
+        let hdr_pos = if ver == 0x8000_0006 {
+            file_len.checked_sub(hdr_val)?
+        } else {
+            hdr_val
+        };
+        if hdr_pos >= file_len.saturating_sub(8) {
+            return None;
+        }
+        let hdr_len = (file_len - 8 - hdr_pos) as usize;
+        if hdr_len > 2 * 1024 * 1024 {
+            return None;
+        }
+        self.file.seek(SeekFrom::Start(hdr_pos)).ok()?;
+        let mut buf = vec![0u8; hdr_len];
+        self.file.read_exact(&mut buf).ok()?;
+
+        let mut pos = 0usize;
+        let read_u16 = |buf: &[u8], p: &mut usize| -> Option<u16> {
+            let v = u16::from_le_bytes(buf.get(*p..*p + 2)?.try_into().ok()?);
+            *p += 2;
+            Some(v)
+        };
+        let read_u32 = |buf: &[u8], p: &mut usize| -> Option<u32> {
+            let v = u32::from_le_bytes(buf.get(*p..*p + 4)?.try_into().ok()?);
+            *p += 4;
+            Some(v)
+        };
+        let skip = |buf: &[u8], p: &mut usize, n: usize| -> Option<()> {
+            let next = p.checked_add(n)?;
+            if next > buf.len() {
+                return None;
+            }
+            *p = next;
+            Some(())
+        };
+
+        let sessions = read_u16(&buf, &mut pos)? as usize;
+        if sessions == 0 || sessions > 32 {
+            return None;
+        }
+        let mut tracks = Vec::new();
+        let mut leadout_fad = 0u32;
+        for _ in 0..sessions {
+            let track_count = read_u16(&buf, &mut pos)? as usize;
+            if track_count > 99 {
+                return None;
+            }
+            for _ in 0..track_count {
+                let extra_hdr = read_u32(&buf, &mut pos)?;
+                if extra_hdr != 0 {
+                    skip(&buf, &mut pos, 8)?;
+                }
+                skip(&buf, &mut pos, 24)?; // two 10-byte markers + 4-byte pad
+                let fn_len = *buf.get(pos)? as usize;
+                pos += 1;
+                skip(&buf, &mut pos, fn_len)?;
+                skip(&buf, &mut pos, 19)?;
+                let flag = read_u32(&buf, &mut pos)?;
+                if flag == 0x8000_0000 {
+                    skip(&buf, &mut pos, 8)?;
+                }
+                skip(&buf, &mut pos, 2)?;
+                let _pregap = read_u32(&buf, &mut pos)?;
+                let length = read_u32(&buf, &mut pos)?;
+                skip(&buf, &mut pos, 6)?;
+                let mode = read_u32(&buf, &mut pos)?;
+                skip(&buf, &mut pos, 12)?;
+                let start_lba = read_u32(&buf, &mut pos)?;
+                let _total_len = read_u32(&buf, &mut pos)?;
+                skip(&buf, &mut pos, 16)?;
+                let _sec_sz_idx = read_u32(&buf, &mut pos)?;
+                skip(&buf, &mut pos, 29)?;
+                if ver != 0x8000_0004 {
+                    skip(&buf, &mut pos, 5)?;
+                    let extra = read_u32(&buf, &mut pos)?;
+                    if extra == 0xFFFF_FFFF {
+                        skip(&buf, &mut pos, 78)?;
+                    }
+                }
+                let ctrl = if mode == 0 { 0 } else { 4 };
+                let start_fad = start_lba.saturating_add(150);
+                let end_fad = start_fad.saturating_add(length);
+                let number = (tracks.len() + 1) as u8;
+                tracks.push(TocTrack {
+                    number,
+                    ctrl,
+                    start_fad,
+                });
+                leadout_fad = leadout_fad.max(end_fad);
+            }
+            skip(&buf, &mut pos, 12)?;
+            if ver != 0x8000_0004 {
+                skip(&buf, &mut pos, 1)?;
+            }
+        }
+        if tracks.is_empty() {
+            return None;
+        }
+        Some(DiscToc {
+            tracks,
+            leadout_fad,
+        })
     }
 
     fn parse_nrg_toc(&mut self) -> Option<DiscToc> {
@@ -421,5 +645,62 @@ mod tests {
             (3, 4, 13400)
         );
         assert_eq!(toc.leadout_fad, 13500);
+    }
+
+    #[test]
+    fn open_detects_cdi_style_2336_sector_iso_geometry_at_arbitrary_lba() {
+        // Synthetic 2336-byte/sector image with PVD at LBA 183210, terminator at 183211,
+        // root dir at 183212, and a small 1ST_READ.BIN at 183213.
+        const SEC: usize = 2336;
+        const PVD_LBA: u32 = 183_210;
+        const ROOT_LBA: u32 = 183_212;
+        const FILE_LBA: u32 = 183_213;
+        let lead_pad = 128usize;
+        let mut img = vec![0u8; lead_pad + 4 * SEC];
+
+        // Sector 0: PVD (8-byte subheader + 2048-byte user data)
+        let pvd = &mut img[lead_pad + 8..lead_pad + 8 + 2048];
+        pvd[0] = 1;
+        pvd[1..6].copy_from_slice(b"CD001");
+        pvd[6] = 1;
+        pvd[156 + 2..156 + 6].copy_from_slice(&ROOT_LBA.to_le_bytes());
+        pvd[156 + 10..156 + 14].copy_from_slice(&2048u32.to_le_bytes());
+
+        // Sector 1: Volume Descriptor Set Terminator
+        let term = &mut img[lead_pad + SEC + 8..lead_pad + SEC + 8 + 2048];
+        term[0] = 0xFF;
+        term[1..6].copy_from_slice(b"CD001");
+        term[6] = 1;
+
+        // Sector 2: Root directory ("." entry + "1ST_READ.BIN;1")
+        let root = &mut img[lead_pad + 2 * SEC + 8..lead_pad + 2 * SEC + 8 + 2048];
+        root[0] = 34;
+        root[2..6].copy_from_slice(&ROOT_LBA.to_le_bytes());
+        root[10..14].copy_from_slice(&2048u32.to_le_bytes());
+        root[25] = 2;
+        root[32] = 1;
+        root[33] = 0;
+        let name = b"1ST_READ.BIN;1";
+        let rec_len = 34 + name.len();
+        root[34] = rec_len as u8;
+        root[34 + 2..34 + 6].copy_from_slice(&FILE_LBA.to_le_bytes());
+        root[34 + 10..34 + 14].copy_from_slice(&8u32.to_le_bytes());
+        root[34 + 32] = name.len() as u8;
+        root[34 + 33..34 + 33 + name.len()].copy_from_slice(name);
+
+        // Sector 3: file payload
+        let file = &mut img[lead_pad + 3 * SEC + 8..lead_pad + 3 * SEC + 8 + 8];
+        file.copy_from_slice(b"SEGAGTOK");
+
+        let path = std::env::temp_dir().join(format!("segagt-cdi-{}.cdi", std::process::id()));
+        std::fs::write(&path, &img).unwrap();
+        let mut disc = Disc::open(path.to_str().unwrap()).unwrap();
+        assert_eq!(disc.sector_size, SEC as u64);
+        assert_eq!(disc.base_lba, PVD_LBA);
+        let entries = disc.list().unwrap();
+        let found = disc.find(&entries, "1ST_READ.BIN").expect("1ST_READ.BIN found");
+        assert_eq!(found.lba, FILE_LBA);
+        assert_eq!(disc.read_at(found.lba, found.size as usize).unwrap(), b"SEGAGTOK");
+        let _ = std::fs::remove_file(&path);
     }
 }

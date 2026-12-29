@@ -114,6 +114,12 @@ fn emit_insn_mode(
         Op::FcmpEq => format!("crate::dc::fpu::aot_fcmp_eq(cpu, {n}, {m});"),
         Op::FcmpGt => format!("crate::dc::fpu::aot_fcmp_gt(cpu, {n}, {m});"),
         Op::FmovReg => format!("crate::dc::fpu::aot_fmov_reg(cpu, {n}, {m});"),
+        Op::MovBStoreDec => format!(
+            "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(1); cpu.mem.write8(cpu.r[{n}], cpu.r[{m}] as u8);"
+        ),
+        Op::MovWStoreDec => format!(
+            "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(2); cpu.mem.write16(cpu.r[{n}], cpu.r[{m}] as u16);"
+        ),
         Op::MovLStoreDec => format!(
             "cpu.r[{n}] = cpu.r[{n}].wrapping_sub(4); cpu.mem.write32(cpu.r[{n}], cpu.r[{m}]);"
         ),
@@ -153,6 +159,18 @@ fn emit_insn_mode(
         Op::MuluW => format!(
             "cpu.macl = (cpu.r[{n}] as u16 as u32).wrapping_mul(cpu.r[{m}] as u16 as u32);"
         ),
+        Op::DmuluL => format!(
+            "let dmulu_p = (cpu.r[{n}] as u64).wrapping_mul(cpu.r[{m}] as u64); cpu.mach = (dmulu_p >> 32) as u32; cpu.macl = dmulu_p as u32;"
+        ),
+        Op::DmulsL => format!(
+            "let dmuls_p = (cpu.r[{n}] as i32 as i64).wrapping_mul(cpu.r[{m}] as i32 as i64) as u64; cpu.mach = (dmuls_p >> 32) as u32; cpu.macl = dmuls_p as u32;"
+        ),
+        Op::Xtrct => format!(
+            "cpu.r[{n}] = (cpu.r[{m}] << 16) | (cpu.r[{n}] >> 16);"
+        ),
+        Op::Movca => format!("cpu.mem.write32(cpu.r[{n}], cpu.r[0]);"),
+        Op::Sett => "cpu.set_t(true);".to_string(),
+        Op::Clrt => "cpu.set_t(false);".to_string(),
         Op::MovLLoadPc => format!("cpu.r[{n}] = cpu.mem.read32({du:#x}u32);"),
         Op::MovWLoadPc => format!("cpu.r[{n}] = cpu.mem.read16({du:#x}u32) as i16 as i32 as u32;"),
         Op::MovA => format!("cpu.r[0] = {du:#x}u32;"),
@@ -179,6 +197,7 @@ fn emit_insn_mode(
         Op::Or => format!("cpu.r[{n}] |= cpu.r[{m}];"),
         Op::OrImm => format!("cpu.r[0] |= {du:#x}u32;"),
         Op::Xor => format!("cpu.r[{n}] ^= cpu.r[{m}];"),
+        Op::XorImm => format!("cpu.r[0] ^= {du:#x}u32;"),
         Op::Not => format!("cpu.r[{n}] = !cpu.r[{m}];"),
         Op::Neg => format!("cpu.r[{n}] = (cpu.r[{m}] as i32).wrapping_neg() as u32;"),
         Op::Tst => format!("cpu.set_t((cpu.r[{n}] & cpu.r[{m}]) == 0);"),
@@ -493,6 +512,18 @@ pub fn lookup(entries: &[(u32, u32)]) -> String {
         out.push_str(&format!("        {addr:#x} => Some(f_{function:08x}),\n"));
     }
     out.push_str("        _ => None,\n    }\n}\n");
+    out
+}
+
+/// Static slice of `(block_pc, fn_ptr)` entries used by `generated.rs` to
+/// populate an O(1) direct-mapped dispatch table once at startup.
+pub fn entries_table(entries: &[(u32, u32)]) -> String {
+    let mut out = String::new();
+    out.push_str("pub const ENTRIES: &[(u32, fn(&mut Cpu))] = &[\n");
+    for (addr, function) in entries {
+        out.push_str(&format!("    ({addr:#x}, f_{function:08x}),\n"));
+    }
+    out.push_str("];\n");
     out
 }
 
@@ -1315,5 +1346,42 @@ mod tests {
         let generated = emit_function(&function);
         assert!(generated.contains("cpu.aot_fault = Some(0x1000)"));
         assert!(!generated.contains("cpu.exec_insn"));
+    }
+
+    #[test]
+    fn entries_table_emits_const_slice_of_block_to_function_pointers() {
+        let generated = super::entries_table(&[(0x8c01_0000, 0x8c01_0000), (0x8c01_0010, 0x8c01_0000)]);
+        assert!(generated.contains("pub const ENTRIES: &[(u32, fn(&mut Cpu))] = &["));
+        assert!(generated.contains("(0x8c010000, f_8c010000),"));
+        assert!(generated.contains("(0x8c010010, f_8c010000),"));
+    }
+
+    #[test]
+    fn race_path_audit_opcodes_emit_without_aot_fault() {
+        let cases = [
+            (0xCA01u16, "cpu.r[0] ^= 0x1u32;"),
+            (0x264Du16, "cpu.r[6] = (cpu.r[4] << 16) | (cpu.r[6] >> 16);"),
+            (0x0CC3u16, "cpu.mem.write32(cpu.r[12], cpu.r[0]);"),
+            (0x2354u16, "cpu.mem.write8(cpu.r[3], cpu.r[5] as u8);"),
+            (0x2735u16, "cpu.mem.write16(cpu.r[7], cpu.r[3] as u16);"),
+            (0x0018u16, "cpu.set_t(true);"),
+            (0x3545u16, "cpu.mach = (dmulu_p >> 32) as u32;"),
+            (0x354Du16, "cpu.mach = (dmuls_p >> 32) as u32;"),
+        ];
+        for (raw, expected) in cases {
+            let mut generated = String::new();
+            let insn = crate::sh4::decode::decode(raw, 0x8c18_c410);
+            emit_insn(&insn, 0x8c18_c410, false, &mut generated);
+            assert!(
+                generated.contains(expected),
+                "raw 0x{raw:04x} ({:?}) emitted:\n{generated}",
+                insn.op
+            );
+            assert!(
+                !generated.contains("aot_fault"),
+                "raw 0x{raw:04x} ({:?}) emitted aot_fault:\n{generated}",
+                insn.op
+            );
+        }
     }
 }

@@ -10,7 +10,7 @@ use std::{
 };
 
 const RELEASE_FILES: &str = include_str!("../RELEASE-ALLOWLIST.txt");
-const MAX_FUNCTIONS: usize = 4000;
+const MAX_FUNCTIONS: usize = 20000;
 const CARGO_POLL: Duration = Duration::from_millis(250);
 const STATUS_HEARTBEAT: Duration = Duration::from_secs(20);
 
@@ -109,7 +109,7 @@ fn run_cargo(root: &Path, lang: Language) -> Result<ExitStatus, String> {
     let mut child = Command::new("cargo")
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("target"))
-        .args(["build", "--release", "--locked", "--offline"])
+        .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"])
         .spawn()
         .map_err(|error| {
             let reason = lang.text(
@@ -229,7 +229,8 @@ fn workspace() -> PathBuf {
 }
 
 fn binary(root: &Path) -> PathBuf {
-    root.join("target").join("release").join("segagt.exe")
+    let exe = if cfg!(windows) { "segagt.exe" } else { "segagt" };
+    root.join("target").join("release").join(exe)
 }
 
 fn identity(program: &crate::verify::Program, sources: &[(&str, Vec<u8>)]) -> String {
@@ -250,7 +251,7 @@ fn check_copy(disc: &str) -> Result<crate::verify::Program, String> {
     let supported = path
         .extension()
         .and_then(|value| value.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("nrg"));
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("nrg") || ext.eq_ignore_ascii_case("cdi"));
     if supported {
         if let Ok(program) = crate::verify::load(disc) {
             if program.is_known() {
@@ -258,7 +259,7 @@ fn check_copy(disc: &str) -> Result<crate::verify::Program, String> {
             }
         }
     }
-    Err("wrong-input game Choose your own verified European Sega GT .nrg disc image. GDI and CHD are not supported yet.".to_owned())
+    Err("wrong-input game Choose your own verified European Sega GT .nrg or .cdi disc image (Sega GT.nrg or Sega GT (Europe)[DCP].cdi). GDI and CHD are not supported yet.".to_owned())
 }
 
 pub fn prepare(disc: &str) -> Result<(), String> {
@@ -443,5 +444,12 @@ mod tests {
         assert!(files.contains(&"src/gen.rs"));
         assert!(files.contains(&"functions.extra"));
         assert!(!files.iter().any(|name| name.starts_with("src/gen/")));
+    }
+
+    #[test]
+    fn binary_name_matches_target_platform() {
+        let path = binary(Path::new("native-build"));
+        let expected = if cfg!(windows) { "segagt.exe" } else { "segagt" };
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(expected));
     }
 }

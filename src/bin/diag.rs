@@ -118,6 +118,7 @@ const PAL_RTE_BYTES: usize = 4;
 const PAL_VECTOR_FPU_WRAPPER: u32 = 0x8C1A_7F34;
 
 fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> Vec<u32> {
+    let canonical = verify::manifest_code_sha256(program_sha256);
     manifest
         .lines()
         .filter_map(|line| {
@@ -126,7 +127,7 @@ fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> 
             let space = fields.next()?;
             let address = fields.next()?;
             let _reason = fields.next()?;
-            if hash != program_sha256 || space != address_space {
+            if (hash != program_sha256 && hash != canonical) || space != address_space {
                 return None;
             }
             u32::from_str_radix(address.trim_start_matches("0x"), 16).ok()
@@ -692,14 +693,16 @@ fn main() {
         g.cpu.mem.aica_regs.key_ons
     );
     println!(
-        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={}",
+        "GDROM reads={} sectors={} cmds={:?} r7={:?} | aica_irq={} istext=0x{:x} maple_dma={} vmu_r={} vmu_w={}",
         g.bios.gdrom_reads,
         g.bios.gdrom_sectors,
         g.bios.gdrom_cmd_counts,
         g.bios.gdrom_r7_counts,
         g.cpu.mem.aica_irq_count,
         g.cpu.mem.istext,
-        g.cpu.mem.maple_dma_count
+        g.cpu.mem.maple_dma_count,
+        g.cpu.mem.vmu.reads,
+        g.cpu.mem.vmu.writes
     );
     println!(
         "PVR display cfg=0x{:08x} addr1=0x{:08x} size=0x{:08x}",

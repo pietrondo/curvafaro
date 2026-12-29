@@ -9,12 +9,28 @@ use crate::disc::Disc;
 use crate::game::Game;
 use crate::sha256::sha256;
 
+/// Verified SHA-256 of `1ST_READ.BIN` from the European 1.000 `.nrg` image.
+pub const PAL_NRG_SHA256: &str =
+    "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33";
+/// Verified SHA-256 of `1ST_READ.BIN` from `Sega GT (Europe)[DCP].cdi`.
+/// Identical SH-4 code to `PAL_NRG_SHA256` (differs only in the 3-byte PVD FAD literal at 0x8c1bb9c8).
+pub const PAL_CDI_DCP_SHA256: &str =
+    "f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c";
+
 /// Copie note del programma: (sha256 di 1ST_READ.BIN, revisione, byte).
-const KNOWN: &[(&str, &str, u32)] = &[(
-    "8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33",
-    "sega-gt-eu-1.000",
-    1_956_804,
-)];
+const KNOWN: &[(&str, &str, u32)] = &[
+    (PAL_NRG_SHA256, "sega-gt-eu-1.000", 1_956_804),
+    (PAL_CDI_DCP_SHA256, "sega-gt-eu-1.000-cdi-dcp", 1_956_804),
+];
+
+/// Maps code-identical verified PAL copies onto the canonical `functions.extra` manifest key.
+pub fn manifest_code_sha256(sha256: &str) -> &str {
+    if sha256 == PAL_CDI_DCP_SHA256 {
+        PAL_NRG_SHA256
+    } else {
+        sha256
+    }
+}
 
 /// Formato delle tracce: una riga di intestazione e una riga per checkpoint.
 pub const TRACE_FORMAT: &str = "segagt-trace/2";

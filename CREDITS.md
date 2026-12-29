@@ -28,9 +28,10 @@ Il runtime dell'hardware deriva da questi progetti, entrambi GPL-2.0:
   interleaving VRAM 32/64 bit (`include/dcrecomp/pvr/pvr.h`), lettura framebuffer (`src/pvr/fb.cpp`)
   e parser/rasterizer software PVR2 (`src/pvr/scene.cpp`, `src/pvr/render.cpp`).
 - Flycast (`flyinghead/flycast`) — Store Queue SH-4 (`QACR0`/`QACR1`, `PREF`), mirror RAM Area 3,
-  timer SH-4 TMU0/1/2 e convertitore PVR2 YUV420→YUV422
+  timer SH-4 TMU0/1/2, convertitore PVR2 YUV420→YUV422 e protocollo Maple VMU (`128 KB` flash)
   (`core/hw/sh4/storeq.cpp`, `core/hw/sh4/modules/ccn.cpp`, `core/hw/mem/addrspace.cpp`,
-  `core/hw/sh4/modules/tmu.cpp`, `core/hw/pvr/pvr_mem.cpp`, `core/hw/pvr/pvr_regs.h`).
+  `core/hw/sh4/modules/tmu.cpp`, `core/hw/pvr/pvr_mem.cpp`, `core/hw/pvr/pvr_regs.h`,
+  `core/hw/maple/maple_if.cpp`, `core/hw/maple/maple_devs.cpp`, `core/hw/maple/maple_devs.h`).
 - `phobos665/dream-recomp` — documentazione e convenzioni PVR2/TA/HLE (`docs/runtime-pvr.md`,
   `docs/runtime-hle.md`, `docs/runtime-aica.md`).
 - `sp00nznet/dcrecomp` — riferimento per parser dei pacchetti TA da 32/64 byte

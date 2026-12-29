@@ -385,6 +385,7 @@ fn runtime_rte_vector_function(image: &[u8]) -> Option<sh4::discover::Function> 
 
 /// Reads only PAL boot-hash-bound additions for one address-space pass.
 fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> Vec<u32> {
+    let canonical = verify::manifest_code_sha256(program_sha256);
     manifest
         .lines()
         .filter_map(|line| {
@@ -393,7 +394,7 @@ fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> 
             let space = fields.next()?;
             let address = fields.next()?;
             let _reason = fields.next()?;
-            if hash != program_sha256 || space != address_space {
+            if (hash != program_sha256 && hash != canonical) || space != address_space {
                 return None;
             }
             u32::from_str_radix(address.trim_start_matches("0x"), 16).ok()
@@ -545,6 +546,18 @@ mod function_seed_tests {
     }
 
     #[test]
+    fn generated_dispatch_uses_o1_p1_table_and_part_entries() {
+        let src = super::build_generated_dispatch_source(3, "sega-gt-eu-1.000", "deadbeef");
+        assert!(src.contains("mod part_000;\nmod part_001;\nmod part_002;"));
+        assert!(src.contains("OnceLock"));
+        assert!(src.contains("part_000::ENTRIES"));
+        assert!(src.contains("part_002::ENTRIES"));
+        assert!(src.contains("0x8C00_0000") && src.contains("0x8C20_0000"));
+        assert!(src.contains("binary_search_by_key"));
+        assert!(!src.contains("part_000::lookup("));
+    }
+
+    #[test]
     fn p2_native_emits_movw_store_disp_r0_without_interpreter_fallback() {
         let offset = (P2_ENTRY - P2_BASE) as usize;
         let mut image = vec![0; offset + 6];
@@ -666,6 +679,65 @@ fn translation_seeds(seeds: Option<&str>, base: u32, data: &[u8], sha: &str) -> 
 /// Traduce il codice SH-4 del disco in moduli Rust, uno per gruppo di
 /// funzioni, dentro `src_dir`. Il modulo prodotto è la copia locale del gioco:
 /// non va distribuito, si rigenera con `--prepare`.
+fn build_generated_dispatch_source(num_parts: usize, revision: &str, sha256: &str) -> String {
+    let mut gen = format!(
+        "// Generato dal traduttore SH-4 → Rust dalla copia {revision} ({sha256}).\n\
+         // È la copia locale del gioco: non va distribuita.\n\
+         use std::sync::OnceLock;\n\
+         use crate::dc::Cpu;\n\n"
+    );
+    for i in 0..num_parts {
+        gen.push_str(&format!("mod part_{i:03};\n"));
+    }
+    gen.push_str(
+        "\nconst P1_START: u32 = 0x8C00_0000;\n\
+         const P1_END: u32 = 0x8C20_0000;\n\
+         const P1_SLOTS: usize = ((P1_END - P1_START) >> 1) as usize;\n\n\
+         struct DispatchTable {\n\
+             p1: Box<[Option<fn(&mut Cpu)>]>,\n\
+             other: Vec<(u32, fn(&mut Cpu))>,\n\
+         }\n\n\
+         static DISPATCH: OnceLock<DispatchTable> = OnceLock::new();\n\n\
+         fn dispatch_table() -> &'static DispatchTable {\n\
+             DISPATCH.get_or_init(|| {\n\
+                 let mut p1 = vec![None; P1_SLOTS].into_boxed_slice();\n\
+                 let mut other: Vec<(u32, fn(&mut Cpu))> = Vec::new();\n\
+                 let parts: &[&[(u32, fn(&mut Cpu))]] = &[\n",
+    );
+    for i in 0..num_parts {
+        gen.push_str(&format!("            part_{i:03}::ENTRIES,\n"));
+    }
+    gen.push_str(
+        "        ];\n\
+                 for entries in parts {\n\
+                     for &(addr, f) in *entries {\n\
+                         if (addr & 1) == 0 && (P1_START..P1_END).contains(&addr) {\n\
+                             let slot = ((addr - P1_START) >> 1) as usize;\n\
+                             if p1[slot].is_none() {\n\
+                                 p1[slot] = Some(f);\n\
+                             }\n\
+                         } else {\n\
+                             other.push((addr, f));\n\
+                         }\n\
+                     }\n\
+                 }\n\
+                 other.sort_by_key(|&(addr, _)| addr);\n\
+                 other.dedup_by_key(|e| e.0);\n\
+                 DispatchTable { p1, other }\n\
+             })\n\
+         }\n\n\
+         #[inline]\n\
+         pub fn lookup(addr: u32) -> Option<fn(&mut Cpu)> {\n\
+             let table = dispatch_table();\n\
+             if (addr & 1) == 0 && (P1_START..P1_END).contains(&addr) {\n\
+                 return table.p1[((addr - P1_START) >> 1) as usize];\n\
+             }\n\
+             table.other.binary_search_by_key(&addr, |&(a, _)| a).ok().map(|i| table.other[i].1)\n\
+         }\n",
+    );
+    gen
+}
+
 fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option<&str>) {
     let program = match verify::load(disc_path) {
         Ok(p) => p,
@@ -713,12 +785,12 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
         }
     }
 
-    const MAX_LINES: usize = 500;
+    const MAX_LINES: usize = 25_000;
     let mut parts: Vec<Vec<(u32, u32)>> = Vec::new();
     let mut text = sh4::emit::header();
     let mut lines = text.lines().count();
     let mut current: Vec<(u32, u32)> = Vec::new();
-    let mut write = |idx: usize, text: &str| -> bool {
+    let write = |idx: usize, text: &str| -> bool {
         match std::fs::write(dir.join(format!("part_{idx:03}.rs")), text) {
             Ok(()) => true,
             Err(e) => {
@@ -739,7 +811,7 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
         if !current.is_empty() && lines + n > MAX_LINES {
             current.sort_by_key(|(addr, _)| *addr);
             current.dedup_by_key(|(addr, _)| *addr);
-            text.push_str(&sh4::emit::lookup(&current));
+            text.push_str(&sh4::emit::entries_table(&current));
             if !write(parts.len(), &text) {
                 return;
             }
@@ -754,27 +826,14 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     if !current.is_empty() {
         current.sort_by_key(|(addr, _)| *addr);
         current.dedup_by_key(|(addr, _)| *addr);
-        text.push_str(&sh4::emit::lookup(&current));
+        text.push_str(&sh4::emit::entries_table(&current));
         if !write(parts.len(), &text) {
             return;
         }
         parts.push(current);
     }
 
-    let mut gen = format!(
-        "// Generato dal traduttore SH-4 → Rust dalla copia {} ({}).\n\
-         // È la copia locale del gioco: non va distribuita.\n\
-         use crate::dc::Cpu;\n\n",
-        program.revision, program.sha256
-    );
-    for i in 0..parts.len() {
-        gen.push_str(&format!("mod part_{i:03};\n"));
-    }
-    gen.push_str("\npub fn lookup(addr: u32) -> Option<fn(&mut Cpu)> {\n");
-    for i in 0..parts.len() {
-        gen.push_str(&format!("    if let Some(f) = part_{i:03}::lookup(addr) {{\n        return Some(f);\n    }}\n"));
-    }
-    gen.push_str("    None\n}\n");
+    let gen = build_generated_dispatch_source(parts.len(), &program.revision, &program.sha256);
     if let Err(e) = std::fs::write(dir.join("generated.rs"), &gen) {
         eprintln!("scrittura fallita: {e}");
         return;
@@ -1309,7 +1368,10 @@ fn collect_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<St
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
-            if matches!(name.as_str(), ".git" | "target" | "dist" | ".godot" | "shots") {
+            if matches!(
+                name.as_str(),
+                ".git" | "target" | "dist" | ".godot" | "shots" | ".codegraph" | "graphify-out"
+            ) {
                 continue;
             }
             collect_files(root, &p, out);
@@ -1473,7 +1535,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--prepare") {
-        let max: usize = arg_value(&args, "--max").and_then(|m| m.parse().ok()).unwrap_or(4000);
+        let max: usize = arg_value(&args, "--max").and_then(|m| m.parse().ok()).unwrap_or(20000);
         prepare(&disc, max, arg_value(&args, "--functions").as_deref());
         return;
     }
@@ -1526,8 +1588,16 @@ fn main() {
             .into_iter()
             .filter_map(|v| v.parse().ok())
             .collect();
+        let presses: Vec<boot::ScriptInput> = arg_values(&args, "--press")
+            .into_iter()
+            .filter_map(|v| boot::parse_press_spec(&v))
+            .collect();
+        let snaps: Vec<(u64, String)> = arg_values(&args, "--snap")
+            .into_iter()
+            .filter_map(|v| boot::parse_snap_spec(&v))
+            .collect();
         let frame = arg_value(&args, "--frame");
-        boot::diagnostic(
+        boot::diagnostic_scripted(
             &disc,
             n,
             watch,
@@ -1538,6 +1608,8 @@ fn main() {
             args.iter().any(|a| a == "--start"),
             arg_value(&args, "--buttons").and_then(|b| u16::from_str_radix(b.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
             &start_after,
+            &presses,
+            &snaps,
             frame.as_deref(),
         );
         return;

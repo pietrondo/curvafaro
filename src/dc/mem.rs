@@ -114,6 +114,8 @@ pub struct Memory {
     pub holly_stats: std::collections::BTreeMap<u32, (u64, u32, bool)>,
     /// Controller sul bus Maple.
     pub pad: Pad,
+    /// Visual Memory Unit (128 KB flash) collegata allo slot 1 della porta A.
+    pub vmu: crate::dc::vmu::Vmu,
     /// Comandi Maple eseguiti: "cmd=.. reci=.. len=..".
     pub maple_log: Vec<String>,
     /// DMA Maple completati.
@@ -394,6 +396,7 @@ impl Memory {
             holly_log: Vec::new(),
             holly_stats: std::collections::BTreeMap::new(),
             pad: Pad::new(),
+            vmu: crate::dc::vmu::Vmu::new(),
             maple_log: Vec::new(),
             maple_dma_count: 0,
             pc: 0,
@@ -895,27 +898,48 @@ impl Memory {
             let last = header >> 31 != 0;
             let plen = ((header & 0xFF) + 1) as u32;
             let op = (header >> 8) & 7;
+            let bus = (header >> 16) & 3;
             if op == 0 {
                 let frame = self.read32(addr.wrapping_add(8));
                 let command = frame & 0xFF;
                 let reci = (frame >> 8) & 0xFF;
                 let sender = (frame >> 16) & 0xFF;
-                let (code, payload) = self.maple_reply(command, reci);
-                self.maple_log.push(format!(
-                    "cmd=0x{command:02x} reci=0x{reci:02x} len={plen} reply=0x{code:02x} {} byte",
-                    payload.len()
-                ));
-                if dest != 0 {
-                    let words = (payload.len() / 4) as u32;
-                    self.write32(dest, (code as u32) | (sender << 8) | (reci << 16) | (words << 24));
-                    for (i, chunk) in payload.chunks(4).enumerate() {
-                        let mut w = [0u8; 4];
-                        w[..chunk.len()].copy_from_slice(chunk);
-                        self.write32(dest.wrapping_add(4 + i as u32 * 4), u32::from_le_bytes(w));
+                let mut in_args = Vec::with_capacity(plen.saturating_sub(1) as usize);
+                for i in 1..plen {
+                    in_args.push(self.read32(addr.wrapping_add(8 + i * 4)));
+                }
+                let reply = if bus == 0 && (reci & 0x20) != 0 {
+                    let (code, payload) = self.maple_reply(command, reci);
+                    let reply_reci = if self.vmu.connected { reci | 0x01 } else { reci };
+                    Some((code, reply_reci, payload))
+                } else if bus == 0 && (reci & 0x01) != 0 && self.vmu.connected {
+                    let (code, payload) = self.vmu.handle_maple(command, &in_args);
+                    Some((code, reci, payload))
+                } else {
+                    None
+                };
+                if let Some((code, reply_reci, payload)) = reply {
+                    self.maple_log.push(format!(
+                        "bus={bus} cmd=0x{command:02x} reci=0x{reci:02x} len={plen} reply=0x{code:02x} {} byte",
+                        payload.len()
+                    ));
+                    if dest != 0 {
+                        let words = (payload.len() / 4) as u32;
+                        self.write32(
+                            dest,
+                            (code as u32) | (sender << 8) | (reply_reci << 16) | (words << 24),
+                        );
+                        for (i, chunk) in payload.chunks(4).enumerate() {
+                            let mut w = [0u8; 4];
+                            w[..chunk.len()].copy_from_slice(chunk);
+                            self.write32(dest.wrapping_add(4 + i as u32 * 4), u32::from_le_bytes(w));
+                        }
                     }
+                } else if dest != 0 {
+                    self.write32(dest, 0xFFFF_FFFF);
                 }
             }
-            addr = addr.wrapping_add((2 + plen) * 4);
+            addr = addr.wrapping_add(if op == 0 { (2 + plen) * 4 } else { 4 });
             if last || addr < 0x0C00_0000 || addr > 0x0FFF_FFFF {
                 break;
             }
@@ -2439,6 +2463,42 @@ mod tests {
 
         assert_eq!(mem.read32(0xA05F_6900) & (1 << 12), 1 << 12);
         assert_eq!((mem.irq_level, mem.irq_bit), (4, 12));
+        // Port A controller reply header advertises VMU subdevice in slot 1 (0x21).
+        let hdr = mem.read32(reply);
+        assert_eq!(hdr & 0xFF, 0x08);
+        assert_eq!((hdr >> 16) & 0xFF, 0x21);
+    }
+
+    #[test]
+    fn maple_dma_routes_vmu_slot_a1_and_returns_ffffffff_for_empty_ports() {
+        let mut mem = Memory::new();
+        let table = 0x8C00_2000u32;
+        let reply_vmu = 0x8C00_2400u32;
+        let reply_empty = 0x8C00_2800u32;
+
+        // Transfer 1: bus 0, reci=0x01 (VMU A1), cmd=0x0A (GetMediaInfo), func=MFID_1_STORAGE.
+        mem.write32(table, 0x0000_0002); // op=0, bus=0, plen=3 words, not last
+        mem.write32(table + 4, reply_vmu);
+        mem.write32(table + 8, 0x0200_010A); // cmd=0x0A, reci=0x01, sender=0x00, words=2
+        mem.write32(table + 12, 0x0200_0000); // MFID_1_Storage
+        mem.write32(table + 16, 0x0000_0000); // partition 0
+
+        // Transfer 2: bus 1 (Port B, empty), reci=0x60, cmd=0x01 (DeviceRequest), last.
+        let t2 = table + 20;
+        mem.write32(t2, 0x8001_0000); // last=1, bus=1, op=0, plen=1
+        mem.write32(t2 + 4, reply_empty);
+        mem.write32(t2 + 8, 0x0040_6001);
+
+        mem.write32(0xA05F_6C04, table & 0x1FFF_FFE0);
+        mem.write32(0xA05F_6C14, 1);
+        mem.write32(0xA05F_6C18, 1);
+
+        let vmu_hdr = mem.read32(reply_vmu);
+        assert_eq!(vmu_hdr & 0xFF, 0x08); // MDRS_DataTransfer
+        assert_eq!((vmu_hdr >> 16) & 0xFF, 0x01); // VMU A1 origin
+        assert_eq!(mem.read32(reply_vmu + 4), 0x0200_0000); // MFID_1_Storage
+        assert_eq!(mem.read32(reply_vmu + 8) & 0xFFFF, 255); // total_size = 255
+        assert_eq!(mem.read32(reply_empty), 0xFFFF_FFFF);
     }
 
     #[test]
