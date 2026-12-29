@@ -39,6 +39,7 @@ pub struct LauncherApp {
     log: String,
     busy: bool,
     started_at: Option<Instant>,
+    copied_at: Option<Instant>,
     logo: Option<egui::TextureHandle>,
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
@@ -64,6 +65,7 @@ impl LauncherApp {
             log: String::new(),
             busy: false,
             started_at: None,
+            copied_at: None,
             logo,
             tx,
             rx,
@@ -167,17 +169,36 @@ impl LauncherApp {
 
     fn start_play(&mut self) {
         let disc = PathBuf::from(self.settings.disc_path.trim());
-        match runner::spawn_game(&disc, &self.settings, &self.data_dir) {
-            Ok((program, _child)) => {
-                let msg = format!("Started {}", program.display());
-                self.push_log(&msg);
-                self.status = msg;
-            }
-            Err(err) => {
-                self.push_log(&err);
-                self.status = err;
-            }
+        if !disc.is_file() {
+            self.status = t(&self.settings.ui_language, "missing_disc").to_owned();
+            return;
         }
+        self.busy = true;
+        self.started_at = Some(Instant::now());
+        self.status = t(&self.settings.ui_language, "status_busy").to_owned();
+        self.log.clear();
+        let tx = self.tx.clone();
+        let settings = self.settings.clone();
+        let data_dir = self.data_dir.clone();
+        thread::spawn(move || {
+            let result = runner::prepare_and_spawn_game(&disc, &settings, &data_dir, |line| {
+                let _ = tx.send(WorkerEvent::Log(line.to_owned()));
+            });
+            match result {
+                Ok((program, _child)) => {
+                    let _ = tx.send(WorkerEvent::Done {
+                        ok: true,
+                        message: format!("Started {}", program.display()),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(WorkerEvent::Done {
+                        ok: false,
+                        message: err,
+                    });
+                }
+            }
+        });
     }
 }
 
@@ -280,7 +301,7 @@ impl eframe::App for LauncherApp {
                                 .unwrap_or_else(|| PathBuf::from("."));
                             if let Some(path) = rfd::FileDialog::new()
                                 .set_title(t(&lang, "picker_title"))
-                                .add_filter("Dreamcast disc images", &["nrg", "iso"])
+                                .add_filter("Dreamcast disc images (.nrg, .cdi, .iso)", &["nrg", "cdi", "iso"])
                                 .set_directory(initial_dir)
                                 .set_parent(frame)
                                 .pick_file()
@@ -290,17 +311,30 @@ impl eframe::App for LauncherApp {
                                     .and_then(|extension| extension.to_str())
                                     .is_some_and(|extension| {
                                         extension.eq_ignore_ascii_case("nrg")
+                                            || extension.eq_ignore_ascii_case("cdi")
                                             || extension.eq_ignore_ascii_case("iso")
                                     });
                                 if supported {
                                     self.settings.disc_path = path.display().to_string();
                                     self.save_settings();
                                 } else {
-                                    self.status = "Choose an .nrg or .iso disc image.".to_owned();
+                                    self.status = "Choose an .nrg, .cdi, or .iso disc image.".to_owned();
                                 }
                             }
                         }
                     });
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(t(&lang, "required_files_heading"))
+                            .color(BEAM_LIGHT)
+                            .size(12.0)
+                            .strong(),
+                    );
+                    ui.label(
+                        egui::RichText::new(t(&lang, "required_files_body"))
+                            .color(INK_MUTED)
+                            .size(11.5),
+                    );
                 });
 
                 ui.add_space(10.0);
@@ -421,18 +455,41 @@ impl eframe::App for LauncherApp {
 
                 ui.add_space(8.0);
 
-                // Activity log.
+                // Activity log (read-only but selectable, plus one-click Copy button).
                 card(ui, |ui| {
-                    ui.strong(t(&lang, "log_heading"));
+                    ui.horizontal(|ui| {
+                        ui.strong(t(&lang, "log_heading"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let has_log = !self.log.is_empty();
+                            if ui
+                                .add_enabled(has_log, egui::Button::new(t(&lang, "copy_log")))
+                                .clicked()
+                            {
+                                ctx.copy_text(self.log.clone());
+                                self.copied_at = Some(Instant::now());
+                            }
+                            if let Some(at) = self.copied_at {
+                                if at.elapsed().as_secs() < 3 {
+                                    ui.label(
+                                        egui::RichText::new(t(&lang, "copied"))
+                                            .color(BEAM_LIGHT)
+                                            .size(12.0),
+                                    );
+                                } else {
+                                    self.copied_at = None;
+                                }
+                            }
+                        });
+                    });
                     egui::ScrollArea::vertical()
                         .max_height(ui.available_height().max(120.0))
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
+                            let mut log_view = self.log.as_str();
                             ui.add(
-                                egui::TextEdit::multiline(&mut self.log)
+                                egui::TextEdit::multiline(&mut log_view)
                                     .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(false),
+                                    .desired_width(f32::INFINITY),
                             );
                         });
                 });

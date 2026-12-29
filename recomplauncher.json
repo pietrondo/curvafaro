@@ -7,21 +7,35 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your own European Sega GT Dreamcast .nrg disc image",
-      "help": "Easy Setup verifies 1ST_READ.BIN (sega-gt-eu-1.000). Keep your image after setup; no game files are included.",
+      "label": "Your own European Sega GT Dreamcast disc image (.nrg or .cdi)",
+      "help": "Two verified European copies are supported: (1) Sega GT.nrg (CRC32 d362ad72, SHA-256 7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b; 1ST_READ.BIN SHA-256 8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33) or (2) Sega GT (Europe)[DCP].cdi (CRC32 93455a1d, SHA-256 d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3; 1ST_READ.BIN SHA-256 f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c). Keep your disc image after setup; no game files or BIOS are bundled.",
       "formats": [
         {
           "type": "file",
           "extensions": [
-            "nrg"
+            "nrg",
+            "cdi"
           ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "Europe (.nrg)",
+          "size": 809581636,
+          "crc32": "d362ad72"
+        },
+        {
+          "name": "Europe [DCP] (.cdi)",
+          "size": 798970711,
+          "crc32": "93455a1d"
         }
       ]
     }
   ],
   "prepare": {
     "program": [
-      "curvafaro-launcher.exe"
+      "curvafaro-launcher.exe",
+      "curvafaro-launcher"
     ],
     "args": [
       "prepare",
@@ -29,13 +43,13 @@
     ],
     "label": "Verifying the disc and compiling Sega GT locally",
     "done": [
-      "{data}/cache/native-build/prepare.done",
-      "{data}/cache/native-build/target/release/segagt.exe"
+      "{data}/cache/native-build/prepare.done"
     ]
   },
   "start": {
     "program": [
-      "curvafaro-launcher.exe"
+      "curvafaro-launcher.exe",
+      "curvafaro-launcher"
     ],
     "args": [
       "play",
@@ -65,7 +79,7 @@
     {
       "id": "runtime_backend",
       "label": "Runtime backend",
-      "help": "Auto runs the prepared native AOT build when ready, or falls back to the interpreter preview window.",
+      "help": "Auto ensures a coherent native AOT build matching this launcher and your disc (rebuilding automatically when outdated). Interpreter preview uses a fast coherent diag build.",
       "group": "Runtime",
       "choices": [
         {
@@ -199,9 +213,16 @@
       "minimum": {
         "os": "Windows 10 (64-bit)",
         "ram": "4 GB",
-        "storage": "2 GB free space (plus your Sega GT .nrg image)"
+        "storage": "2 GB free space (plus your Sega GT .nrg or .cdi image)"
       }
     },
-    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and the Windows C++ build tools. No SEGA assets or generated code are shipped."
+    "linux": {
+      "minimum": {
+        "os": "Linux x86-64 (64-bit)",
+        "ram": "4 GB",
+        "storage": "2 GB free space (plus your Sega GT .nrg or .cdi image)"
+      }
+    },
+    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and your platform C/C++ linker. Windows is the tested interactive platform; the Linux build includes the native launcher GUI and CLI/AOT runtime (interactive Linux game window is not implemented yet). No SEGA assets or generated code are shipped."
   }
 }

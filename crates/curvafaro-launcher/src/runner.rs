@@ -44,24 +44,31 @@ pub fn detect_default_disc() -> Option<PathBuf> {
         }
     }
     let mut candidates = Vec::new();
+    const DISC_NAMES: &[&str] = &["Sega GT.nrg", "Sega GT (Europe)[DCP].cdi"];
     if let Ok(cwd) = std::env::current_dir() {
         for up in [".", "..", "../..", "../../.."] {
-            candidates.push(cwd.join(up).join("Sega GT.nrg"));
-            candidates.push(cwd.join(up).join("segagt").join("Sega GT.nrg"));
+            for name in DISC_NAMES {
+                candidates.push(cwd.join(up).join(name));
+                candidates.push(cwd.join(up).join("segagt").join(name));
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for up in [".", "..", "../..", "../../.."] {
-                candidates.push(dir.join(up).join("Sega GT.nrg"));
-                candidates.push(dir.join(up).join("segagt").join("Sega GT.nrg"));
+                for name in DISC_NAMES {
+                    candidates.push(dir.join(up).join(name));
+                    candidates.push(dir.join(up).join("segagt").join(name));
+                }
             }
         }
     }
     for var in ["USERPROFILE", "HOME"] {
         if let Ok(home) = std::env::var(var) {
-            candidates.push(Path::new(&home).join("Sega GT.nrg"));
-            candidates.push(Path::new(&home).join("Downloads").join("Sega GT.nrg"));
+            for name in DISC_NAMES {
+                candidates.push(Path::new(&home).join(name));
+                candidates.push(Path::new(&home).join("Downloads").join(name));
+            }
         }
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -150,8 +157,48 @@ pub fn find_source_root() -> Option<PathBuf> {
     None
 }
 
-/// Finds an existing bootstrap `segagt` binary, or compiles it locally from clean sources
-/// inside `{data}/cache/bootstrap` so no game binary ever ships precompiled in releases.
+/// Computes a deterministic fingerprint of the launcher's clean Rust source tree
+/// so cached `bootstrap` and `diag` binaries automatically rebuild whenever the
+/// launcher or runtime sources change.
+pub fn source_fingerprint(src: &Path) -> Result<String, String> {
+    let allowlist = fs::read_to_string(src.join("RELEASE-ALLOWLIST.txt"))
+        .map_err(|e| format!("Cannot read RELEASE-ALLOWLIST.txt: {e}"))?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    };
+    mix(&mut hash, env!("CARGO_PKG_VERSION").as_bytes());
+    let mut files: Vec<&str> = allowlist
+        .lines()
+        .map(str::trim)
+        .filter(|name| {
+            matches!(
+                *name,
+                "Cargo.toml"
+                    | "Cargo.lock"
+                    | "build.rs"
+                    | "functions.extra"
+                    | "RELEASE-ALLOWLIST.txt"
+            ) || (name.starts_with("src/") && !name.starts_with("src/gen/") && name.ends_with(".rs"))
+        })
+        .collect();
+    files.sort_unstable();
+    for rel in files {
+        let bytes = fs::read(src.join(rel))
+            .map_err(|e| format!("Cannot read {rel} in {}: {e}", src.display()))?;
+        mix(&mut hash, rel.as_bytes());
+        mix(&mut hash, &[0]);
+        mix(&mut hash, &(bytes.len() as u64).to_le_bytes());
+        mix(&mut hash, &bytes);
+    }
+    Ok(format!("{}-{hash:016x}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Finds a coherent bootstrap `segagt` binary matching the current sources, or compiles
+/// it locally inside `{data}/cache/bootstrap` so no game binary ever ships precompiled.
 pub fn ensure_bootstrap_segagt(
     data_dir: &Path,
     mut on_line: impl FnMut(&str),
@@ -163,35 +210,87 @@ pub fn ensure_bootstrap_segagt(
     on_line(&format!(
         "Source package root selected by launcher: {source_root_display}"
     ));
-    if let Some(existing) = find_bootstrap_segagt(data_dir) {
-        return Ok((existing, source_root));
-    }
     let Some(src) = source_root else {
+        if let Some(existing) = find_bootstrap_segagt(data_dir) {
+            return Ok((existing, None));
+        }
         return Err(
             "Clean Curvafaro Rust package (`Cargo.toml`, `src/main.rs`, `RELEASE-ALLOWLIST.txt`, and `functions.extra`) was not found in the launcher executable or current-directory ancestor search."
                 .to_owned(),
         );
     };
-    let bootstrap_target = data_dir.join("cache").join("bootstrap").join("target");
+    let expected_stamp = source_fingerprint(&src)?;
+    let bootstrap_dir = data_dir.join("cache").join("bootstrap");
+    let bootstrap_target = bootstrap_dir.join("target");
+    let stamp_path = bootstrap_dir.join("bootstrap.stamp");
+    let built = bootstrap_target.join("release").join(exe_name("segagt"));
+    if built.is_file()
+        && fs::read_to_string(&stamp_path)
+            .ok()
+            .is_some_and(|s| s.trim() == expected_stamp)
+    {
+        return Ok((built, Some(src)));
+    }
     fs::create_dir_all(&bootstrap_target).map_err(|e| e.to_string())?;
-    on_line("progress 0 0/5 Compiling local bootstrap translator from clean Rust sources");
+    on_line("progress 0 0/5 Compiling local bootstrap translator from current Rust sources");
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&src)
         .env("CARGO_TARGET_DIR", &bootstrap_target)
-        .args(["build", "--release", "--locked", "--offline"]);
+        .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"]);
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code != 0 {
         return Err(format!(
             "Could not compile local bootstrap from sources (exit code {code}). Install stable Rust (cargo) and Windows C++ build tools."
         ));
     }
-    let built = bootstrap_target.join("release").join(exe_name("segagt"));
     if !built.is_file() {
         return Err(
             "Bootstrap cargo build succeeded, but segagt executable was not produced.".to_owned(),
         );
     }
+    let _ = fs::write(&stamp_path, &expected_stamp);
     Ok((built, Some(src)))
+}
+
+/// Ensures an up-to-date interpreter preview binary (`diag`) matching the current launcher sources.
+pub fn ensure_coherent_diag(
+    data_dir: &Path,
+    mut on_line: impl FnMut(&str),
+) -> Result<PathBuf, String> {
+    let Some(src) = find_source_root() else {
+        return find_binary("diag", data_dir).ok_or_else(|| {
+            "No runnable `diag` binary or clean Curvafaro Rust sources found.".to_owned()
+        });
+    };
+    let expected_stamp = source_fingerprint(&src)?;
+    let diag_dir = data_dir.join("cache").join("diag");
+    let diag_target = diag_dir.join("target");
+    let stamp_path = diag_dir.join("diag.stamp");
+    let built = diag_target.join("release").join(exe_name("diag"));
+    if built.is_file()
+        && fs::read_to_string(&stamp_path)
+            .ok()
+            .is_some_and(|s| s.trim() == expected_stamp)
+    {
+        return Ok(built);
+    }
+    fs::create_dir_all(&diag_target).map_err(|e| e.to_string())?;
+    on_line("Compiling coherent interpreter preview (`diag`) from current Rust sources...");
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(&src)
+        .env("CARGO_TARGET_DIR", &diag_target)
+        .args(["build", "--release", "--bin", "diag", "--locked", "--offline"]);
+    let code = run_streaming(cmd, data_dir, &mut on_line)?;
+    if code != 0 {
+        return Err(format!(
+            "Could not compile interpreter preview `diag` (exit code {code})."
+        ));
+    }
+    if !built.is_file() {
+        return Err("Cargo finished, but `diag` executable was not produced.".to_owned());
+    }
+    let _ = fs::write(&stamp_path, &expected_stamp);
+    Ok(built)
 }
 
 /// Finds only the dedicated bootstrap cache or a sibling bootstrap executable.
@@ -279,9 +378,13 @@ pub fn validate_disc_path(disc: &Path) -> Result<(), String> {
     let ok_ext = disc
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("nrg") || ext.eq_ignore_ascii_case("iso"));
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("nrg")
+                || ext.eq_ignore_ascii_case("cdi")
+                || ext.eq_ignore_ascii_case("iso")
+        });
     if !ok_ext {
-        return Err("Unsupported disc format. Choose a European Sega GT .nrg image.".to_owned());
+        return Err("Unsupported disc format. Choose a verified European Sega GT .nrg or .cdi image.".to_owned());
     }
     Ok(())
 }
@@ -385,24 +488,51 @@ pub fn run_prepare(
     }
 }
 
-/// Launches the interactive game window (used by both GUI Play button and `play` CLI).
-pub fn spawn_game(
+/// Ensures a coherent game binary matching the current launcher sources & selected disc
+/// exists (compiling automatically if missing or outdated), then launches the game window.
+pub fn prepare_and_spawn_game(
+    disc: &Path,
+    settings: &Settings,
+    data_dir: &Path,
+    mut on_line: impl FnMut(&str),
+) -> Result<(PathBuf, std::process::Child), String> {
+    validate_disc_path(disc)?;
+    let (program, is_diag) = if settings.runtime_backend == "interpreter" {
+        let diag = ensure_coherent_diag(data_dir, &mut on_line)?;
+        (diag, true)
+    } else {
+        // Auto and Native modes always ensure the compiled AOT executable matches
+        // both the current launcher sources and the selected disc (no-op if already built).
+        run_prepare(disc, data_dir, &settings.ui_language, &mut on_line)?;
+        let native = data_dir
+            .join("cache")
+            .join("native-build")
+            .join("target")
+            .join("release")
+            .join(exe_name("segagt"));
+        if !native.is_file() {
+            return Err(format!(
+                "Native build completed but {} was not found.",
+                native.display()
+            ));
+        }
+        (native, false)
+    };
+    spawn_resolved(&program, is_diag, disc, settings, data_dir)
+}
+
+fn spawn_resolved(
+    program: &Path,
+    is_diag: bool,
     disc: &Path,
     settings: &Settings,
     data_dir: &Path,
 ) -> Result<(PathBuf, std::process::Child), String> {
-    validate_disc_path(disc)?;
-    let Some(backend) = resolve_play_backend(settings, data_dir) else {
-        return Err(
-            "No runnable game binary found (expected `diag.exe` or `segagt.exe`). Build with `cargo build --release --bin diag` or run Translate & Build."
-                .to_owned(),
-        );
-    };
-    let mut cmd = Command::new(&backend.program);
+    let mut cmd = Command::new(program);
     cmd.env("RECOMPLAUNCHER_DATA", data_dir)
         .env("SEGAGT_RESOLUTION", &settings.game_resolution)
         .env("SEGAGT_SCREEN_MODE", &settings.screen_mode);
-    if backend.is_diag {
+    if is_diag {
         cmd.arg("--disc").arg(disc).arg("--window");
     } else {
         cmd.arg("--native-window").arg("--disc").arg(disc);
@@ -411,8 +541,8 @@ pub fn spawn_game(
         data_dir,
         &format!(
             "Launching {} ({}) with disc {}",
-            backend.program.display(),
-            if backend.is_diag {
+            program.display(),
+            if is_diag {
                 "interpreter window"
             } else {
                 "native AOT window"
@@ -422,8 +552,25 @@ pub fn spawn_game(
     );
     let child = cmd
         .spawn()
-        .map_err(|e| format!("Could not start {}: {e}", backend.program.display()))?;
-    Ok((backend.program, child))
+        .map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+    Ok((program.to_path_buf(), child))
+}
+
+/// Launches the interactive game window (used by tests or direct fallback).
+#[allow(dead_code)]
+pub fn spawn_game(
+    disc: &Path,
+    settings: &Settings,
+    data_dir: &Path,
+) -> Result<(PathBuf, std::process::Child), String> {
+    validate_disc_path(disc)?;
+    let Some(backend) = resolve_play_backend(settings, data_dir) else {
+        return Err(
+            "No runnable game binary found (expected `diag` or `segagt`). Run Translate & Build."
+                .to_owned(),
+        );
+    };
+    spawn_resolved(&backend.program, backend.is_diag, disc, settings, data_dir)
 }
 
 /// Opens a folder in the OS file manager.
@@ -448,4 +595,33 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
         c
     };
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_fingerprint_changes_when_runtime_source_changes() {
+        let dir = std::env::temp_dir().join("curvafaro-fingerprint-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("RELEASE-ALLOWLIST.txt"),
+            "Cargo.toml\nCargo.lock\nbuild.rs\nfunctions.extra\nRELEASE-ALLOWLIST.txt\nsrc/main.rs\n",
+        )
+        .unwrap();
+        for f in ["Cargo.toml", "Cargo.lock", "build.rs", "functions.extra"] {
+            fs::write(dir.join(f), f).unwrap();
+        }
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        let fp1 = source_fingerprint(&dir).unwrap();
+        let fp2 = source_fingerprint(&dir).unwrap();
+        assert_eq!(fp1, fp2);
+
+        fs::write(dir.join("src/main.rs"), "fn main() { /* v2 */ }").unwrap();
+        let fp3 = source_fingerprint(&dir).unwrap();
+        assert_ne!(fp1, fp3);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

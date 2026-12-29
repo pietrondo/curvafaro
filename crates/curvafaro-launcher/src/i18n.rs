@@ -20,12 +20,32 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         }
         "disc_heading" => {
             if it {
-                "Copia del disco (.nrg)"
+                "Copia del disco (.nrg o .cdi)"
             } else {
-                "Disc image (.nrg)"
+                "Disc image (.nrg or .cdi)"
             }
         }
-        "disc_hint" => r"C:\...\Sega GT.nrg",
+        "disc_hint" => r"C:\...\Sega GT.nrg  |  Sega GT (Europe)[DCP].cdi",
+        "required_files_heading" => {
+            if it {
+                "File necessari (2 copie europee verificate)"
+            } else {
+                "Required files (2 verified European copies)"
+            }
+        }
+        "required_files_body" => {
+            if it {
+                "Nessun asset SEGA o BIOS Dreamcast è incluso. Porta una delle due copie europee verificate:\n\
+                 • Opzione 1 (.nrg): Sega GT.nrg — CRC32 d362ad72 | SHA-256 7b4e3c00...2fe175b (1ST_READ.BIN: 8a6f6340...e22fb33)\n\
+                 • Opzione 2 (.cdi): Sega GT (Europe)[DCP].cdi — CRC32 93455a1d | SHA-256 d0567c86...894a6e3 (1ST_READ.BIN: f09d576d...b57d6c)\n\
+                 Per compilare l'AOT nativo in locale servono Rust (cargo) e gli strumenti di build C++ Windows."
+            } else {
+                "No SEGA assets or Dreamcast BIOS are bundled. Provide one of the two verified European copies:\n\
+                 • Option 1 (.nrg): Sega GT.nrg — CRC32 d362ad72 | SHA-256 7b4e3c00...2fe175b (1ST_READ.BIN: 8a6f6340...e22fb33)\n\
+                 • Option 2 (.cdi): Sega GT (Europe)[DCP].cdi — CRC32 93455a1d | SHA-256 d0567c86...894a6e3 (1ST_READ.BIN: f09d576d...b57d6c)\n\
+                 Local native AOT compilation requires stable Rust (cargo) and Windows C++ build tools."
+            }
+        }
         "browse" => {
             if it { "Sfoglia..." } else { "Browse..." }
         }
@@ -51,13 +71,21 @@ pub fn t(lang: &str, key: &str) -> &'static str {
             if it { "Motore" } else { "Runtime" }
         }
         "backend_auto" => {
-            if it { "Automatico (AOT se pronto, altrimenti anteprima)" } else { "Auto (Native AOT if ready, else preview)" }
+            if it {
+                "Automatico (AOT nativo — compila se mancante/obsoleto)"
+            } else {
+                "Auto (Native AOT — auto-builds if missing/outdated)"
+            }
         }
         "backend_native" => {
             if it { "AOT nativo (segagt)" } else { "Native AOT (segagt)" }
         }
         "backend_interp" => {
-            if it { "Anteprima interprete (diag --window)" } else { "Interpreter preview (diag --window)" }
+            if it {
+                "Anteprima interprete (diag — build rapida coerente)"
+            } else {
+                "Interpreter preview (diag — fast coherent build)"
+            }
         }
         "resolution" => {
             if it { "Risoluzione" } else { "Resolution" }
@@ -74,14 +102,20 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         "log_heading" => {
             if it { "Registro attività" } else { "Activity log" }
         }
+        "copy_log" => {
+            if it { "Copia log" } else { "Copy log" }
+        }
+        "copied" => {
+            if it { "Copiato!" } else { "Copied!" }
+        }
         "status_ready" => {
-            if it { "Pronto. Seleziona Sega GT.nrg e premi Avvia o Verifica." } else { "Ready. Select Sega GT.nrg and click Play or Verify." }
+            if it { "Pronto. Seleziona Sega GT.nrg o Sega GT (Europe)[DCP].cdi e premi Avvia o Verifica." } else { "Ready. Select Sega GT.nrg or Sega GT (Europe)[DCP].cdi and click Play or Verify." }
         }
         "status_busy" => {
             if it { "Operazione in corso..." } else { "Working..." }
         }
         "picker_title" => {
-            if it { "Scegli il disco Sega GT (.nrg)" } else { "Choose Sega GT disc image (.nrg)" }
+            if it { "Scegli il disco Sega GT (.nrg o .cdi)" } else { "Choose Sega GT disc image (.nrg or .cdi)" }
         }
         "picker_up" => {
             if it { "Su" } else { "Up" }
@@ -98,16 +132,16 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         }
         "wrong_copy" => {
             if it {
-                "Scegli la tua immagine disco europea verificata di Sega GT (.nrg)."
+                "Scegli una copia europea verificata di Sega GT (.nrg o Sega GT (Europe)[DCP].cdi)."
             } else {
-                "Choose your own verified European Sega GT .nrg disc image."
+                "Choose a verified European Sega GT disc image (.nrg or Sega GT (Europe)[DCP].cdi)."
             }
         }
         "missing_disc" => {
             if it {
-                "Immagine disco non trovata. Seleziona un file .nrg valido."
+                "Immagine disco non trovata. Seleziona un file .nrg o .cdi valido."
             } else {
-                "Disc image not found. Select a valid .nrg file."
+                "Disc image not found. Select a valid .nrg or .cdi file."
             }
         }
         _ => "",

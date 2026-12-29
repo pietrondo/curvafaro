@@ -45,7 +45,10 @@ fn main() {
         }
         "play" => {
             let disc = PathBuf::from(&settings.disc_path);
-            match runner::spawn_game(&disc, &settings, &data_dir) {
+            match runner::prepare_and_spawn_game(&disc, &settings, &data_dir, |line| {
+                println!("{line}");
+                let _ = io::stdout().flush();
+            }) {
                 Ok((_, mut child)) => match child.wait() {
                     Ok(status) if status.success() => Ok(()),
                     Ok(status) => Err(format!("Game exited with {status}")),
