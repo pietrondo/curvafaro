@@ -236,6 +236,7 @@ pub fn ensure_bootstrap_segagt(
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&src)
         .env("CARGO_TARGET_DIR", &bootstrap_target)
+        .env("RUSTFLAGS", "-Awarnings")
         .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"]);
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code != 0 {
@@ -279,6 +280,7 @@ pub fn ensure_coherent_diag(
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&src)
         .env("CARGO_TARGET_DIR", &diag_target)
+        .env("RUSTFLAGS", "-Awarnings")
         .args(["build", "--release", "--bin", "diag", "--locked", "--offline"]);
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code != 0 {
@@ -529,9 +531,23 @@ fn spawn_resolved(
     data_dir: &Path,
 ) -> Result<(PathBuf, std::process::Child), String> {
     let mut cmd = Command::new(program);
+    let launcher_newer = match (
+        fs::metadata(data_dir.join("settings.toml")).and_then(|m| m.modified()),
+        fs::metadata(data_dir.join("game-settings.toml")).and_then(|m| m.modified()),
+    ) {
+        (Ok(lt), Ok(gt)) => lt > gt,
+        (_, Err(_)) => true,
+        _ => false,
+    };
     cmd.env("RECOMPLAUNCHER_DATA", data_dir)
         .env("SEGAGT_RESOLUTION", &settings.game_resolution)
-        .env("SEGAGT_SCREEN_MODE", &settings.screen_mode);
+        .env("SEGAGT_SCREEN_MODE", &settings.screen_mode)
+        .env("SEGAGT_RENDERER", &settings.renderer)
+        .env("SEGAGT_INTERNAL_SCALE", &settings.internal_scale)
+        .env("SEGAGT_UPSCALER", &settings.upscaler);
+    if launcher_newer {
+        cmd.env("SEGAGT_ENV_OVERRIDE", "1");
+    }
     if is_diag {
         cmd.arg("--disc").arg(disc).arg("--window");
     } else {

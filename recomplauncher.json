@@ -71,7 +71,10 @@
         "ui_language": "\"en\"",
         "game_resolution": "\"auto\"",
         "screen_mode": "\"windowed\"",
-        "runtime_backend": "\"auto\""
+        "runtime_backend": "\"auto\"",
+        "renderer": "\"gpu\"",
+        "internal_scale": "\"2x\"",
+        "upscaler": "\"fsr\""
       }
     }
   ],
@@ -123,6 +126,114 @@
           "label": "1280x720",
           "set": {
             "game_resolution": "\"1280x720\""
+          }
+        },
+        {
+          "label": "1920x1080",
+          "set": {
+            "game_resolution": "\"1920x1080\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "renderer",
+      "label": "Graphics renderer",
+      "help": "Hardware Direct3D 11 renders PVR2 3D geometry on your GPU (NVIDIA/AMD/Intel) and upscales to the window. Press F9 in-game to change live.",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "GPU Hardware (Direct3D 11)",
+          "set": {
+            "renderer": "\"gpu\""
+          }
+        },
+        {
+          "label": "CPU Software",
+          "set": {
+            "renderer": "\"cpu\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "internal_scale",
+      "label": "Internal 3D resolution",
+      "help": "GPU internal rendering resolution before upscaling.",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "1x (640x480)",
+          "set": {
+            "internal_scale": "\"1x\""
+          }
+        },
+        {
+          "label": "2x (1280x960)",
+          "set": {
+            "internal_scale": "\"2x\""
+          }
+        },
+        {
+          "label": "3x (1920x1440)",
+          "set": {
+            "internal_scale": "\"3x\""
+          }
+        },
+        {
+          "label": "4x (2560x1920)",
+          "set": {
+            "internal_scale": "\"4x\""
+          }
+        },
+        {
+          "label": "4K (3840x2160)",
+          "set": {
+            "internal_scale": "\"4k\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "upscaler",
+      "label": "Upscaling filter",
+      "help": "GPU post-process upscaler and sharpener. DLSS Auto probes NVIDIA Streamline (sl.interposer.dll) and falls back cleanly to FSR/RCAS when absent.",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "FSR / RCAS (Recommended)",
+          "set": {
+            "upscaler": "\"fsr\""
+          }
+        },
+        {
+          "label": "NIS Sharpen",
+          "set": {
+            "upscaler": "\"nis\""
+          }
+        },
+        {
+          "label": "Bicubic",
+          "set": {
+            "upscaler": "\"bicubic\""
+          }
+        },
+        {
+          "label": "Bilinear",
+          "set": {
+            "upscaler": "\"bilinear\""
+          }
+        },
+        {
+          "label": "Nearest",
+          "set": {
+            "upscaler": "\"nearest\""
+          }
+        },
+        {
+          "label": "DLSS (Auto -> FSR)",
+          "set": {
+            "upscaler": "\"dlss\""
           }
         }
       ]
@@ -186,7 +297,8 @@
   },
   "saves": [
     "{data}/saves",
-    "{data}/settings.toml"
+    "{data}/settings.toml",
+    "{data}/game-settings.toml"
   ],
   "actions": [
     {
@@ -210,8 +322,12 @@
   "system": {
     "windows": {
       "version": "10",
+      "graphics": {
+        "d3d11": "11.0"
+      },
       "minimum": {
         "os": "Windows 10 (64-bit)",
+        "gpu": "Direct3D 11 compatible GPU (CPU software fallback included)",
         "ram": "4 GB",
         "storage": "2 GB free space (plus your Sega GT .nrg or .cdi image)"
       }

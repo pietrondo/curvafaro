@@ -372,7 +372,7 @@ impl eframe::App for LauncherApp {
                         egui::ComboBox::from_label(t(&lang, "resolution"))
                             .selected_text(&self.settings.game_resolution)
                             .show_ui(ui, |ui| {
-                                for res in ["auto", "640x480", "1280x720"] {
+                                for res in ["auto", "640x480", "1280x720", "1920x1080"] {
                                     if ui
                                         .selectable_label(self.settings.game_resolution == res, res)
                                         .clicked()
@@ -402,6 +402,87 @@ impl eframe::App for LauncherApp {
                                         .clicked()
                                     {
                                         self.settings.screen_mode = val.to_owned();
+                                        self.save_settings();
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let rend_label = if self.settings.renderer == "cpu" {
+                            t(&lang, "renderer_cpu")
+                        } else {
+                            t(&lang, "renderer_gpu")
+                        };
+                        egui::ComboBox::from_label(t(&lang, "renderer"))
+                            .selected_text(rend_label)
+                            .show_ui(ui, |ui| {
+                                for (val, key) in [("gpu", "renderer_gpu"), ("cpu", "renderer_cpu")]
+                                {
+                                    if ui
+                                        .selectable_label(
+                                            self.settings.renderer == val,
+                                            t(&lang, key),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.renderer = val.to_owned();
+                                        self.save_settings();
+                                    }
+                                }
+                            });
+
+                        let scale_label = match self.settings.internal_scale.as_str() {
+                            "1x" => "1x (640x480)",
+                            "3x" => "3x (1920x1440)",
+                            "4x" => "4x (2560x1920)",
+                            "4k" => "4K (3840x2160)",
+                            _ => "2x (1280x960)",
+                        };
+                        egui::ComboBox::from_label(t(&lang, "internal_scale"))
+                            .selected_text(scale_label)
+                            .show_ui(ui, |ui| {
+                                for (val, lbl) in [
+                                    ("1x", "1x (640x480)"),
+                                    ("2x", "2x (1280x960)"),
+                                    ("3x", "3x (1920x1440)"),
+                                    ("4x", "4x (2560x1920)"),
+                                    ("4k", "4K (3840x2160)"),
+                                ] {
+                                    if ui
+                                        .selectable_label(self.settings.internal_scale == val, lbl)
+                                        .clicked()
+                                    {
+                                        self.settings.internal_scale = val.to_owned();
+                                        self.save_settings();
+                                    }
+                                }
+                            });
+
+                        let up_label = match self.settings.upscaler.as_str() {
+                            "nis" => "NIS Sharpen",
+                            "bicubic" => "Bicubic",
+                            "bilinear" => "Bilinear",
+                            "nearest" => "Nearest",
+                            "dlss" => "DLSS (Auto -> FSR)",
+                            _ => "FSR / RCAS",
+                        };
+                        egui::ComboBox::from_label(t(&lang, "upscaler"))
+                            .selected_text(up_label)
+                            .show_ui(ui, |ui| {
+                                for (val, lbl) in [
+                                    ("fsr", "FSR / RCAS"),
+                                    ("nis", "NIS Sharpen"),
+                                    ("bicubic", "Bicubic"),
+                                    ("bilinear", "Bilinear"),
+                                    ("nearest", "Nearest"),
+                                    ("dlss", "DLSS (Auto -> FSR)"),
+                                ] {
+                                    if ui
+                                        .selectable_label(self.settings.upscaler == val, lbl)
+                                        .clicked()
+                                    {
+                                        self.settings.upscaler = val.to_owned();
                                         self.save_settings();
                                     }
                                 }

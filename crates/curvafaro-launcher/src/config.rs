@@ -10,6 +10,9 @@ pub struct Settings {
     pub game_resolution: String,
     pub screen_mode: String,
     pub runtime_backend: String,
+    pub renderer: String,
+    pub internal_scale: String,
+    pub upscaler: String,
 }
 
 impl Default for Settings {
@@ -20,6 +23,9 @@ impl Default for Settings {
             game_resolution: "auto".to_owned(),
             screen_mode: "windowed".to_owned(),
             runtime_backend: "auto".to_owned(),
+            renderer: if cfg!(windows) { "gpu" } else { "cpu" }.to_owned(),
+            internal_scale: "2x".to_owned(),
+            upscaler: "fsr".to_owned(),
         }
     }
 }
@@ -60,6 +66,9 @@ impl Settings {
                 "game_resolution" => settings.game_resolution = value,
                 "screen_mode" => settings.screen_mode = value,
                 "runtime_backend" => settings.runtime_backend = value,
+                "renderer" => settings.renderer = value,
+                "internal_scale" => settings.internal_scale = value,
+                "upscaler" => settings.upscaler = value,
                 _ => {}
             }
         }
@@ -71,12 +80,15 @@ impl Settings {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let body = format!(
-            "# Curvafaro launcher settings\nui_language = {}\ndisc_path = {}\ngame_resolution = {}\nscreen_mode = {}\nruntime_backend = {}\n",
+            "# Curvafaro launcher settings\nui_language = {}\ndisc_path = {}\ngame_resolution = {}\nscreen_mode = {}\nruntime_backend = {}\nrenderer = {}\ninternal_scale = {}\nupscaler = {}\n",
             escape_toml_string(&self.ui_language),
             escape_toml_string(&self.disc_path),
             escape_toml_string(&self.game_resolution),
             escape_toml_string(&self.screen_mode),
             escape_toml_string(&self.runtime_backend),
+            escape_toml_string(&self.renderer),
+            escape_toml_string(&self.internal_scale),
+            escape_toml_string(&self.upscaler),
         );
         std::fs::write(path, body).map_err(|e| e.to_string())
     }
@@ -171,6 +183,9 @@ mod tests {
             game_resolution: "1280x720".to_owned(),
             screen_mode: "fullscreen".to_owned(),
             runtime_backend: "interpreter".to_owned(),
+            renderer: "gpu".to_owned(),
+            internal_scale: "4k".to_owned(),
+            upscaler: "nis".to_owned(),
         };
         expected.save(&path).unwrap();
         let loaded = Settings::load(&path);

@@ -99,6 +99,21 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         "fullscreen" => {
             if it { "Schermo intero" } else { "Fullscreen" }
         }
+        "renderer" => {
+            if it { "Grafica" } else { "Renderer" }
+        }
+        "renderer_gpu" => {
+            if it { "GPU Hardware (D3D11)" } else { "GPU Hardware (D3D11)" }
+        }
+        "renderer_cpu" => {
+            if it { "CPU Software" } else { "CPU Software" }
+        }
+        "internal_scale" => {
+            if it { "Risoluzione 3D" } else { "Internal 3D" }
+        }
+        "upscaler" => {
+            if it { "Upscaling" } else { "Upscaler" }
+        }
         "log_heading" => {
             if it { "Registro attività" } else { "Activity log" }
         }
@@ -125,9 +140,9 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         }
         "controls_hint" => {
             if it {
-                "Comandi finestra: Invio = START, Z/Spazio = A, X = B, Frecce = D-Pad"
+                "Comandi: F9 = Impostazioni GPU/Upscaling/Audio, Invio = START, Z/Spazio = A, X = B, Frecce/Gamepad = Guida"
             } else {
-                "Window controls: Enter = START, Z/Space = A, X = B, Arrows = D-Pad"
+                "Controls: F9 = GPU/Upscaling/Audio Settings, Enter = START, Z/Space = A, X = B, Arrows/Gamepad = Drive"
             }
         }
         "wrong_copy" => {
