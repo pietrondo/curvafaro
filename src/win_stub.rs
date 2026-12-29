@@ -15,12 +15,20 @@ pub fn key_down(_key: i32) -> bool {
 
 pub fn poll_pad_from_keyboard(_pad: &mut crate::dc::mem::Pad) {}
 
+pub fn poll_pad_from_input(_pad: &mut crate::dc::mem::Pad, _gamepad_enabled: bool, _deadzone_pct: u8) {}
+
 impl Window {
     pub fn open(_title: &str, _width: i32, _height: i32, _background: bool) -> Option<Window> {
         None
     }
 
+    pub fn raw_hwnd(&self) -> *mut std::ffi::c_void {
+        std::ptr::null_mut()
+    }
+
     pub fn set_title(&self, _text: &str) {}
+
+    pub fn set_fullscreen(&mut self, _fullscreen: bool) {}
 
     /// Nessuna coda di messaggi: la finestra non esiste, non si chiude mai.
     pub fn pump(&self) -> bool {

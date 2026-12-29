@@ -197,6 +197,10 @@ pub struct Memory {
     pub sq_flush_count: u64,
     pub render_count: u64,
     pub last_render_stats: crate::dc::pvr2_ta::RenderStats,
+    /// When true, `STARTRENDER` extracts a GPU `TaScene` instead of CPU-rasterizing every pixel.
+    pub gpu_scene_only: bool,
+    /// Most recent parsed PVR2 TA scene for hardware GPU rendering.
+    pub last_ta_scene: Option<crate::dc::pvr2_ta::TaScene>,
     /// Registri PVR2 che il guest ha scritto, per capire la configurazione
     /// del display e del render: (indirizzo, valore).
     pub pvr_writes: Vec<(u32, u32)>,
@@ -454,6 +458,8 @@ impl Memory {
             sq_flush_count: 0,
             render_count: 0,
             last_render_stats: crate::dc::pvr2_ta::RenderStats::default(),
+            gpu_scene_only: false,
+            last_ta_scene: None,
             pvr_writes: Vec::new(),
             stat_video_iters: 0,
             stat_maple_iters: 0,
@@ -2255,8 +2261,15 @@ impl Memory {
                 .or_else(|| (self.ta_streams.len() == 1).then(|| self.ta_streams.values().next().cloned()).flatten())
                 .unwrap_or_default();
             self.last_render_packets.clone_from(&packets);
-            let stats = crate::dc::pvr2_ta::render_frame(self, &packets);
-            self.last_render_stats = stats;
+            if self.gpu_scene_only {
+                let scene_id = self.render_count + 1;
+                let scene = crate::dc::pvr2_ta::extract_scene(self, &packets, scene_id);
+                self.last_render_stats = scene.stats;
+                self.last_ta_scene = Some(scene);
+            } else {
+                let stats = crate::dc::pvr2_ta::render_frame(self, &packets);
+                self.last_render_stats = stats;
+            }
             self.render_count += 1;
             // Writing STARTRENDER schedules Holly normal bits 0, 1, 2
             // (RENDER_DONE_vd | RENDER_DONE_isp | RENDER_DONE), matching

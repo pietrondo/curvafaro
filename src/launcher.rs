@@ -109,6 +109,7 @@ fn run_cargo(root: &Path, lang: Language) -> Result<ExitStatus, String> {
     let mut child = Command::new("cargo")
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("target"))
+        .env("RUSTFLAGS", "-Awarnings")
         .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"])
         .spawn()
         .map_err(|error| {

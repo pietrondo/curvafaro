@@ -17,6 +17,7 @@ mod font;
 mod game;
 mod boot;
 mod gen;
+mod gpu;
 mod launcher;
 mod mechanics;
 mod png;
@@ -1180,10 +1181,20 @@ fn run_app(
     }
 
     let background = shot.is_some() || frame_out.is_some();
-    let window = platform::Window::open(
-        "Sega GT - ricompilazione statica",
-        WIDTH,
-        HEIGHT,
+    let (win_w, win_h) = if background {
+        (WIDTH, HEIGHT)
+    } else {
+        match std::env::var("SEGAGT_RESOLUTION").ok().as_deref() {
+            Some("640x480") => (640, 480),
+            Some("1280x720") => (1280, 720),
+            Some("1920x1080") => (1920, 1080),
+            _ => (960, 720),
+        }
+    };
+    let mut window = platform::Window::open(
+        "Curvafaro - Sega GT",
+        win_w,
+        win_h,
         background,
     );
     let canvas = canvas::Canvas::new(WIDTH, HEIGHT);
@@ -1214,17 +1225,55 @@ fn run_app(
     // ferma dopo 120 frame; senza l'opzione la finestra resta aperta.
     let total_frames: u32 = if shot.is_some() || frame_out.is_some() { 120 } else { u32::MAX };
     let mut settings_overlay = settings::SettingsOverlay::load(&data_dir());
+    let mut gpu = if !background {
+        window.as_ref().and_then(|w| {
+            match gpu::GpuRenderer::for_hwnd(w.raw_hwnd(), win_w as u32, win_h as u32) {
+                Ok(r) => {
+                    let info = gpu::GpuBackend::info(&r);
+                    eprintln!(
+                        "GPU backend: {} ({}, {} MB VRAM, DLSS: {})",
+                        info.backend,
+                        info.adapter_name,
+                        info.vram_mb,
+                        info.dlss.label()
+                    );
+                    Some(r)
+                }
+                Err(err) => {
+                    eprintln!("GPU init skipped ({err}); using CPU software renderer.");
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
+    let gpu_probe_info = gpu
+        .as_ref()
+        .map(|r| gpu::GpuBackend::info(r).clone())
+        .unwrap_or_else(gpu::GpuRenderer::probe_info);
+
     const SETTINGS_INPUT_KEYS: [i32; 17] = [
         0x78, 0x1B, 0x25, 0x27, 0x26, 0x28, 0x0D, // F9, Escape, arrows, Enter
         0x5A, 0x20, 0x58, 0x08, 0x41, 0x53, 0x57, 0xA1, 0x51, 0xA0, // Maple bindings
     ];
     let mut previous_escape_down = false;
     let mut suppress_held_keys = [false; SETTINGS_INPUT_KEYS.len()];
+    let mut fps_mark = std::time::Instant::now();
+    let mut fps_frames = 0u32;
+    let mut fps_display = 0.0f64;
+
     for _frame in 0..total_frames {
+        let frame_start = std::time::Instant::now();
         // Screenshot checks need 120 rendered frames, not 120 full instruction
         // batches; keep the run under the checker's startup time limit.
         let steps = if shot.is_some() || frame_out.is_some() { 500_000 } else { 2_000_000 };
         let mut settings_blocked_frame = false;
+        let use_gpu = !background
+            && gpu.is_some()
+            && settings_overlay.config.renderer == settings::RendererMode::GpuD3D11;
+        g.cpu.mem.gpu_scene_only = use_gpu;
+
         if !background {
             let was_open = settings_overlay.is_open();
             let down = SETTINGS_INPUT_KEYS.map(platform::key_down);
@@ -1251,47 +1300,110 @@ fn run_app(
                 if escape_pressed {
                     break;
                 }
-                platform::poll_pad_from_keyboard(&mut g.cpu.mem.pad);
+                platform::poll_pad_from_input(
+                    &mut g.cpu.mem.pad,
+                    settings_overlay.config.gamepad_enabled,
+                    settings_overlay.config.deadzone_pct,
+                );
             }
         }
         if !settings_blocked_frame {
             if native_window { g.run_native(steps); } else { g.run(steps); }
         }
         if !background {
-            if let Some(w) = &window {
+            if let Some(w) = window.as_mut() {
                 if w.pump() {
                     break;
                 }
-                if settings_overlay.is_open() {
+                w.set_fullscreen(settings_overlay.config.fullscreen);
+
+                fps_frames += 1;
+                let fps_dt = fps_mark.elapsed().as_secs_f64();
+                if fps_dt >= 0.5 {
+                    fps_display = fps_frames as f64 / fps_dt;
+                    fps_frames = 0;
+                    fps_mark = std::time::Instant::now();
+                }
+
+                let hud = settings::RuntimeHudInfo {
+                    fps: fps_display,
+                    tris: g.cpu.mem.last_ta_scene.as_ref().map(|s| s.stats.tris).unwrap_or(0),
+                    vmu_reads: g.cpu.mem.vmu.reads,
+                    vmu_writes: g.cpu.mem.vmu.writes,
+                    gpu_active: use_gpu,
+                    gpu_info: Some(gpu_probe_info.clone()),
+                };
+
+                let mut presented_gpu = false;
+                if use_gpu {
+                    if let Some(renderer) = gpu.as_mut() {
+                        let cfg = settings_overlay.config.present_config();
+                        let ov_buf = settings_overlay.render_argb_overlay(&hud);
+                        let ov_layer = ov_buf.as_ref().map(|(pixels, ow, oh)| gpu::OverlayLayer {
+                            pixels,
+                            width: *ow,
+                            height: *oh,
+                        });
+                        let res = if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                            gpu::GpuBackend::present_scene(renderer, scene, &cfg, ov_layer)
+                        } else if let Some(f) = &g.frame {
+                            gpu::GpuBackend::present_framebuffer(renderer, &f.pixels, f.width, f.height, &cfg, ov_layer)
+                        } else if let Some(c) = &canvas {
+                            view::draw(c, &g, disc_path);
+                            let px = c.pixels();
+                            gpu::GpuBackend::present_framebuffer(renderer, &px, WIDTH as u32, HEIGHT as u32, &cfg, ov_layer)
+                        } else {
+                            Ok(())
+                        };
+                        if res.is_ok() {
+                            presented_gpu = true;
+                        }
+                    }
+                }
+
+                if !presented_gpu {
+                    let needs_overlay = settings_overlay.is_open() || settings_overlay.config.show_fps;
                     if let Some(f) = &g.frame {
-                        if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
-                            settings_overlay.draw_over(
-                                &overlay_canvas,
-                                &f.pixels,
-                                f.width as i32,
-                                f.height as i32,
-                            );
-                            w.present(&overlay_canvas.pixels(), f.width as i32, f.height as i32);
+                        if needs_overlay {
+                            if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
+                                settings_overlay.draw_over(
+                                    &overlay_canvas,
+                                    &f.pixels,
+                                    f.width as i32,
+                                    f.height as i32,
+                                    &hud,
+                                );
+                                w.present(&overlay_canvas.pixels(), f.width as i32, f.height as i32);
+                            } else {
+                                w.present(&f.pixels, f.width as i32, f.height as i32);
+                            }
                         } else {
                             w.present(&f.pixels, f.width as i32, f.height as i32);
                         }
                     } else if let Some(c) = &canvas {
                         view::draw(c, &g, disc_path);
-                        let base = c.pixels();
-                        settings_overlay.draw_over(c, &base, WIDTH, HEIGHT);
+                        if needs_overlay {
+                            let base = c.pixels();
+                            settings_overlay.draw_over(c, &base, WIDTH, HEIGHT, &hud);
+                        }
                         w.present(&c.pixels(), WIDTH, HEIGHT);
                     }
-                } else if let Some(f) = &g.frame {
-                    w.present(&f.pixels, f.width as i32, f.height as i32);
-                } else if let Some(c) = &canvas {
-                    view::draw(c, &g, disc_path);
-                    w.present(&c.pixels(), WIDTH, HEIGHT);
                 }
+                let backend_tag = if presented_gpu {
+                    format!(
+                        "GPU {} {}",
+                        settings_overlay.config.internal_scale.short_label(),
+                        settings::upscaler_label(settings_overlay.config.upscaler)
+                    )
+                } else {
+                    "CPU SW".to_owned()
+                };
                 w.set_title(&format!(
-                    "Curvafaro - Sega GT | frame {} | {}M instr | render {} | PC 0x{:08x}",
+                    "Curvafaro - Sega GT | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
+                    backend_tag,
+                    fps_display,
                     g.cpu.mem.video.frame,
                     g.cpu.steps / 1_000_000,
-                    g.cpu.mem.render_count,
                     g.cpu.pc
                 ));
             }
@@ -1313,8 +1425,11 @@ fn run_app(
                 break;
             }
         }
-        if shot.is_none() {
-            std::thread::sleep(Duration::from_millis(8));
+        if shot.is_none() && settings_overlay.config.frame_limit_60 && !use_gpu {
+            let budget = Duration::from_micros(16_667);
+            if let Some(rem) = budget.checked_sub(frame_start.elapsed()) {
+                std::thread::sleep(rem);
+            }
         }
         if g.stopped.is_some() {
             break;

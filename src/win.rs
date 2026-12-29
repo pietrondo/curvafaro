@@ -20,6 +20,11 @@ const SW_SHOW: i32 = 5;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
+const GWL_STYLE: i32 = -16;
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
+const HWND_TOP: isize = 0;
 const PM_REMOVE: u32 = 0x0001;
 const WM_DESTROY: u32 = 0x0002;
 const WM_QUIT: u32 = 0x0012;
@@ -53,11 +58,39 @@ struct Msg {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Rect {
     left: i32,
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct XInputGamepad {
+    buttons: u16,
+    left_trigger: u8,
+    right_trigger: u8,
+    thumb_lx: i16,
+    thumb_ly: i16,
+    thumb_rx: i16,
+    thumb_ry: i16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct XInputState {
+    packet_number: u32,
+    gamepad: XInputGamepad,
 }
 
 #[repr(C)]
@@ -112,6 +145,17 @@ extern "system" {
     fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
     fn GetAsyncKeyState(key: i32) -> i16;
     fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+    fn SetWindowLongW(hwnd: Hwnd, index: i32, new_long: i32) -> i32;
+    fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> *mut c_void;
+    fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *const c_void;
 }
 
 #[link(name = "gdi32")]
@@ -149,6 +193,78 @@ pub struct Window {
     pub hwnd: Hwnd,
     pub width: i32,
     pub height: i32,
+    fullscreen: bool,
+    saved_style: i32,
+    saved_rect: Rect,
+}
+
+type FnXInputGetState = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
+
+fn xinput_get_state_fn() -> Option<FnXInputGetState> {
+    static FN: std::sync::OnceLock<Option<FnXInputGetState>> = std::sync::OnceLock::new();
+    *FN.get_or_init(|| unsafe {
+        for dll in ["xinput1_4.dll", "xinput9_1_0.dll"] {
+            let w = wide(dll);
+            let h = LoadLibraryW(w.as_ptr());
+            if !h.is_null() {
+                let p = GetProcAddress(h, c"XInputGetState".as_ptr());
+                if !p.is_null() {
+                    return Some(std::mem::transmute::<*const c_void, FnXInputGetState>(p));
+                }
+            }
+        }
+        None
+    })
+}
+
+/// Polls keyboard and optional Windows XInput gamepad onto the Dreamcast Maple pad.
+pub fn poll_pad_from_input(pad: &mut crate::dc::mem::Pad, gamepad_enabled: bool, deadzone_pct: u8) {
+    poll_pad_from_keyboard(pad);
+    if !gamepad_enabled {
+        return;
+    }
+    let Some(get_state) = xinput_get_state_fn() else {
+        return;
+    };
+    let mut st = XInputState::default();
+    if unsafe { get_state(0, &mut st) } != 0 {
+        return;
+    }
+    let gp = st.gamepad;
+    // XInput button bitmasks -> Dreamcast Maple bits
+    if gp.buttons & 0x0001 != 0 { pad.buttons |= 0x0010; } // DPAD_UP
+    if gp.buttons & 0x0002 != 0 { pad.buttons |= 0x0020; } // DPAD_DOWN
+    if gp.buttons & 0x0004 != 0 { pad.buttons |= 0x0040; } // DPAD_LEFT
+    if gp.buttons & 0x0008 != 0 { pad.buttons |= 0x0080; } // DPAD_RIGHT
+    if gp.buttons & 0x0010 != 0 { pad.buttons |= 0x0008; } // START
+    if gp.buttons & 0x1000 != 0 { pad.buttons |= 0x0004; } // A
+    if gp.buttons & 0x2000 != 0 { pad.buttons |= 0x0002; } // B
+    if gp.buttons & 0x4000 != 0 { pad.buttons |= 0x0400; } // X
+    if gp.buttons & 0x8000 != 0 { pad.buttons |= 0x0200; } // Y
+
+    if gp.right_trigger > pad.right_trigger {
+        pad.right_trigger = gp.right_trigger;
+    }
+    if gp.left_trigger > pad.left_trigger {
+        pad.left_trigger = gp.left_trigger;
+    }
+    let dz = (deadzone_pct.clamp(5, 45) as f32 / 100.0) * 32767.0;
+    let map_axis = |v: i16, invert: bool| -> Option<u8> {
+        let f = v as f32;
+        if f.abs() < dz {
+            return None;
+        }
+        let norm = ((f.abs() - dz) / (32767.0 - dz)).clamp(0.0, 1.0) * f.signum();
+        let signed = if invert { -norm } else { norm };
+        Some(((signed * 127.0 + 128.0).round() as i32).clamp(0, 255) as u8)
+    };
+    if let Some(jx) = map_axis(gp.thumb_lx, false) {
+        pad.joy_x = jx;
+    }
+    if let Some(jy) = map_axis(gp.thumb_ly, true) {
+        pad.joy_y = jy;
+    }
+    pad.connected = true;
 }
 
 /// Un tasto virtuale è premuto in questo momento (GetAsyncKeyState).
@@ -259,8 +375,65 @@ impl Window {
             if background {
                 SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-            Some(Window { hwnd, width, height })
+            Some(Window {
+                hwnd,
+                width,
+                height,
+                fullscreen: false,
+                saved_style: style as i32,
+                saved_rect: Rect { left: 0, top: 0, right: width, bottom: height },
+            })
         }
+    }
+
+    /// Toggles borderless fullscreen mode on the monitor containing this window.
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.fullscreen == fullscreen || self.hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            if fullscreen {
+                self.saved_style = GetWindowLongW(self.hwnd, GWL_STYLE);
+                let _ = GetWindowRect(self.hwnd, &mut self.saved_rect);
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MonitorInfo {
+                    cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                    rc_monitor: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                    rc_work: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                    dw_flags: 0,
+                };
+                if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    let r = mi.rc_monitor;
+                    SetWindowLongW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE) as i32);
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOP,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                    );
+                }
+            } else {
+                let r = self.saved_rect;
+                SetWindowLongW(self.hwnd, GWL_STYLE, self.saved_style);
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOP,
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(640),
+                    (r.bottom - r.top).max(480),
+                    SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        self.fullscreen = fullscreen;
+    }
+
+    pub fn raw_hwnd(&self) -> *mut c_void {
+        self.hwnd
     }
 
     pub fn set_title(&self, text: &str) {
