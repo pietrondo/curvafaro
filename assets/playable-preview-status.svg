@@ -6,7 +6,7 @@
   <text x="925" y="48" text-anchor="end" fill="#62d98a" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">80%</text>
   <rect x="32" y="66" width="896" height="14" rx="7" fill="#273646"/>
   <rect x="32" y="66" width="717" height="14" rx="7" fill="#62d98a"/>
-  <text x="32" y="108" fill="#9ba9b8" font-family="Segoe UI, sans-serif" font-size="14">8 / 10 equally weighted release-preview gates passed (v0.1.5)</text>
+  <text x="32" y="108" fill="#9ba9b8" font-family="Segoe UI, sans-serif" font-size="14">8 / 10 equally weighted release-preview gates passed (v0.1.6)</text>
   <text x="32" y="143" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">GATE</text>
   <text x="928" y="143" text-anchor="end" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">STATUS</text>
 

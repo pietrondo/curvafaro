@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-30
+
+**Default to native x86-64 execution on direct double-click launch** (`37.8+ FPS` across 1,651 frames instead of falling back to the 7–10 FPS interpreter when `--native-window` is omitted) + structured release roadmap across `README.md`, `TODO.md`, and Beads.
+
+### Fixed (2026-12-30)
+- **Direct launch uses compiled native x86-64 AOT by default (`src/main.rs`)**:
+  - Launching a locally compiled `segagt.exe` directly (e.g. double-clicking without `--native-window`) previously fell back to `g.run(steps)` (7–10 FPS) instead of `g.run_native_frame(steps)`. When `gen::is_compiled()` is true and neither `--screenshot` nor `--self-test` is requested, `segagt` now always starts in native x86-64 AOT mode (`37.8 FPS` measured over 6.59B instructions / 1,651 frames in D3D11 window).
+  - Added an explicit `NATIVE x86-64` indicator to the window title bar so the active execution mode is always visible at a glance.
+
+### Documentation (2026-12-30)
+- Added structured release roadmap (`v0.1.7` → `v0.2.0` → `v0.2.5` → `v0.3.0` → `v0.4.0`) synchronized across `README.md`, `TODO.md`, and Beads (`pietr-uuew.10`–`pietr-uuew.14`).
+
 ## [0.1.5] - 2026-12-30
 
 **6.2x faster native x86-64 AOT runtime (`1.5B` steps: `51s–59s → 8.88s`, ~169M SH-4 steps/sec)**, clean CRI Sofdec FMV playback (fixed SH-4 `SWAP.B` bug + live D3D11 VRAM texture refresh), and clean black screen transitions between splashes/FMVs/menus.

@@ -1571,7 +1571,8 @@ fn run_app(
                         "CPU SW".to_owned()
                     };
                     w.set_title(&format!(
-                        "Curvafaro - Sega GT | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
+                        "Curvafaro - Sega GT | {} | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
+                        if native_window { "NATIVE x86-64" } else { "DIAG" },
                         backend_tag,
                         fps_display,
                         g.cpu.mem.video.frame,
@@ -1915,12 +1916,16 @@ fn main() {
         return;
     }
 
+    let screenshot = arg_value(&args, "--screenshot");
+    let self_test = arg_value(&args, "--self-test");
+    let use_native_window = args.iter().any(|a| a == "--native-window")
+        || (gen::is_compiled() && screenshot.is_none() && self_test.is_none());
     run_app(
         &disc,
-        arg_value(&args, "--screenshot"),
+        screenshot,
         arg_value(&args, "--frame"),
-        arg_value(&args, "--self-test"),
-        args.iter().any(|a| a == "--native-window"),
+        self_test,
+        use_native_window,
     );
     println!("tempo totale: {:?}", started.elapsed());
 }

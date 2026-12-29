@@ -4,6 +4,7 @@ Live issue tracking is maintained in **Beads** (`bd`) under epic **`pietr-uuew`*
 This file summarizes the current state and remaining milestones.
 
 ## Done
+- [x] **Default to `NATIVE x86-64` on direct launch (`0.1.6`, 2026-12-30)**: launching a compiled `segagt.exe` directly without `--native-window` now defaults to native x86-64 AOT (`37.8 FPS` measured over 6.59B instructions / 1,651 frames in D3D11 window) instead of falling back to the interpreter, with an explicit `NATIVE x86-64` title-bar indicator.
 - [x] **Native x86-64 AOT 6.2x speedup + CRI Sofdec `SWAP.B` & D3D11 VRAM texture refresh fixes (`0.1.5`, 2026-12-30)**: fixed SH-4 `SWAP.B` upper-16-bit preservation (fixing CRI Sofdec MPEG-1 bitstream refill corruption), added live `UpdateSubresource` D3D11 GPU texture refresh, removed debug overlay flash during blank scene transitions, and sped up native AOT `1.5B` boot from `51s–59s` → **`8.88s`** (~169M SH-4 steps/sec) via intra-function AOT loops, block-level step/video coalescing, inlined RAM/AICA bus paths, direct `p1_table()` dispatch, batched ARM7 stepping, and `-O3` runtime crates.
 - [x] **32-crate parallel local AOT build & zero-prerequisite portable Rust installer (`0.1.3`–`0.1.4`, 2026-12-29)**: decoupled `segagt-core` + 32 parallel `part_000..part_031` crates (`19m 33s → 2m 19s` cold, `<5s` warm runtime rebuilds) and automatic portable `x86_64-pc-windows-gnu` / Linux rustup installer (`--install-rust`).
 - [x] `pietr-uuew.5` — **Strict Native x86-64 AOT (`segagt --native`) verified to 3D Race Track (`0.1.2`, 2026-12-29)**: added VMU completion callback `0x8c054598` (`6,914` functions in `325` modules, `0` unemitted opcodes) and verified strict native x86-64 continuously through **`10,500,000,109` guest instructions (`2,120,433,464` native blocks, zero interpreter fallback, `bad=0`)** across Title Screen (`2.2B`), `MODE SELECT` with VMU (`3.2B`), 3D `PEUGEOT 206 XS` (`5.6B`, `tris=2133`), and 3D `DEEP ROCK ROAD` Race Track (`10.5B`, `polys=1311, tris=7158, textures=71, bad=0`). Removed interpreter preview selector from launcher GUI & `recomplauncher.json`.
@@ -26,16 +27,25 @@ This file summarizes the current state and remaining milestones.
 
 - [x] **First authentic 3D Car Preview & 3D Race Track rendered (`diag` interpreter + software PVR2 TA rasterizer, 2026-12-29)**: fixed SH-4 FPU `0x__FD` decode collision (`FTRV`, `FSCHG`, `FRCHG`, `FPCHG` were swallowed by `Op::Fsca`), implemented `FRCHG`/`FSCHG`/`FPCHG`, fixed `FIPR` (`nn`/`mm` vector indices) and `FTRV` (`n & 0xC` + alternate bank `XMTRX`), emitted all 5 in AOT `emit.rs`, and fixed PVR2 TA 32B/64B polygon header framing + empty-EOL Store Queue residue handling (matching Flycast `ta.cpp`). Verified via scripted `--press`/`--snap`: 3D `PEUGEOT 206 XS` (`5.6B`, `tris=2207, bad=0`), 3D `DEEP ROCK ROAD` diorama (`6.1B–9.2B`, `tris=2251, bad=0`), and **3D `DEEP ROCK ROAD` in-race track** (`9.5B–10.5B`, `render=1268, polys=1311, tris=7023, textures=71, bad=0`, `GDROM reads=111 sectors=9135`).
 
-## In Progress
-- [ ] Verify live driving controls/HUD/physics past the race intro camera on `DEEP ROCK ROAD` in strict native x86-64 `segagt --native-window`.
+## Release Roadmap (synced with Beads epic `pietr-uuew`)
 
-## Next Milestones
-- [x] Reach and capture authentic Sega GT Title / `PRESS START BUTTON` (`target/menu-3000.png`), `NEW GAME / CONTINUE` (`target/mainmenu-2700.png`), **`MODE SELECT` Main Menu** (`target/newgame-3200.png`), **3D `PEUGEOT 206 XS`**, and **3D `DEEP ROCK ROAD` Race Track** (`target/race5-9500m.png`, `target/race5-10000m.png`).
-- [ ] Verify active driving/HUD/physics past the race intro camera on `DEEP ROCK ROAD`.
-- [x] `pietr-uuew.9` — **GPU 3D Hardware Renderer (zero-dependency Direct3D 11 for NVIDIA/AMD/Intel) & Upscaling (`0.1.1`, 2026-12-29)**: structured `TaScene` extraction on `STARTRENDER` bypassing CPU rasterization (`gpu_scene_only`), hardware 3D PVR2 HLSL pipeline (`1x`–`4K` internal resolution, `1/w` depth, VRAM→GPU texture cache, TSP blending, UserTileClip), GPU upscalers (**FSR/RCAS**, **NIS Sharpen**, **Bicubic**, **Bilinear**, **Nearest**, plus dynamic `sl.interposer.dll` NVIDIA DLSS probe with automatic FSR/RCAS fallback), and swapchain ARGB overlay composition.
-- [x] `pietr-uuew.8` — **Interactive `F9` In-game Settings Overlay, Borderless Fullscreen, XInput & Launcher Configurator (`0.1.1`, 2026-12-29)**: 4-tab `F9` menu (`GRAPHICS`, `AUDIO`, `CONTROLS`, `GENERAL`) wired in both `segagt --native-window` and `diag --window`, live GPU/DLSS/VMU/FPS HUD, dynamic `xinput1_4.dll` gamepad support with deadzone, persistent `{data}/game-settings.toml`, synced with `curvafaro-launcher` and `recomplauncher.json`.
-- [ ] Regenerate `src/gen/` via `--prepare` and verify full native x86-64 AOT `segagt` boot + performance through `MODE SELECT` and race.
-- [ ] Hook up host audio output from AICA wave memory / DSP (and fix remaining ARM7 instruction gaps).
-- [x] **Persistent 128 KB Dreamcast VMU saves (`src/dc/vmu.rs`, 2026-12-29)**: Maple Port A slot 1 VMU (`vmu_a1.bin` under `RECOMPLAUNCHER_DATA/saves/`) with formatted 200-free-block FAT and atomic save persistence.
-- [x] **Dual-disc `.nrg` + `.cdi` (`Sega GT (Europe)[DCP].cdi`) & RecompLauncher `0.1.0` CI/Release (2026-12-29)**: dynamic ISO9660 geometry + DiscJuggler CDI TOC parser, dual verified hashes in launcher UI & `recomplauncher.json`, copyable Activity log, and GitHub Actions Windows x64 + Linux x86-64 release workflow.
-- [ ] Complete RecompLauncher clean-PC packaging verification on Windows + Linux.
+### `v0.1.7` — Live 3D Driving & Attract-Mode AOT Completeness (`pietr-uuew.11`)
+- [ ] Add attract-mode race target `0x8c070804` (and contiguous siblings) to `functions.extra`.
+- [ ] Verify active driving controls, HUD, physics, lap completion, and VMU save past the `DEEP ROCK ROAD` intro camera in strict native x86-64 `segagt`.
+
+### `v0.2.0` — Host AICA Audio Output (`pietr-uuew.12`)
+- [ ] Mix AICA 64-channel PCM/ADPCM wave memory at 44.1 kHz stereo and stream to host audio (WASAPI on Windows, ALSA/PulseAudio on Linux).
+- [ ] Wire live `F9` Master Volume and Mute controls to the host audio mixer and verify BGM, engine, and race SFX.
+
+### `v0.2.5` — Advanced GPU Video Filters & D3D11 Pipeline Optimizations (`pietr-uuew.13`)
+- [ ] Add 16x Anisotropic Filtering and 2x/4x MSAA to the Direct3D 11 3D PVR2 pass.
+- [ ] Add new GPU post-process filters to `F9` & launcher: **FXAA**, **Lanczos3**, **CRT / Scanlines**, and **xBRZ** alongside FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, and DLSS Auto.
+- [ ] Move CRI Sofdec YUV422→RGBA conversion to a GPU pixel shader, add VRAM dirty-page tracking (skip CPU hashing of static textures), switch swapchain to `DXGI_SWAP_EFFECT_FLIP_DISCARD` with tearing support, and add true 16:9 widescreen FOV without stretch.
+
+### `v0.3.0` — Native Linux Window (Vulkan/wgpu) & Multi-Platform QA (`pietr-uuew.14`)
+- [ ] Implement interactive Linux x86-64 window, hardware GPU renderer, and gamepad input.
+- [ ] Complete clean-PC end-to-end RecompLauncher Easy Setup (`--install-rust`) QA on Windows and Linux.
+
+### `v0.4.0` — Modding Architecture (`pietr-uuew.10`)
+- [ ] Add GD-ROM VFS asset override layer (`mods/`), hash-based HD texture replacement in the GPU texture cache, and data-driven car/track/camera/60fps hooks.
+- [ ] Add mod enable/load-order UI in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`).

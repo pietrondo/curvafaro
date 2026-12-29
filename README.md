@@ -25,7 +25,7 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT reaches `MODE SELECT`, 3D Car Select & 3D `DEEP ROCK ROAD` Race Track (`v0.1.5`)
+## Status: Strict Native x86-64 AOT reaches `MODE SELECT`, 3D Car Select & 3D `DEEP ROCK ROAD` Race Track (`v0.1.6`)
 
 ![Playability roadmap](assets/playable-preview-status.svg)
 
@@ -67,11 +67,17 @@ milestones.
 
 Windows x64 is the primary tested platform (native D3D11 window, XInput, portable GNU Rust toolchain). Linux x86-64 builds and runs all CLI/verification workflows.
 
-**Prossimi passi**
+## Roadmap
 
-1. Verificare guida attiva, HUD di gara e fisica oltre la camera introduttiva di `DEEP ROCK ROAD` in `segagt --native-window`.
-2. Collegare l'uscita audio host dalla wave memory / DSP dell'AICA.
-3. Aggiungere nuovi filtri e ottimizzazioni video nella pipeline GPU Direct3D 11.
+Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored in [`TODO.md`](TODO.md):
+
+| Target | Milestone | Beads | Scope |
+| --- | --- | --- | --- |
+| **`v0.1.7`** | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Add attract-mode target `0x8c070804` (and siblings) to `functions.extra`; verify full active driving past the `DEEP ROCK ROAD` intro camera (steering, gas, brake, gearbox, race HUD, full lap, VMU save) with zero AOT stops. |
+| **`v0.2.0`** | **Host AICA Audio Output** | `pietr-uuew.12` | Stream 44.1 kHz stereo PCM from AICA wave memory/ADPCM channels to WASAPI (Windows) and ALSA/PulseAudio (Linux), wired to `F9` Master Volume & Mute. |
+| **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
+| **`v0.3.0`** | **Native Linux Window (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Full windowed GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
+| **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
 
 ## Your copy
 
@@ -177,7 +183,7 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (`v0.1.5`)
+## RecompLauncher Easy Setup (`v0.1.6`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Scegli una delle due immagini Dreamcast europee verificate:
