@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-29
+
+Hardware GPU 3D PVR2 rendering & upscaling (`pietr-uuew.9`) plus interactive in-game `F9` settings overlay & XInput gamepad support (`pietr-uuew.8`), keeping root `Cargo.toml` at **zero external dependencies** for offline local AOT builds.
+
+### Added (2026-12-29)
+- **Hardware Direct3D 11 GPU 3D PVR2 renderer & upscaling (`src/gpu/`, `src/dc/pvr2_ta.rs`, `pietr-uuew.9`)**:
+  - Added structured PVR2 TA scene extraction (`TaScene`, `GpuVertex`, `GpuBatch`, `GpuTexture`, `extract_scene`) on `STARTRENDER`; when GPU mode is active (`gpu_scene_only = true`), CPU per-pixel rasterization is bypassed completely.
+  - Built a zero-dependency native Windows Direct3D 11 GPU backend (`d3d11.dll`, `dxgi.dll`, `d3dcompiler_47.dll`) that selects the highest-VRAM hardware GPU adapter (verified on NVIDIA GeForce RTX 4060 Laptop GPU) and compiles HLSL shaders at runtime:
+    - **Pass 1 (3D PVR2)**: renders Dreamcast Opaque, Punch-Through, and Translucent batches at configurable internal resolution (`1x 640×480`, `2x 1280×960`, `3x 1920×1440`, `4x 2560×1920`, `4K 3840×2160`) with monotonic `1/w` `D32_FLOAT` depth (`GREATER_EQUAL`), VRAM→GPU RGBA8 texture cache, Decal/Modulate/DecalAlpha/ModulateAlpha shading, specular offset color, punch-through alpha discard, TSP blend modes, UV clamp/wrap/flip, and UserTileClip scissor.
+    - **Pass 2 (Upscaling & Sharpening)**: GPU post-process upscalers (**FSR / RCAS** 5-tap edge-preserving sharpening, **NIS Sharpen**, **Bicubic** 16-tap Catmull-Rom, **Bilinear**, **Nearest**, plus **DLSS Auto** which dynamically probes NVIDIA Streamline `sl.interposer.dll` and falls back cleanly to FSR/RCAS when absent) with `4:3`, `16:9`, and `Stretch` aspect-ratio viewports and automatic swapchain resize.
+    - **Pass 3 (Overlay)**: alpha-blended ARGB overlay and live FPS/GPU HUD composited over the swapchain.
+  - Added non-Windows `src/gpu/stub.rs` fallback so Linux x86-64 builds and tests stay green.
+- **Interactive in-game `F9` settings overlay, borderless fullscreen & XInput (`src/settings.rs`, `src/win.rs`, `pietr-uuew.8`)**:
+  - Upgraded the `F9` in-game settings overlay (wired into both `segagt --native-window` and `diag --window`) with 4 interactive tabs (**GRAPHICS**, **AUDIO**, **CONTROLS**, **GENERAL**), live GPU adapter & DLSS runtime detection readout, instant live switching of renderer, internal 3D resolution, upscaler, sharpness, aspect ratio, VSync, borderless fullscreen, master volume/mute, XInput gamepad enable & stick deadzone, FPS/GPU HUD, 60 FPS cap, VMU read/write counters, and immediate persistence to `{data}/game-settings.toml`.
+  - Added dynamic Windows XInput (`xinput1_4.dll` / `xinput9_1_0.dll`) gamepad polling (left stick with configurable deadzone, D-Pad, A/B/X/Y/START, LT/RT analog triggers) merged with keyboard input, plus `Window::set_fullscreen`.
+- **Launcher & RecompLauncher `0.1.1` integration**:
+  - Added Graphics Renderer (`GPU Hardware (Direct3D 11)` / `CPU Software`), Internal 3D Resolution (`1x`..`4K`), Upscaling Filter (`FSR/RCAS`, `NIS`, `Bicubic`, `Bilinear`, `Nearest`, `DLSS Auto -> FSR`), and `1920x1080` window resolution to `crates/curvafaro-launcher` and `recomplauncher.json` (`system.windows.graphics: { "d3d11": "11.0" }`, `saves` includes `{data}/game-settings.toml`), with timestamp-aware sync so launcher edits and in-game `F9` edits never clobber each other.
+
 ## [0.1.0] - 2026-12-29
 
 First RecompLauncher-ready Windows x64 & Linux x86-64 development preview (`curvafaro-0.1.0-windows-x64.zip`, `curvafaro-0.1.0-linux-x86_64.tar.gz`) with dual verified European disc support (`.nrg` and `.cdi`), persistent 128 KB Dreamcast VMU saves (`{data}/saves/vmu_a1.bin`), authentic 3D car & `DEEP ROCK ROAD` track rendering, O(1) native AOT dispatch, and copyable in-launcher logs.

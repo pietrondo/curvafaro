@@ -177,27 +177,30 @@ blocco dei registri del drive: vanno emulati a parte.
 3. Serve il blocco **display** per presentare il frame (gia' scritto in
    `src/dc/pvr2.rs`, unita' dell'indirizzo ancora da verificare).
 
-## 7. Architettura Renderer 3D Hardware GPU (`wgpu` — NVIDIA GeForce & AMD Radeon)
+## 7. Renderer 3D Hardware GPU & Upscaling (implementato in `0.1.1`, `src/gpu/`)
 
-Lo stato raggiunto fino a `MODE SELECT` (640×480, `bad=0`) utilizza il rasterizer software
-CPU in `src/dc/pvr2_ta.rs` e il blit GDI in `src/win.rs`. Per ottenere **60 FPS stabili in gara 3D**
-e risoluzioni native/HD/4K su PC x86-64 con GPU **NVIDIA GeForce** e **AMD Radeon**,
-il renderer hardware sostituisce solo il backend di rasterizzazione e presentazione mantenendo
-invariato il parser della TA list:
+Per mantenere **zero dipendenze esterne** in `app/Cargo.toml` (requisito chiave per la build
+locale offline `cargo build --release --bin segagt --locked --offline` di RecompLauncher),
+il renderer hardware GPU su Windows usa direttamente le API COM **Direct3D 11** di sistema
+(`d3d11.dll`, `dxgi.dll`, `d3dcompiler_47.dll`) in `src/gpu/d3d11.rs` (con stub non-Windows
+in `src/gpu/stub.rs`), supportando nativamente GPU **NVIDIA GeForce**, **AMD Radeon** e **Intel**:
 
-1. **API GPU (`wgpu` → Direct3D 12 su Windows, Vulkan su Linux/Windows)**:
-   - Un solo backend cross-vendor testato nativamente sui driver **NVIDIA** e **AMD Radeon**.
-   - Compatibile con RecompLauncher (`system.windows.graphics: { "d3d12": "12", "vulkan": "1.2" }`, `looks.graphics: "d3d12"`).
-2. **Separazione `TaScene` (CPU) → `GpuRenderer` (GPU)**:
-   - Il parser TA (`pvr2_ta.rs`) produce liste strutturate per frame (`Opaque`, `PunchThrough`, `Translucent`) con vertici `(x, y, 1/w, u, v, base_rgba, offset_rgba)` e descrittori di stato TSP/TCW.
-   - `GpuRenderer` carica vertici/indici in un ring buffer GPU per frame (`wgpu::Buffer`), raggruppa le draw call per stato pipeline/texture e rasterizza su render target MSAA/HD (`640×480` fino a `4K`).
-3. **Texture Cache VRAM → GPU**:
-   - Chiave `(vram_addr, width, height, pixel_format, scan_order, palette_hash, vram_write_epoch)`.
-   - Decode on-demand (twiddled, stride, VQ, paletted 4/8bpp, YUV422) caricato una sola volta in `wgpu::Texture` (RGBA8) e invalidato solo quando DMA/SQ/CPU scrivono sull'intervallo VRAM della texture.
-4. **Shader WGSL PVR2**:
-   - Proiezione diretta in NDC dalle coordinate schermo Dreamcast (`640×480`) con profondità `1/w` (GreaterEqual, esattamente come ISP PowerVR2).
-   - Shading: `Decal` / `Modulate` / `DecalAlpha` / `ModulateAlpha`, colore speculare (`offset_rgba`), alpha test (`PunchThrough`), blending sorgente/destinazione TSP, nebbia lineare/tabellare PVR2.
-5. **Fallback 2D / FMV**:
-   - Quando la scena non usa la TA (FMV Sofdec / framebuffer 2D scritto direttamente in VRAM), carica il framebuffer VRAM come texture fullscreen GPU ed esegue upscaling bilineare/aspect-preserving (`4:3` / stretch) senza GDI.
-6. **Workspace separato (come `curvafaro-launcher`)**:
-   - Per preservare la build offline zero-dipendenze del runtime base quando serve, il renderer `wgpu` verrà abilitato tramite feature/crate dedicato (`curvafaro-gpu`) condiviso con il runtime x86-64 AOT.
+1. **Separazione `TaScene` (CPU) → `GpuRenderer` (GPU)**:
+   - `extract_scene()` in `src/dc/pvr2_ta.rs` estrae su `STARTRENDER` vertici `GpuVertex` (52 byte),
+     batch `GpuBatch` (Opaque / Punch-Through / Translucent, stato ISP/TSP, `UserTileClip`) e
+     texture RGBA8 (`GpuTexture`). Con `gpu_scene_only = true` il rasterizer CPU pixel-per-pixel
+     viene completamente saltato.
+2. **Pass 1 — Rasterizzazione 3D PVR2 su GPU (`VS_PVR2` / `PS_PVR2`)**:
+   - Render target configurabile da `1x` (`640×480`) fino a **`4K` (`3840×2160`)**, depth buffer
+     `D32_FLOAT` con confronto `GREATER_EQUAL` e profondità monotonica `inv_w / (1 + inv_w)`,
+     cache texture VRAM→GPU (fino a 512 texture), shading PVR2 (`Decal`/`Modulate`/`DecalAlpha`/`ModulateAlpha`),
+     colore speculare `offset`, alpha discard punch-through, blend mode TSP e UV wrap/clamp/flip.
+3. **Pass 2 — Upscaling & Sharpening GPU (`VS_FULLSCREEN` / `PS_UPSCALE`)**:
+   - Filtri selezionabili live via `F9` o dal launcher: **FSR / RCAS** (5-tap edge-preserving),
+     **NIS Sharpen**, **Bicubic** (Catmull-Rom 16-tap), **Bilinear**, **Nearest**, più **DLSS Auto**
+     (probe dinamico di `sl.interposer.dll` con fallback automatico e trasparente a FSR/RCAS se
+     la runtime NVIDIA Streamline non è installata). Gestisce aspect ratio `4:3`, `16:9` e `Stretch`.
+4. **Pass 3 — Compositing Overlay (`PS_OVERLAY`) & Fallback 2D/FMV**:
+   - Le scene puramente 2D/VRAM (splash/FMV) usano `present_framebuffer()` attraverso lo stesso
+     pass di upscaling GPU; il menu `F9` e l'HUD FPS/GPU vengono compositati in alpha-blending
+     sopra lo swapchain DXGI.
