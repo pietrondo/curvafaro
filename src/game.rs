@@ -16,6 +16,165 @@ pub struct BootEvent {
     pub detail: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct MissingAotEntry {
+    pub pc: u32,
+    pub caller_pc: u32,
+    pub caller_op: crate::sh4::Op,
+    pub first_step: u64,
+    pub hits: u64,
+    pub in_image: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnemittedOpHit {
+    pub op: crate::sh4::Op,
+    pub first_pc: u32,
+    pub first_raw: u16,
+    pub first_step: u64,
+    pub hits: u64,
+}
+
+pub struct AotAudit {
+    pub image: Vec<u8>,
+    pub known_blocks: std::collections::HashSet<u32>,
+    pub context_pcs: std::collections::HashSet<u32>,
+    pub missing_entries: std::collections::BTreeMap<u32, MissingAotEntry>,
+    pub unemitted_ops: std::collections::BTreeMap<String, UnemittedOpHit>,
+    pub need_block_lookup: bool,
+    pub last_ctrl_pc: u32,
+    pub last_ctrl_op: crate::sh4::Op,
+    op_supported_normal: [u8; 256],
+    op_supported_ctx: [u8; 256],
+}
+
+impl AotAudit {
+    pub fn new(
+        image: Vec<u8>,
+        known_blocks: std::collections::HashSet<u32>,
+        context_pcs: std::collections::HashSet<u32>,
+    ) -> Self {
+        Self {
+            image,
+            known_blocks,
+            context_pcs,
+            missing_entries: std::collections::BTreeMap::new(),
+            unemitted_ops: std::collections::BTreeMap::new(),
+            need_block_lookup: true,
+            last_ctrl_pc: 0,
+            last_ctrl_op: crate::sh4::Op::Nop,
+            op_supported_normal: [0; 256],
+            op_supported_ctx: [0; 256],
+        }
+    }
+
+    pub fn has_block(&self, pc: u32) -> bool {
+        if self.known_blocks.contains(&pc) {
+            return true;
+        }
+        (0xAC00_0000..=0xACFF_FFFF).contains(&pc)
+            && self.known_blocks.contains(&pc.wrapping_sub(0x2000_0000))
+    }
+
+    fn is_control_op(op: crate::sh4::Op) -> bool {
+        matches!(
+            op,
+            crate::sh4::Op::Bra
+                | crate::sh4::Op::Bsr
+                | crate::sh4::Op::Bt
+                | crate::sh4::Op::Bf
+                | crate::sh4::Op::BtS
+                | crate::sh4::Op::BfS
+                | crate::sh4::Op::Jmp
+                | crate::sh4::Op::Jsr
+                | crate::sh4::Op::Braf
+                | crate::sh4::Op::Bsrf
+                | crate::sh4::Op::Rts
+                | crate::sh4::Op::Rte
+        )
+    }
+
+    #[inline]
+    fn check_op(&mut self, pc: u32, raw: u16, op: crate::sh4::Op, step: u64) {
+        let idx = op as usize;
+        let ctx = !self.context_pcs.is_empty() && self.context_pcs.contains(&pc);
+        let cache = if ctx {
+            &mut self.op_supported_ctx
+        } else {
+            &mut self.op_supported_normal
+        };
+        let state = cache[idx];
+        let supported = if state != 0 {
+            state == 1
+        } else {
+            let ok = crate::sh4::emit::supports_op(op, ctx);
+            cache[idx] = if ok { 1 } else { 2 };
+            ok
+        };
+        if !supported {
+            let key = format!("{op:?}");
+            let entry = self.unemitted_ops.entry(key).or_insert(UnemittedOpHit {
+                op,
+                first_pc: pc,
+                first_raw: raw,
+                first_step: step,
+                hits: 0,
+            });
+            entry.hits += 1;
+        }
+    }
+
+    fn observe_step(&mut self, pc: u32, step: u64, mem: &mut dc::mem::Memory) {
+        if self.need_block_lookup {
+            if !self.has_block(pc) {
+                let base = if (0xAC00_0000..=0xACFF_FFFF).contains(&pc) {
+                    0xAC01_0000u32
+                } else {
+                    0x8C01_0000u32
+                };
+                let in_image = pc >= base
+                    && (pc.wrapping_sub(base) as usize) + 2 <= self.image.len()
+                    && (pc & 1) == 0;
+                let entry = self.missing_entries.entry(pc).or_insert(MissingAotEntry {
+                    pc,
+                    caller_pc: self.last_ctrl_pc,
+                    caller_op: self.last_ctrl_op,
+                    first_step: step,
+                    hits: 0,
+                    in_image,
+                });
+                entry.hits += 1;
+                if in_image {
+                    let discovered =
+                        crate::sh4::discover::discover_from(&self.image, base, &[pc], 64);
+                    for func in &discovered {
+                        for block in &func.blocks {
+                            self.known_blocks.insert(block.addr);
+                        }
+                    }
+                } else {
+                    self.known_blocks.insert(pc);
+                }
+            }
+            self.need_block_lookup = false;
+        }
+        let word = mem.read16(pc);
+        let insn = crate::sh4::decode(word, pc);
+        self.check_op(pc, word, insn.op, step);
+        if insn.op.is_delayed() {
+            let dpc = pc.wrapping_add(2);
+            let dword = mem.read16(dpc);
+            let dinsn = crate::sh4::decode(dword, dpc);
+            self.check_op(dpc, dword, dinsn.op, step);
+        }
+        if Self::is_control_op(insn.op) {
+            self.need_block_lookup = true;
+            self.last_ctrl_pc = pc;
+            self.last_ctrl_op = insn.op;
+        }
+    }
+}
+
 fn untranslated_native_reason(native: bool, pc: u32) -> Option<String> {
     native.then(|| format!("AOT block not compiled for guest PC 0x{pc:08x}"))
 }
@@ -59,6 +218,8 @@ pub struct Game {
     pub idle_skip: bool,
     /// Number of SH-4 cycles fast-forwarded in idle wait loops (diagnostic).
     pub idle_skipped_steps: u64,
+    /// Optional single-pass AOT coverage & opcode gap audit (interpreter mode only).
+    pub aot_audit: Option<AotAudit>,
 }
 
 impl Game {
@@ -91,7 +252,7 @@ impl Game {
         let mut bios = dc::bios::Bios::new();
         bios.install(&mut cpu);
 
-        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None, idle_skip: true, idle_skipped_steps: 0 })
+        Ok(Game { cpu, arm7: dc::arm7::Arm7::new(), bios, disc, entry: 0x8C01_0000, program_sha256, stopped: None, watch: None, watch_hits: Vec::new(), native_blocks: 0, events: Vec::new(), recent: std::collections::VecDeque::with_capacity(64), bad_pr: None, sp_low: None, frame: None, hotspots: std::collections::BTreeMap::new(), hotspot: false, break_at: None, idle_skip: true, idle_skipped_steps: 0, aot_audit: None })
     }
 
     /// Esegue fino a `max_steps` istruzioni; si ferma se il programma esce
@@ -214,6 +375,11 @@ impl Game {
                         self.stopped = Some("il gioco ha chiesto il riavvio al menu del BIOS".to_string());
                         return;
                     }
+                    if let Some(audit) = self.aot_audit.as_mut() {
+                        audit.need_block_lookup = true;
+                        audit.last_ctrl_pc = pc;
+                        audit.last_ctrl_op = crate::sh4::Op::Nop;
+                    }
                     continue;
                 }
             }
@@ -261,10 +427,21 @@ impl Game {
                         kind: "irq",
                         detail,
                     });
+                    if let Some(audit) = self.aot_audit.as_mut() {
+                        audit.need_block_lookup = true;
+                        audit.last_ctrl_pc = interrupted_pc;
+                        audit.last_ctrl_op = crate::sh4::Op::Nop;
+                    }
                     continue;
                 }
             }
+            let audit_allows_skip = self
+                .aot_audit
+                .as_ref()
+                .map(|audit| !audit.need_block_lookup && audit.has_block(pc))
+                .unwrap_or(true);
             if can_idle_skip
+                && audit_allows_skip
                 && self.cpu.mem.idle_spin_loop_at(pc)
                 && !self.cpu.mem.any_tmu_running()
                 && (self.cpu.sr & (1 << 28)) == 0
@@ -349,6 +526,9 @@ impl Game {
                     if let Some(reason) = untranslated_native_reason(native, pc) {
                         self.stopped = Some(reason);
                         return;
+                    }
+                    if let Some(audit) = self.aot_audit.as_mut() {
+                        audit.observe_step(pc, self.cpu.steps, &mut self.cpu.mem);
                     }
                     self.cpu.step();
                     self.cpu.mem.tick_video(1);
@@ -442,7 +622,7 @@ mod native_mode_tests {
             events: Vec::new(), recent: Default::default(), bad_pr: None, sp_low: None,
             frame: None,
             hotspots: Default::default(), hotspot: false, break_at: None,
-            idle_skip: false, idle_skipped_steps: 0,
+            idle_skip: false, idle_skipped_steps: 0, aot_audit: None,
         };
         game.run_native(1);
         assert_eq!(game.cpu.steps, 0);
@@ -494,6 +674,7 @@ mod native_mode_tests {
             break_at: None,
             idle_skip: true,
             idle_skipped_steps: 0,
+            aot_audit: None,
         };
         game.run(4_000_000);
         assert!(game.idle_skipped_steps > 3_500_000, "expected fast-forward, got {}", game.idle_skipped_steps);
@@ -532,9 +713,67 @@ mod native_mode_tests {
             break_at: None,
             idle_skip: true,
             idle_skipped_steps: 0,
+            aot_audit: None,
         };
         game.run(500);
         assert_eq!(game.idle_skipped_steps, 0);
+    }
+
+    #[test]
+    fn aot_audit_records_missing_entry_and_unemitted_op_without_internal_branch_spam() {
+        // 0x8c01_0000: JSR @R1 (0x410B); NOP (0x0009); BRA 0x8c01_0004 (0xAFFE); NOP
+        // 0x8c01_0010 (not in known_blocks):
+        //   0x8c01_0010: DT R0 (0x4010)
+        //   0x8c01_0012: BF 0x8c01_0010 (0x8BFD)  <- internal loop must NOT be flagged
+        //   0x8c01_0014: Unknown (0xFFFF)         <- unemitted op
+        //   0x8c01_0016: RTS (0x000B)
+        //   0x8c01_0018: NOP (0x0009)
+        let base = 0x8C01_0000u32;
+        let words: [u16; 13] = [
+            0x410B, 0x0009, 0xAFFE, 0x0009, 0x0009, 0x0009, 0x0009, 0x0009,
+            0x4010, 0x8BFD, 0xFFFF, 0x000B, 0x0009,
+        ];
+        let image: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut cpu = crate::dc::Cpu::new();
+        cpu.pc = base;
+        cpu.sr = 0x4000_00F0;
+        cpu.r[0] = 3;
+        cpu.r[1] = base + 0x10;
+        cpu.mem.ram[0x1_0000..0x1_0000 + image.len()].copy_from_slice(&image);
+        let mut known = std::collections::HashSet::new();
+        known.insert(base);
+        known.insert(base + 4);
+        let mut game = super::Game {
+            cpu,
+            arm7: crate::dc::arm7::Arm7::new(),
+            bios: crate::dc::bios::Bios::new(),
+            disc: crate::disc::Disc::open("Cargo.toml").unwrap(),
+            entry: base,
+            program_sha256: String::new(),
+            stopped: None,
+            watch: None,
+            watch_hits: Vec::new(),
+            native_blocks: 0,
+            events: Vec::new(),
+            recent: Default::default(),
+            bad_pr: None,
+            sp_low: None,
+            frame: None,
+            hotspots: Default::default(),
+            hotspot: false,
+            break_at: None,
+            idle_skip: false,
+            idle_skipped_steps: 0,
+            aot_audit: Some(super::AotAudit::new(image, known, Default::default())),
+        };
+        game.run(20);
+        let audit = game.aot_audit.as_ref().unwrap();
+        assert_eq!(audit.missing_entries.len(), 1, "{:?}", audit.missing_entries.keys().collect::<Vec<_>>());
+        let entry = &audit.missing_entries[&(base + 0x10)];
+        assert_eq!(entry.caller_pc, base);
+        assert_eq!(entry.caller_op, crate::sh4::Op::Jsr);
+        assert!(entry.in_image);
+        assert!(audit.unemitted_ops.contains_key("Unknown"), "{:?}", audit.unemitted_ops.keys().collect::<Vec<_>>());
     }
 
     #[test]
@@ -568,6 +807,7 @@ mod native_mode_tests {
             break_at: None,
             idle_skip: true,
             idle_skipped_steps: 0,
+            aot_audit: None,
         };
         game.run(400);
         assert_eq!(game.idle_skipped_steps, 0);

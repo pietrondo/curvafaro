@@ -242,6 +242,15 @@ pub(crate) fn aot_float(cpu: &mut Cpu, n: usize) {
     }
 }
 
+pub(crate) fn aot_fcmp_eq(cpu: &mut Cpu, n: usize, m: usize) {
+    let t = if is_double(cpu) {
+        get_d(cpu, n) == get_d(cpu, m)
+    } else {
+        get_f(cpu, n) == get_f(cpu, m)
+    };
+    cpu.set_t(t);
+}
+
 pub(crate) fn aot_fcmp_gt(cpu: &mut Cpu, n: usize, m: usize) {
     let t = if is_double(cpu) {
         get_d(cpu, n) > get_d(cpu, m)
@@ -867,5 +876,29 @@ mod float_tests {
         exec(&mut cpu, &xd_to_dr);
         assert_eq!(cpu.fr[2], 0x99AA_BBCC);
         assert_eq!(cpu.fr[3], 0xDDEE_FF00);
+    }
+
+    #[test]
+    fn aot_fcmp_eq_matches_single_double_and_nan() {
+        let mut cpu = Cpu::new();
+        set_f(&mut cpu, 5, 3.5);
+        set_f(&mut cpu, 3, 3.5);
+        aot_fcmp_eq(&mut cpu, 5, 3);
+        assert!(cpu.t());
+
+        set_f(&mut cpu, 3, -3.5);
+        aot_fcmp_eq(&mut cpu, 5, 3);
+        assert!(!cpu.t());
+
+        set_f(&mut cpu, 5, f32::NAN);
+        set_f(&mut cpu, 3, f32::NAN);
+        aot_fcmp_eq(&mut cpu, 5, 3);
+        assert!(!cpu.t());
+
+        cpu.fpscr = PR;
+        set_d(&mut cpu, 4, 12.25);
+        set_d(&mut cpu, 6, 12.25);
+        aot_fcmp_eq(&mut cpu, 4, 6);
+        assert!(cpu.t());
     }
 }

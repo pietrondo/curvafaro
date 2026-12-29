@@ -7,10 +7,46 @@ use super::decode::{Insn, Op};
 use super::discover::{End, Function};
 
 fn emit_insn(i: &Insn, pc: u32, account_step: bool, out: &mut String) {
-    emit_insn_mode(i, pc, account_step, false, out)
+    let _ = emit_insn_mode(i, pc, account_step, false, out);
 }
 
-fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out: &mut String) {
+/// True when the AOT emitter natively translates `op` (either as a block
+/// terminator or as an inline instruction) without emitting an unconditional
+/// `aot_fault`.
+pub fn supports_op(op: Op, context_ops: bool) -> bool {
+    if matches!(
+        op,
+        Op::Bra
+            | Op::Bt
+            | Op::BtS
+            | Op::Bf
+            | Op::BfS
+            | Op::Bsr
+            | Op::Jsr
+            | Op::Jmp
+            | Op::Braf
+            | Op::Rts
+            | Op::Rte
+    ) {
+        return true;
+    }
+    let mut scratch = String::new();
+    emit_insn_mode(
+        &Insn { op, n: 0, m: 0, d: 0, raw: 0 },
+        0,
+        false,
+        context_ops,
+        &mut scratch,
+    )
+}
+
+fn emit_insn_mode(
+    i: &Insn,
+    pc: u32,
+    account_step: bool,
+    _context_ops: bool,
+    out: &mut String,
+) -> bool {
     let (n, m, d) = (i.n, i.m, i.d);
     // l'immediato come lo vede l'hardware: 32 bit senza segno
     let du = d as u32;
@@ -75,6 +111,7 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         Op::Fdiv => format!("crate::dc::fpu::aot_fdiv(cpu, {n}, {m});"),
         Op::Fneg => format!("crate::dc::fpu::aot_fneg(cpu, {n});"),
         Op::Float => format!("crate::dc::fpu::aot_float(cpu, {n});"),
+        Op::FcmpEq => format!("crate::dc::fpu::aot_fcmp_eq(cpu, {n}, {m});"),
         Op::FcmpGt => format!("crate::dc::fpu::aot_fcmp_gt(cpu, {n}, {m});"),
         Op::FmovReg => format!("crate::dc::fpu::aot_fmov_reg(cpu, {n}, {m});"),
         Op::MovLStoreDec => format!(
@@ -213,71 +250,85 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
         ),
         Op::LdcGbr => format!("cpu.gbr = cpu.r[{n}];"),
         Op::LdcVbr => format!("cpu.vbr = cpu.r[{n}];"),
+        Op::LdcSsr => format!("cpu.ssr = cpu.r[{n}];"),
+        Op::LdcSpc => format!("cpu.spc = cpu.r[{n}];"),
         Op::StcSr => format!("cpu.r[{n}] = cpu.sr;"),
         Op::StcGbr => format!("cpu.r[{n}] = cpu.gbr;"),
         Op::StcVbr => format!("cpu.r[{n}] = cpu.vbr;"),
         Op::LdsLPr => format!(
             "cpu.pr = cpu.mem.read32(cpu.r[{n}]); cpu.r[{n}] = cpu.r[{n}].wrapping_add(4);"
         ),
-        Op::StcLSr if context_ops => format!(
+        Op::StcLSr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.sr);"
         ),
-        Op::StcLGbr if context_ops => format!(
+        Op::StcLGbr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.gbr);"
         ),
-        Op::StcLVbr if context_ops => format!(
+        Op::StcLVbr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.vbr);"
         ),
-        Op::StcLSsr if context_ops => format!(
+        Op::StcLSsr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.ssr);"
         ),
-        Op::StcLSpc if context_ops => format!(
+        Op::StcLSpc => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.spc);"
         ),
-        Op::StcLSgr if context_ops => format!(
+        Op::StcLSgr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.sgr);"
         ),
-        Op::StsLMach if context_ops => format!(
+        Op::StcLBank => {
+            let bank = (m as usize).wrapping_sub(8) & 7;
+            format!(
+                "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.bank[{bank}]);"
+            )
+        }
+        Op::StsLMach => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.mach);"
         ),
-        Op::StsLMacl if context_ops => format!(
+        Op::StsLMacl => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.macl);"
         ),
-        Op::StsLFpul if context_ops => format!(
+        Op::StsLFpul => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.fpul);"
         ),
-        Op::StsLFpscr if context_ops => format!(
+        Op::StsLFpscr => format!(
             "let a = cpu.r[{n}].wrapping_sub(4); cpu.r[{n}] = a; cpu.mem.write32(a, cpu.fpscr);"
         ),
         Op::StsFpscr => format!("cpu.r[{n}] = cpu.fpscr;"),
-        Op::LdcLSr if context_ops => format!(
+        Op::LdcLSr => format!(
             "let a = cpu.r[{n}]; if cpu.sr & 0x40000000 == 0 {{ cpu.aot_fault = Some({pc:#x}); cpu.pc = {pc:#x}; return; }} cpu.sr = cpu.mem.read32(a) & 0x700083f3; cpu.r[{n}] = a.wrapping_add(4); cpu.sync_bank();"
         ),
-        Op::LdcLGbr if context_ops => format!(
+        Op::LdcLGbr => format!(
             "let a = cpu.r[{n}]; cpu.gbr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdcLVbr if context_ops => format!(
+        Op::LdcLVbr => format!(
             "let a = cpu.r[{n}]; cpu.vbr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdcLSsr if context_ops => format!(
+        Op::LdcLSsr => format!(
             "let a = cpu.r[{n}]; cpu.ssr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdcLSpc if context_ops => format!(
+        Op::LdcLSpc => format!(
             "let a = cpu.r[{n}]; cpu.spc = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdcLSgr if context_ops => format!(
+        Op::LdcLSgr => format!(
             "let a = cpu.r[{n}]; cpu.sgr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdsLMach if context_ops => format!(
+        Op::LdcLBank => {
+            let bank = (m as usize).wrapping_sub(8) & 7;
+            format!(
+                "let a = cpu.r[{n}]; cpu.bank[{bank}] = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
+            )
+        }
+        Op::LdsLMach => format!(
             "let a = cpu.r[{n}]; cpu.mach = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdsLMacl if context_ops => format!(
+        Op::LdsLMacl => format!(
             "let a = cpu.r[{n}]; cpu.macl = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdsLFpul if context_ops => format!(
+        Op::LdsLFpul => format!(
             "let a = cpu.r[{n}]; cpu.fpul = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
-        Op::LdsLFpscr if context_ops => format!(
+        Op::LdsLFpscr => format!(
             "let a = cpu.r[{n}]; cpu.fpscr = cpu.mem.read32(a); cpu.r[{n}] = a.wrapping_add(4);"
         ),
         Op::LdsFpul => format!("cpu.fpul = cpu.r[{n}];"),
@@ -292,7 +343,7 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
             out.push_str(&format!(
                 "cpu.mem.pc = {pc:#x};\ncpu.aot_fault = Some({pc:#x});\ncpu.pc = {pc:#x};\nreturn;\n"
             ));
-            return;
+            return false;
         }
     };
     out.push_str(&format!("cpu.mem.pc = {pc:#x};\n"));
@@ -304,6 +355,7 @@ fn emit_insn_mode(i: &Insn, pc: u32, account_step: bool, context_ops: bool, out:
     if account_step {
         out.push_str("cpu.mem.tick_video(1);\n");
     }
+    true
 }
 
 fn emit_control_begin(pc: u32, out: &mut String) {
@@ -317,12 +369,12 @@ fn emit_control_end(out: &mut String) {
 fn emit_block(b: &super::discover::Block, context_ops: bool, out: &mut String) {
     let mut next_insn_pc = b.addr;
     for insn in &b.insns {
-        emit_insn_mode(insn, next_insn_pc, true, context_ops, out);
+        let _ = emit_insn_mode(insn, next_insn_pc, true, context_ops, out);
         next_insn_pc = next_insn_pc.wrapping_add(2);
     }
     let delay = |out: &mut String, d: &Option<Insn>| {
         if let Some(d) = d {
-            emit_insn_mode(d, next_insn_pc.wrapping_add(2), false, context_ops, out);
+            let _ = emit_insn_mode(d, next_insn_pc.wrapping_add(2), false, context_ops, out);
         }
     };
     match &b.end {
@@ -423,7 +475,7 @@ pub fn emit_function_with(f: &Function, context_ops: bool) -> String {
 pub fn header() -> String {
     let mut out = String::new();
     out.push_str("// Generato dal traduttore SH-4 → Rust. Non modificare a mano.\n");
-    out.push_str("#![allow(dead_code, unused_imports, unused_mut, unused_parens)]\n");
+    out.push_str("#![allow(dead_code, unused_imports, unused_mut, unused_parens, unreachable_code)]\n");
     out.push_str("use crate::dc::Cpu;\nuse crate::sh4;\n\n");
     out
 }
@@ -1198,6 +1250,49 @@ mod tests {
             assert!(
                 !generated.contains("aot_fault"),
                 "raw 0x{raw:04x} unexpectedly emitted aot_fault"
+            );
+        }
+    }
+
+    #[test]
+    fn supports_op_matches_emitted_and_control_instructions() {
+        assert!(super::supports_op(Op::MovReg, false));
+        assert!(super::supports_op(Op::Bra, false));
+        assert!(super::supports_op(Op::LdcSr, false));
+        assert!(super::supports_op(Op::FcmpEq, false));
+        assert!(super::supports_op(Op::LdcSsr, false));
+        assert!(super::supports_op(Op::LdcSpc, false));
+        assert!(super::supports_op(Op::StcLBank, false));
+        assert!(super::supports_op(Op::LdcLBank, false));
+        assert!(super::supports_op(Op::StcLSr, false));
+        assert!(!super::supports_op(Op::Bsrf, false));
+        assert!(!super::supports_op(Op::Unknown, false));
+    }
+
+    #[test]
+    fn context_switch_and_fcmp_eq_opcodes_emit_without_aot_fault() {
+        let cases = [
+            (0xf534_u16, "crate::dc::fpu::aot_fcmp_eq(cpu, 5, 3);"),
+            (0x403e_u16, "cpu.ssr = cpu.r[0];"),
+            (0x404e_u16, "cpu.spc = cpu.r[0];"),
+            (0x4ff3_u16, "cpu.mem.write32(a, cpu.bank[7]);"),
+            (0x4f87_u16, "cpu.bank[0] = cpu.mem.read32(a);"),
+            (0x4f03_u16, "cpu.mem.write32(a, cpu.sr);"),
+            (0x4f56_u16, "cpu.fpul = cpu.mem.read32(a);"),
+        ];
+        for (raw, expected) in cases {
+            let mut generated = String::new();
+            let insn = crate::sh4::decode::decode(raw, 0x8c17_1f00);
+            emit_insn(&insn, 0x8c17_1f00, false, &mut generated);
+            assert!(
+                generated.contains(expected),
+                "raw 0x{raw:04x} ({:?}) emitted:\n{generated}",
+                insn.op
+            );
+            assert!(
+                !generated.contains("aot_fault"),
+                "raw 0x{raw:04x} ({:?}) unexpectedly emitted aot_fault:\n{generated}",
+                insn.op
             );
         }
     }

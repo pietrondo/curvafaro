@@ -106,6 +106,100 @@ fn print_ta_packet_tail(label: &str, packets: &[[u8; 32]], count: usize) {
     }
 }
 
+const EXTRA_FUNCTIONS: &str = include_str!("../../functions.extra");
+const PAL_VECTOR_TEMPLATE: u32 = 0x8C19_3E38;
+const PAL_VECTOR_RUNTIME: u32 = 0x8C00_0600;
+const PAL_VECTOR_RELOCATED_LITERAL: u32 = 0x8C19_402C;
+const PAL_VECTOR_LITERAL_OFFSET: usize = 0x58;
+const PAL_VECTOR_BYTES: usize = 0x60;
+const PAL_RTE_TEMPLATE: u32 = 0x8C19_3E94;
+const PAL_RTE_VECTOR: u32 = 0x8C00_0000;
+const PAL_RTE_BYTES: usize = 4;
+const PAL_VECTOR_FPU_WRAPPER: u32 = 0x8C1A_7F34;
+
+fn manifest_seeds(manifest: &str, program_sha256: &str, address_space: &str) -> Vec<u32> {
+    manifest
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\t');
+            let hash = fields.next()?;
+            let space = fields.next()?;
+            let address = fields.next()?;
+            let _reason = fields.next()?;
+            if hash != program_sha256 || space != address_space {
+                return None;
+            }
+            u32::from_str_radix(address.trim_start_matches("0x"), 16).ok()
+        })
+        .collect()
+}
+
+fn build_aot_audit(disc_path: &str, max_functions: usize) -> Result<game::AotAudit, String> {
+    let program = verify::load(disc_path)?;
+    let data = &program.data;
+    let base = 0x8C01_0000u32;
+    const BOOTSTRAP: u32 = 0x8C14_0F60;
+    let mut p1_seeds = vec![base, BOOTSTRAP];
+    p1_seeds.extend(manifest_seeds(EXTRA_FUNCTIONS, &program.sha256, "P1"));
+    p1_seeds.push(PAL_VECTOR_RELOCATED_LITERAL);
+    p1_seeds.extend(sh4::discover::scan_seeds(data, base, 6000));
+    let mut seen = std::collections::BTreeSet::new();
+    p1_seeds.retain(|pc| seen.insert(*pc));
+
+    let mut functions = sh4::discover::discover_from(data, base, &p1_seeds, max_functions);
+    let p2_seeds = manifest_seeds(EXTRA_FUNCTIONS, &program.sha256, "P2");
+    functions.extend(sh4::discover::discover_from(
+        data,
+        0xAC01_0000,
+        &p2_seeds,
+        max_functions,
+    ));
+    let vec_start = (PAL_VECTOR_TEMPLATE - base) as usize;
+    if let Some(slice) = data.get(vec_start..vec_start + PAL_VECTOR_BYTES) {
+        let mut vector = slice.to_vec();
+        vector[PAL_VECTOR_LITERAL_OFFSET..PAL_VECTOR_LITERAL_OFFSET + 4]
+            .copy_from_slice(&PAL_VECTOR_RELOCATED_LITERAL.to_le_bytes());
+        functions.push(sh4::discover::build_function(
+            &vector,
+            PAL_VECTOR_RUNTIME,
+            PAL_VECTOR_RUNTIME,
+            400,
+        ));
+    }
+    let rte_start = (PAL_RTE_TEMPLATE - base) as usize;
+    if let Some(slice) = data.get(rte_start..rte_start + PAL_RTE_BYTES) {
+        functions.push(sh4::discover::build_function(
+            slice,
+            PAL_RTE_VECTOR,
+            PAL_RTE_VECTOR,
+            4,
+        ));
+    }
+
+    let mut known_blocks = std::collections::HashSet::new();
+    let mut context_pcs = std::collections::HashSet::new();
+    for f in &functions {
+        let is_ctx = f.entry == PAL_VECTOR_RELOCATED_LITERAL || f.entry == PAL_VECTOR_FPU_WRAPPER;
+        for b in &f.blocks {
+            known_blocks.insert(b.addr);
+            if is_ctx {
+                let mut pc = b.addr;
+                for _ in 0..=b.insns.len() + 1 {
+                    context_pcs.insert(pc);
+                    pc = pc.wrapping_add(2);
+                }
+            }
+        }
+    }
+    println!(
+        "AOT audit table: {} functions, {} unique block PCs (max_functions={})",
+        functions.len(),
+        known_blocks.len(),
+        max_functions
+    );
+    Ok(game::AotAudit::new(program.data, known_blocks, context_pcs))
+}
+
 fn stage_name(stage: u32) -> &'static str {
     match stage {
         0 => "ciclo completo",
@@ -131,6 +225,8 @@ fn main() {
     let mut print_state = false;
     let mut ta_tail: Option<usize> = None;
     let mut window_mode = false;
+    let mut aot_audit = false;
+    let mut max_functions: usize = 6500;
     let mut steps: u64 = 4_000_000;
     let mut i = 1;
     while i < args.len() {
@@ -198,6 +294,14 @@ fn main() {
             "--window" => {
                 window_mode = true;
                 i += 1;
+            }
+            "--aot-audit" => {
+                aot_audit = true;
+                i += 1;
+            }
+            "--max" => {
+                max_functions = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(max_functions);
+                i += 2;
             }
             "--dump" => {
                 if let Some(spec) = args.get(i + 1) {
@@ -305,7 +409,7 @@ fn main() {
     }
     let disasm_spec = std::env::var("DIAG_DISASM").ok();
     let needs_post_run =
-        print_state || !dumps_after.is_empty() || !start_after.is_empty() || ta_tail.is_some();
+        print_state || !dumps_after.is_empty() || !start_after.is_empty() || ta_tail.is_some() || aot_audit;
     if let Some(spec) = disasm_spec.as_deref().filter(|_| start_after.is_empty()) {
         let Ok(mut g) = game::Game::boot(&disc) else {
             eprintln!("disco non aperto");
@@ -407,6 +511,15 @@ fn main() {
         eprintln!("disco non aperto");
         std::process::exit(1);
     };
+    if aot_audit {
+        match build_aot_audit(&disc, max_functions) {
+            Ok(audit) => g.aot_audit = Some(audit),
+            Err(e) => {
+                eprintln!("aot-audit non inizializzato: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     g.watch = watch;
     if start {
         g.cpu.mem.pad.buttons |= 0x08;
@@ -519,6 +632,33 @@ fn main() {
             let addr = u32::from_str_radix(addr_s.trim_start_matches("0x"), 16).unwrap_or(0);
             let len = u32::from_str_radix(len_s.trim_start_matches("0x"), 16).unwrap_or(64);
             disasm(&mut g, addr, len);
+        }
+    }
+    if let Some(audit) = &g.aot_audit {
+        println!(
+            "=== AOT AUDIT SUMMARY: {} missing entries, {} unemitted op types ===",
+            audit.missing_entries.len(),
+            audit.unemitted_ops.len()
+        );
+        let mut ops: Vec<_> = audit.unemitted_ops.values().collect();
+        ops.sort_by_key(|h| h.first_step);
+        for h in ops {
+            println!(
+                "  UNEMITTED_OP {:<16} first_step={:<11} first_pc=0x{:08x} raw=0x{:04x} hits={}",
+                format!("{:?}", h.op),
+                h.first_step,
+                h.first_pc,
+                h.first_raw,
+                h.hits
+            );
+        }
+        let mut entries: Vec<_> = audit.missing_entries.values().collect();
+        entries.sort_by_key(|e| e.first_step);
+        for e in entries {
+            println!(
+                "  MISSING_ENTRY 0x{:08x} first_step={:<11} caller=0x{:08x} ({:?}) in_image={} hits={}",
+                e.pc, e.first_step, e.caller_pc, e.caller_op, e.in_image, e.hits
+            );
         }
     }
     match (frame.as_deref(), &g.frame) {

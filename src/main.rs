@@ -492,7 +492,7 @@ mod function_seed_tests {
         assert_eq!(p1.len() + manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P2").len(), active);
         assert_eq!(
             manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P2"),
-            [0xac16_a090, 0xac16_a86c]
+            [0xac16_a090, 0xac16_a86c, 0xac16_a190]
         );
         assert!(manifest_seeds(super::EXTRA_FUNCTIONS, "other-image-hash", "P1").is_empty());
         assert!(manifest_seeds(super::EXTRA_FUNCTIONS, PAL, "P3").is_empty());
@@ -532,7 +532,7 @@ mod function_seed_tests {
         );
         assert_eq!(
             functions.iter().map(|function| function.entry).collect::<Vec<_>>(),
-            [P2_ENTRY, P2_ENTRY + 8, P2_NEXT_ENTRY]
+            [P2_ENTRY, P2_ENTRY + 8, P2_NEXT_ENTRY, 0xAC16_A190]
         );
         let caller = crate::sh4::emit::emit_function(&functions[0]);
         let callee = crate::sh4::emit::emit_function(&functions[1]);
