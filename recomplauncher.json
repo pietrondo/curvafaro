@@ -44,6 +44,17 @@
     "label": "Verifying the disc and compiling Sega GT locally",
     "done": [
       "{data}/cache/native-build/prepare.done"
+    ],
+    "options": [
+      {
+        "id": "rust",
+        "label": "Install portable Rust compiler if missing",
+        "note": "The translated game is Rust source compiled locally on this PC. Uses rustup.rs (MIT/Apache-2.0, ~250 MB, no admin rights) with a self-contained GNU linker on Windows (no Visual Studio needed). Skipped if Rust is already installed.",
+        "args": [
+          "--install-rust"
+        ],
+        "default": true
+      }
     ]
   },
   "start": {

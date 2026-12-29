@@ -38,12 +38,12 @@ pub fn t(lang: &str, key: &str) -> &'static str {
                 "Nessun asset SEGA o BIOS Dreamcast è incluso. Porta una delle due copie europee verificate:\n\
                  • Opzione 1 (.nrg): Sega GT.nrg — CRC32 d362ad72 | SHA-256 7b4e3c00...2fe175b (1ST_READ.BIN: 8a6f6340...e22fb33)\n\
                  • Opzione 2 (.cdi): Sega GT (Europe)[DCP].cdi — CRC32 93455a1d | SHA-256 d0567c86...894a6e3 (1ST_READ.BIN: f09d576d...b57d6c)\n\
-                 Per compilare l'AOT nativo in locale servono Rust (cargo) e gli strumenti di build C++ Windows."
+                 Per compilare l'AOT nativo in locale non serve installare nulla: se Rust manca, Curvafaro scarica automaticamente una toolchain portatile (~250 MB, senza diritti di amministratore)."
             } else {
                 "No SEGA assets or Dreamcast BIOS are bundled. Provide one of the two verified European copies:\n\
                  • Option 1 (.nrg): Sega GT.nrg — CRC32 d362ad72 | SHA-256 7b4e3c00...2fe175b (1ST_READ.BIN: 8a6f6340...e22fb33)\n\
                  • Option 2 (.cdi): Sega GT (Europe)[DCP].cdi — CRC32 93455a1d | SHA-256 d0567c86...894a6e3 (1ST_READ.BIN: f09d576d...b57d6c)\n\
-                 Local native AOT compilation requires stable Rust (cargo) and Windows C++ build tools."
+                 Zero prerequisites required: if Rust is not installed, Curvafaro downloads a self-contained portable toolchain (~250 MB, no admin rights, no Visual Studio needed) automatically."
             }
         }
         "browse" => {

@@ -9,6 +9,7 @@ mod config;
 mod gui;
 mod i18n;
 mod runner;
+mod toolchain;
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -33,19 +34,20 @@ fn main() {
         let _ = settings.save(&settings_path);
     }
 
+    let install_rust = args.iter().any(|a| a == "--install-rust");
     let result = match command {
         "" => gui::run(settings, data_dir),
         "prepare" => {
             let disc = PathBuf::from(&settings.disc_path);
             let lang = settings.ui_language.clone();
-            runner::run_prepare(&disc, &data_dir, &lang, |line| {
+            runner::run_prepare(&disc, &data_dir, &lang, install_rust, |line| {
                 println!("{line}");
                 let _ = io::stdout().flush();
             })
         }
         "play" => {
             let disc = PathBuf::from(&settings.disc_path);
-            match runner::prepare_and_spawn_game(&disc, &settings, &data_dir, |line| {
+            match runner::prepare_and_spawn_game(&disc, &settings, &data_dir, true, |line| {
                 println!("{line}");
                 let _ = io::stdout().flush();
             }) {
@@ -59,7 +61,7 @@ fn main() {
         }
         "verify" => {
             let disc = PathBuf::from(&settings.disc_path);
-            runner::verify_disc(&disc, &data_dir, |line| {
+            runner::verify_disc(&disc, &data_dir, true, |line| {
                 println!("{line}");
                 let _ = io::stdout().flush();
             })

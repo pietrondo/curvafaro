@@ -106,7 +106,10 @@ fn report(stage: SetupStage, lang: Language, elapsed: Option<Duration>) {
 }
 
 fn run_cargo(root: &Path, lang: Language) -> Result<ExitStatus, String> {
-    let mut child = Command::new("cargo")
+    let cargo_bin = env::var_os("CARGO")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "cargo".into());
+    let mut child = Command::new(cargo_bin)
         .current_dir(root)
         .env("CARGO_TARGET_DIR", root.join("target"))
         .env("RUSTFLAGS", "-Awarnings")

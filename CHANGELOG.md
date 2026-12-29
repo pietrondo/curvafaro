@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-29
+
+Zero-prerequisite local native x86-64 AOT compilation: automatic portable Rust toolchain installer (`--install-rust`) on Windows and Linux (no manual Rust or Visual Studio Build Tools install required).
+
+### Added (2026-12-29)
+- **Zero-prerequisite portable Rust toolchain (`crates/curvafaro-launcher/src/toolchain.rs`, `src/launcher.rs`, `recomplauncher.json`)**:
+  - Added RecompLauncher Easy Setup option `rust` (`--install-rust`, enabled by default) and automatic portable toolchain bootstrapping in `curvafaro-launcher`.
+  - When `cargo` is missing on the player's machine, downloads and installs a self-contained portable Rust toolchain (~250 MB, no administrator rights, `--no-modify-path`) inside `{data}/toolchain/` (`CARGO_HOME` + `RUSTUP_HOME`).
+  - Uses `x86_64-pc-windows-gnu` on Windows (bundles its own MinGW linker, eliminating the need for Visual Studio C++ Build Tools) and `https://sh.rustup.rs` on Linux/Unix.
+  - Updated `src/launcher.rs` to honor the `CARGO` environment variable so local AOT builds seamlessly use the portable toolchain when installed.
+
 ## [0.1.2] - 2026-12-29
 
 **Milestone: Strict Native x86-64 AOT (`segagt --native`, zero interpreter fallback) reaches `MODE SELECT`, 3D `PEUGEOT 206 XS`, and the 3D `DEEP ROCK ROAD` Race Track!** Plus all-in-one native launcher cleanup (no interpreter preview selector in GUI or `recomplauncher.json`).

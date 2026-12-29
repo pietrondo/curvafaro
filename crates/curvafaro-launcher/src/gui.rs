@@ -113,7 +113,7 @@ impl LauncherApp {
         let tx = self.tx.clone();
         let data_dir = self.data_dir.clone();
         thread::spawn(move || {
-            let result = runner::verify_disc(&disc, &data_dir, |line| {
+            let result = runner::verify_disc(&disc, &data_dir, true, |line| {
                 let _ = tx.send(WorkerEvent::Log(line.to_owned()));
             });
             match result {
@@ -147,7 +147,7 @@ impl LauncherApp {
         let data_dir = self.data_dir.clone();
         let lang = self.settings.ui_language.clone();
         thread::spawn(move || {
-            let result = runner::run_prepare(&disc, &data_dir, &lang, |line| {
+            let result = runner::run_prepare(&disc, &data_dir, &lang, true, |line| {
                 let _ = tx.send(WorkerEvent::Log(line.to_owned()));
             });
             match result {
@@ -181,7 +181,7 @@ impl LauncherApp {
         let settings = self.settings.clone();
         let data_dir = self.data_dir.clone();
         thread::spawn(move || {
-            let result = runner::prepare_and_spawn_game(&disc, &settings, &data_dir, |line| {
+            let result = runner::prepare_and_spawn_game(&disc, &settings, &data_dir, true, |line| {
                 let _ = tx.send(WorkerEvent::Log(line.to_owned()));
             });
             match result {

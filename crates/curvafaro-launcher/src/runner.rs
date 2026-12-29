@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::config::Settings;
+use crate::toolchain;
 
 #[derive(Clone, Debug)]
 pub struct ResolvedBackend {
@@ -201,8 +202,9 @@ pub fn source_fingerprint(src: &Path) -> Result<String, String> {
 /// it locally inside `{data}/cache/bootstrap` so no game binary ever ships precompiled.
 pub fn ensure_bootstrap_segagt(
     data_dir: &Path,
+    allow_install_rust: bool,
     mut on_line: impl FnMut(&str),
-) -> Result<(PathBuf, Option<PathBuf>), String> {
+) -> Result<(PathBuf, Option<PathBuf>, Option<PathBuf>), String> {
     let source_root = find_source_root();
     let source_root_display = source_root
         .as_ref()
@@ -212,7 +214,7 @@ pub fn ensure_bootstrap_segagt(
     ));
     let Some(src) = source_root else {
         if let Some(existing) = find_bootstrap_segagt(data_dir) {
-            return Ok((existing, None));
+            return Ok((existing, None, toolchain::find_cargo(data_dir)));
         }
         return Err(
             "Clean Curvafaro Rust package (`Cargo.toml`, `src/main.rs`, `RELEASE-ALLOWLIST.txt`, and `functions.extra`) was not found in the launcher executable or current-directory ancestor search."
@@ -224,24 +226,26 @@ pub fn ensure_bootstrap_segagt(
     let bootstrap_target = bootstrap_dir.join("target");
     let stamp_path = bootstrap_dir.join("bootstrap.stamp");
     let built = bootstrap_target.join("release").join(exe_name("segagt"));
+    let cargo = toolchain::ensure_cargo(data_dir, allow_install_rust, &mut on_line)?;
     if built.is_file()
         && fs::read_to_string(&stamp_path)
             .ok()
             .is_some_and(|s| s.trim() == expected_stamp)
     {
-        return Ok((built, Some(src)));
+        return Ok((built, Some(src), Some(cargo)));
     }
     fs::create_dir_all(&bootstrap_target).map_err(|e| e.to_string())?;
     on_line("progress 0 0/5 Compiling local bootstrap translator from current Rust sources");
-    let mut cmd = Command::new("cargo");
+    let mut cmd = Command::new(&cargo);
     cmd.current_dir(&src)
         .env("CARGO_TARGET_DIR", &bootstrap_target)
         .env("RUSTFLAGS", "-Awarnings")
         .args(["build", "--release", "--bin", "segagt", "--locked", "--offline"]);
+    toolchain::configure_command(&mut cmd, &cargo, data_dir);
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code != 0 {
         return Err(format!(
-            "Could not compile local bootstrap from sources (exit code {code}). Install stable Rust (cargo) and Windows C++ build tools."
+            "Could not compile local bootstrap from sources (exit code {code})."
         ));
     }
     if !built.is_file() {
@@ -250,49 +254,7 @@ pub fn ensure_bootstrap_segagt(
         );
     }
     let _ = fs::write(&stamp_path, &expected_stamp);
-    Ok((built, Some(src)))
-}
-
-/// Ensures an up-to-date interpreter preview binary (`diag`) matching the current launcher sources.
-pub fn ensure_coherent_diag(
-    data_dir: &Path,
-    mut on_line: impl FnMut(&str),
-) -> Result<PathBuf, String> {
-    let Some(src) = find_source_root() else {
-        return find_binary("diag", data_dir).ok_or_else(|| {
-            "No runnable `diag` binary or clean Curvafaro Rust sources found.".to_owned()
-        });
-    };
-    let expected_stamp = source_fingerprint(&src)?;
-    let diag_dir = data_dir.join("cache").join("diag");
-    let diag_target = diag_dir.join("target");
-    let stamp_path = diag_dir.join("diag.stamp");
-    let built = diag_target.join("release").join(exe_name("diag"));
-    if built.is_file()
-        && fs::read_to_string(&stamp_path)
-            .ok()
-            .is_some_and(|s| s.trim() == expected_stamp)
-    {
-        return Ok(built);
-    }
-    fs::create_dir_all(&diag_target).map_err(|e| e.to_string())?;
-    on_line("Compiling coherent interpreter preview (`diag`) from current Rust sources...");
-    let mut cmd = Command::new("cargo");
-    cmd.current_dir(&src)
-        .env("CARGO_TARGET_DIR", &diag_target)
-        .env("RUSTFLAGS", "-Awarnings")
-        .args(["build", "--release", "--bin", "diag", "--locked", "--offline"]);
-    let code = run_streaming(cmd, data_dir, &mut on_line)?;
-    if code != 0 {
-        return Err(format!(
-            "Could not compile interpreter preview `diag` (exit code {code})."
-        ));
-    }
-    if !built.is_file() {
-        return Err("Cargo finished, but `diag` executable was not produced.".to_owned());
-    }
-    let _ = fs::write(&stamp_path, &expected_stamp);
-    Ok(built)
+    Ok((built, Some(src), Some(cargo)))
 }
 
 /// Finds only the dedicated bootstrap cache or a sibling bootstrap executable.
@@ -435,20 +397,25 @@ fn run_streaming(
     Ok(status.code().unwrap_or(1))
 }
 
-/// Verifies the selected `.nrg` disc image using `segagt --verify-disc` (or `diag` fallback).
+/// Verifies the selected `.nrg`/`.cdi` disc image using `segagt --verify-disc`.
 pub fn verify_disc(
     disc: &Path,
     data_dir: &Path,
+    allow_install_rust: bool,
     mut on_line: impl FnMut(&str),
 ) -> Result<(), String> {
     validate_disc_path(disc)?;
-    let (segagt, source_root) = ensure_bootstrap_segagt(data_dir, &mut on_line)?;
+    let (segagt, source_root, cargo) =
+        ensure_bootstrap_segagt(data_dir, allow_install_rust, &mut on_line)?;
     let mut cmd = Command::new(&segagt);
     cmd.args(["--verify-disc", "--disc"])
         .arg(disc)
         .env("RECOMPLAUNCHER_DATA", data_dir);
     if let Some(src) = source_root {
         cmd.env("SEGAGT_PACKAGE_ROOT", src);
+    }
+    if let Some(cargo) = cargo {
+        toolchain::configure_command(&mut cmd, &cargo, data_dir);
     }
     on_line(&format!("Running: {} --verify-disc", segagt.display()));
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
@@ -464,6 +431,7 @@ pub fn run_prepare(
     disc: &Path,
     data_dir: &Path,
     lang: &str,
+    allow_install_rust: bool,
     mut on_line: impl FnMut(&str),
 ) -> Result<(), String> {
     if let Err(err) = validate_disc_path(disc) {
@@ -473,7 +441,12 @@ pub fn run_prepare(
         ));
         return Err(err);
     }
-    let (segagt, source_root) = ensure_bootstrap_segagt(data_dir, &mut on_line)?;
+    let (segagt, source_root, cargo) =
+        ensure_bootstrap_segagt(data_dir, allow_install_rust, &mut on_line)?;
+    let cargo = match cargo {
+        Some(c) => c,
+        None => toolchain::ensure_cargo(data_dir, allow_install_rust, &mut on_line)?,
+    };
     let mut cmd = Command::new(&segagt);
     cmd.arg("--launcher-prepare")
         .arg(format!("--disc={}", disc.display()))
@@ -482,6 +455,7 @@ pub fn run_prepare(
     if let Some(src) = source_root {
         cmd.env("SEGAGT_PACKAGE_ROOT", src);
     }
+    toolchain::configure_command(&mut cmd, &cargo, data_dir);
     let code = run_streaming(cmd, data_dir, &mut on_line)?;
     if code == 0 {
         Ok(())
@@ -497,10 +471,17 @@ pub fn prepare_and_spawn_game(
     disc: &Path,
     settings: &Settings,
     data_dir: &Path,
+    allow_install_rust: bool,
     mut on_line: impl FnMut(&str),
 ) -> Result<(PathBuf, std::process::Child), String> {
     validate_disc_path(disc)?;
-    run_prepare(disc, data_dir, &settings.ui_language, &mut on_line)?;
+    run_prepare(
+        disc,
+        data_dir,
+        &settings.ui_language,
+        allow_install_rust,
+        &mut on_line,
+    )?;
     let native = data_dir
         .join("cache")
         .join("native-build")

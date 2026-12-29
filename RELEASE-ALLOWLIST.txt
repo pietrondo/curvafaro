@@ -29,6 +29,7 @@ crates/curvafaro-launcher/src/gui.rs
 crates/curvafaro-launcher/src/i18n.rs
 crates/curvafaro-launcher/src/main.rs
 crates/curvafaro-launcher/src/runner.rs
+crates/curvafaro-launcher/src/toolchain.rs
 docs/dreamcast-recomp-reference.md
 docs/pvr2-renderer.md
 docs/runtime-performance.md
