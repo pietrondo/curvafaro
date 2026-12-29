@@ -128,6 +128,25 @@ impl Canvas {
         self.buf.borrow().clone()
     }
 
+    pub fn blit(&self, pixels: &[u32], width: i32, height: i32, x: i32, y: i32) {
+        let mut buf = self.buf.borrow_mut();
+        for row in 0..height {
+            let dst_y = y + row;
+            if dst_y < 0 || dst_y >= self.height {
+                continue;
+            }
+            for col in 0..width {
+                let dst_x = x + col;
+                let src = (row as usize) * (width as usize) + col as usize;
+                if dst_x < 0 || dst_x >= self.width || src >= pixels.len() {
+                    continue;
+                }
+                buf[dst_y as usize * self.width as usize + dst_x as usize] =
+                    pixels[src] & 0x00FF_FFFF;
+            }
+        }
+    }
+
     #[inline]
     pub fn put(&self, x: i32, y: i32, color: u32) {
         if x >= 0 && y >= 0 && x < self.width && y < self.height {
