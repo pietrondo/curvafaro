@@ -339,36 +339,10 @@ impl eframe::App for LauncherApp {
 
                 ui.add_space(10.0);
 
-                // Settings card.
+                // Settings card (all-in-one native x86-64 AOT + F9 in-game menu).
                 card(ui, |ui| {
                     ui.strong(t(&lang, "settings_heading"));
                     ui.horizontal_wrapped(|ui| {
-                        let backend_label = match self.settings.runtime_backend.as_str() {
-                            "native" => t(&lang, "backend_native"),
-                            "interpreter" => t(&lang, "backend_interp"),
-                            _ => t(&lang, "backend_auto"),
-                        };
-                        egui::ComboBox::from_label(t(&lang, "backend"))
-                            .selected_text(backend_label)
-                            .show_ui(ui, |ui| {
-                                for (val, key) in [
-                                    ("auto", "backend_auto"),
-                                    ("native", "backend_native"),
-                                    ("interpreter", "backend_interp"),
-                                ] {
-                                    if ui
-                                        .selectable_label(
-                                            self.settings.runtime_backend == val,
-                                            t(&lang, key),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.settings.runtime_backend = val.to_owned();
-                                        self.save_settings();
-                                    }
-                                }
-                            });
-
                         egui::ComboBox::from_label(t(&lang, "resolution"))
                             .selected_text(&self.settings.game_resolution)
                             .show_ui(ui, |ui| {

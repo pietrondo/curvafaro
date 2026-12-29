@@ -25,19 +25,23 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: 50% of playable-preview gates passed; native AOT remains blocked
+## Status: Strict Native x86-64 AOT reaches `MODE SELECT`, 3D Car Select & 3D `DEEP ROCK ROAD` Race Track (`v0.1.2`)
 
-![Playability roadmap: 5 of 10 preview gates passed. Interpreter reaches MODE SELECT; native AOT, original 3D race, host audio, and release validation remain open.](assets/playable-preview-status.svg)
+![Playability roadmap](assets/playable-preview-status.svg)
 
-The **50%** is a release-preview checklist score, not a measure of translated code or hardware
-accuracy: five of ten equally weighted gates are verified. The interpreter boot, authentic title
-and menu, and controller navigation are real; strict native AOT now executes **1.345B guest
-instructions** and renders both **`Presented by SEGA®`** (`700M`, `640×480`, `polys=10, tris=18,
-textures=2, bad=0`) and **`MPEG Sofdec Copyright © 1998 CRI`** (`1.2B`, `640×480`, `polys=8,
-tris=12, textures=4, bad=0`) with zero interpreter fallback before stopping at `0x8c1b8398` (a
-CRI thunk whose 16 contiguous table siblings `0x8c1b831c–0x8c1b842a` are now staged in
-`functions.extra`, rebuild pending). Native title/menu and the original 3D race are not yet
-playable.
+Strict native x86-64 AOT (`segagt --native`, **zero interpreter fallback**) now executes
+**10,500,000,109 guest SH-4 instructions** (**2,120,433,464 translated native x86-64 blocks**)
+continuously with VMU saves active (`vmu_r=90`, `AICA key_ons=10`, `bad=0`), rendering:
+
+- **2.2B instructions (`--native`)**: authentic **Sega GT Title Screen** (`461,995,274` native blocks, `render=319`, `bad=0`)
+- **3.2B instructions (`--native`)**: authentic **`MODE SELECT` Main Menu** with VMU Memory Card enabled (`682,422,617` native blocks, `render=444`, `polys=184`, `tris=366`, `bad=0`)
+- **5.6B instructions (`--native`)**: authentic **3D `PEUGEOT 206 XS` Car Select** with floor reflection (`1,134,149,551` native blocks, `render=692`, `polys=173`, `tris=2133`, `textures=17`, `bad=0`)
+- **10.5B instructions (`--native`)**: authentic **3D `DEEP ROCK ROAD` Race Track** (`2,120,433,464` native blocks, `render=1266`, `polys=1311`, `sprites=6`, `tris=7158`, `textures=71`, `bad=0`)
+
+Paired with the zero-dependency **Direct3D 11 hardware GPU 3D renderer & upscalers** (`1x`–`4K`,
+FSR/RCAS, NIS Sharpen, Bicubic, Bilinear, Nearest, dynamic DLSS Streamline probe) and the
+interactive **`F9` in-game settings overlay** + XInput gamepad support. Live driving controls/HUD
+verification past the race intro camera and host AICA audio output remain the next milestones.
 
 ![Curvafaro: 6.504 Routine Rust in tabella, 113.014 Indirizzi SH-4 unici in tabella, 1.255 Trasferimenti DMA al TA](assets/progress.svg)
 

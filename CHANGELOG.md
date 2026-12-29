@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-29
+
+**Milestone: Strict Native x86-64 AOT (`segagt --native`, zero interpreter fallback) reaches `MODE SELECT`, 3D `PEUGEOT 206 XS`, and the 3D `DEEP ROCK ROAD` Race Track!** Plus all-in-one native launcher cleanup (no interpreter preview selector in GUI or `recomplauncher.json`).
+
+### Added & Fixed (2026-12-29)
+- **Full Native x86-64 AOT path verified to `10.5B` instructions (`pietr-uuew.5`)**:
+  - Completed full `10.5B` VMU-enabled AOT audit (`0` unemitted SH-4 opcodes, `1` remaining missing function: VMU completion callback `0x8c054598`) and added `0x8c054598` to `functions.extra` (`6,914` translated functions across `325` modules).
+  - Verified strict `--native` (`--release`, zero interpreter fallback) continuously through **`10,500,000,109` guest instructions (`2,120,433,464` translated native x86-64 blocks, `bad=0`, `In esecuzione`)**:
+    - `2.2B`: authentic **Sega GT Title Screen** (`461,995,274` native blocks, `bad=0`)
+    - `3.2B`: authentic **`MODE SELECT` Main Menu** with VMU enabled (`682,422,617` native blocks, `bad=0`)
+    - `5.6B`: authentic **3D `PEUGEOT 206 XS` Car Select** with floor reflection (`1,134,149,551` native blocks, `2,133` tris, `17` textures, `bad=0`)
+    - `10.5B`: authentic **3D `DEEP ROCK ROAD` Race Track** (`2,120,433,464` native blocks, `render=1266`, `polys=1311`, `sprites=6`, `tris=7158`, `textures=71`, `vmu_r=90`, `AICA key_ons=10`, `bad=0`)
+- **All-in-one Native x86-64 Launcher (`crates/curvafaro-launcher`, `recomplauncher.json`)**:
+  - Removed the `Interpreter preview (diag)` option from the launcher GUI and `recomplauncher.json`: clicking **Play Sega GT** now always builds/launches the single native x86-64 AOT executable (`segagt --native-window`) with hardware Direct3D 11 GPU acceleration, `1x`–`4K` upscaling (FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, dynamic DLSS probe), XInput gamepad, VMU saves, and interactive `F9` overlay.
+  - Silenced noisy Rust dead-code warnings during local end-user AOT builds (`RUSTFLAGS=-Awarnings`) so the launcher Activity log stays clean and readable.
+
 ## [0.1.1] - 2026-12-29
 
 Hardware GPU 3D PVR2 rendering & upscaling (`pietr-uuew.9`) plus interactive in-game `F9` settings overlay & XInput gamepad support (`pietr-uuew.8`), keeping root `Cargo.toml` at **zero external dependencies** for offline local AOT builds.

@@ -71,7 +71,6 @@
         "ui_language": "\"en\"",
         "game_resolution": "\"auto\"",
         "screen_mode": "\"windowed\"",
-        "runtime_backend": "\"auto\"",
         "renderer": "\"gpu\"",
         "internal_scale": "\"2x\"",
         "upscaler": "\"fsr\""
@@ -79,32 +78,6 @@
     }
   ],
   "settings": [
-    {
-      "id": "runtime_backend",
-      "label": "Runtime backend",
-      "help": "Auto ensures a coherent native AOT build matching this launcher and your disc (rebuilding automatically when outdated). Interpreter preview uses a fast coherent diag build.",
-      "group": "Runtime",
-      "choices": [
-        {
-          "label": "Auto (Recommended)",
-          "set": {
-            "runtime_backend": "\"auto\""
-          }
-        },
-        {
-          "label": "Native AOT (segagt)",
-          "set": {
-            "runtime_backend": "\"native\""
-          }
-        },
-        {
-          "label": "Interpreter preview (diag)",
-          "set": {
-            "runtime_backend": "\"interpreter\""
-          }
-        }
-      ]
-    },
     {
       "id": "game_resolution",
       "label": "Window resolution",

@@ -490,8 +490,9 @@ pub fn run_prepare(
     }
 }
 
-/// Ensures a coherent game binary matching the current launcher sources & selected disc
-/// exists (compiling automatically if missing or outdated), then launches the game window.
+/// Ensures a coherent native x86-64 AOT `segagt` binary matching the current launcher
+/// sources & selected disc exists (compiling automatically if missing or outdated),
+/// then launches `segagt --native-window`.
 pub fn prepare_and_spawn_game(
     disc: &Path,
     settings: &Settings,
@@ -499,28 +500,20 @@ pub fn prepare_and_spawn_game(
     mut on_line: impl FnMut(&str),
 ) -> Result<(PathBuf, std::process::Child), String> {
     validate_disc_path(disc)?;
-    let (program, is_diag) = if settings.runtime_backend == "interpreter" {
-        let diag = ensure_coherent_diag(data_dir, &mut on_line)?;
-        (diag, true)
-    } else {
-        // Auto and Native modes always ensure the compiled AOT executable matches
-        // both the current launcher sources and the selected disc (no-op if already built).
-        run_prepare(disc, data_dir, &settings.ui_language, &mut on_line)?;
-        let native = data_dir
-            .join("cache")
-            .join("native-build")
-            .join("target")
-            .join("release")
-            .join(exe_name("segagt"));
-        if !native.is_file() {
-            return Err(format!(
-                "Native build completed but {} was not found.",
-                native.display()
-            ));
-        }
-        (native, false)
-    };
-    spawn_resolved(&program, is_diag, disc, settings, data_dir)
+    run_prepare(disc, data_dir, &settings.ui_language, &mut on_line)?;
+    let native = data_dir
+        .join("cache")
+        .join("native-build")
+        .join("target")
+        .join("release")
+        .join(exe_name("segagt"));
+    if !native.is_file() {
+        return Err(format!(
+            "Native AOT build completed but {} was not found.",
+            native.display()
+        ));
+    }
+    spawn_resolved(&native, false, disc, settings, data_dir)
 }
 
 fn spawn_resolved(
