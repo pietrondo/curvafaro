@@ -229,7 +229,7 @@ jobs:
             "" \
             'See `CHANGELOG.md` for full technical details.' \
             > "$NOTES"
-          ARGS=(release create "$TAG" release-assets/* --title "Curvafaro ${TAG}" --notes-file "$NOTES")
+          ARGS=(release create "$TAG" release-assets/* --repo "${GITHUB_REPOSITORY}" --title "Curvafaro ${TAG}" --notes-file "$NOTES")
           if [[ "$VERSION" == *-* ]]; then
             ARGS+=(--prerelease)
           fi
