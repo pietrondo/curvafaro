@@ -72,6 +72,7 @@ pub struct PresentConfig {
     pub aniso_16x: bool,
     pub fxaa: bool,
     pub msaa_samples: u32,
+    pub cinematic_fx: bool,
 }
 
 impl Default for PresentConfig {
@@ -86,6 +87,7 @@ impl Default for PresentConfig {
             aniso_16x: true,
             fxaa: false,
             msaa_samples: 1,
+            cinematic_fx: false,
         }
     }
 }

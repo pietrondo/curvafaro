@@ -692,6 +692,7 @@ FSOut vs_fullscreen(uint vid : SV_VertexID) {
 }
 
 Texture2D src_tex : register(t0);
+Texture2D<float> depth_tex : register(t1);
 SamplerState lin_samp : register(s0);
 SamplerState pt_samp  : register(s1);
 
@@ -890,6 +891,51 @@ float3 apply_fxaa(float2 uv, float3 c) {
     return (lb < lmin || lb > lmax) ? rgb_a : rgb_b;
 }
 
+float3 aces_tonemap(float3 x) {
+    // Narkowicz fitted ACES filmic tone-mapping curve.
+    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+}
+
+float3 sample_bloom(float2 uv) {
+    float2 o1 = float2(inv_w * 2.0, inv_h * 2.0);
+    float2 o2 = float2(inv_w * 4.5, inv_h * 4.5);
+    float3 acc = 0.0;
+    float2 offs[8] = {
+        float2( o1.x,  0.0), float2(-o1.x,  0.0),
+        float2( 0.0,  o1.y), float2( 0.0, -o1.y),
+        float2( o2.x,  o2.y), float2(-o2.x,  o2.y),
+        float2( o2.x, -o2.y), float2(-o2.x, -o2.y)
+    };
+    [unroll]
+    for (int k = 0; k < 8; k++) {
+        float3 s = src_tex.Sample(lin_samp, saturate(uv + offs[k])).rgb;
+        float lm = luma(s);
+        float bright = saturate((lm - 0.72) / 0.28);
+        acc += s * (bright * bright);
+    }
+    return acc * (1.0 / 8.0);
+}
+
+float3 apply_cinematic_fx(float2 uv, float3 c, bool has_depth) {
+    // 1) Soft atmospheric horizon haze using D32 depth (skip near cars & HUD).
+    if (has_depth) {
+        float z_ndc = depth_tex.Sample(pt_samp, uv).r;
+        // Dreamcast z_ndc = inv_w / (1 + inv_w): distant track geometry sits near 0.0.
+        float fog = saturate((0.065 - z_ndc) / 0.065) * 0.22;
+        float3 fog_col = float3(0.56, 0.64, 0.76);
+        c = lerp(c, fog_col, fog);
+    }
+    // 2) Bloom halo around bright headlights, brake lights, sun & reflections.
+    float3 bloom = sample_bloom(uv);
+    c += bloom * 0.42;
+    // 3) Subtle ACES filmic tone mapping + contrast & saturation polish.
+    float3 mapped = aces_tonemap(c * 1.12);
+    mapped = saturate((mapped - 0.5) * 1.06 + 0.5);
+    float lm = luma(mapped);
+    mapped = saturate(lerp(float3(lm, lm, lm), mapped, 1.08));
+    return mapped;
+}
+
 float4 ps_upscale(FSOut i) : SV_Target {
     float2 uv = float2(i.uv.x, (i.uv.y - 0.5) * uv_scale_y + 0.5);
     float4 out_c;
@@ -912,6 +958,9 @@ float4 ps_upscale(FSOut i) : SV_Target {
     }
     if ((flags & 1u) != 0u) {
         out_c.rgb = apply_fxaa(uv, out_c.rgb);
+    }
+    if ((flags & 2u) != 0u) {
+        out_c.rgb = apply_cinematic_fx(uv, out_c.rgb, (flags & 4u) != 0u);
     }
     return float4(saturate(out_c.rgb), 1.0);
 }
@@ -2687,6 +2736,14 @@ impl GpuRenderer {
             } else {
                 1.0
             };
+            let depth_for_fx = if cfg.cinematic_fx && self.msaa_samples == 1 && !self.depth_srv.is_null() {
+                self.depth_srv
+            } else {
+                null_mut()
+            };
+            let up_flags = u32::from(cfg.fxaa)
+                | (u32::from(cfg.cinematic_fx) << 1)
+                | (u32::from(!depth_for_fx.is_null()) << 2);
             let cb = UpscaleCb {
                 tex_w: src_w.max(1) as f32,
                 tex_h: src_h.max(1) as f32,
@@ -2694,14 +2751,15 @@ impl GpuRenderer {
                 inv_h: 1.0 / src_h.max(1) as f32,
                 mode: cfg.upscaler as u32,
                 sharpness: cfg.sharpness.clamp(0.0, 1.0),
-                flags: u32::from(cfg.fxaa),
+                flags: up_flags,
                 uv_scale_y,
             };
             self.write_cb(self.cb_upscale, &cb);
             ps_set_cb(self.ctx, 0, 1, &self.cb_upscale);
             let samps = [self.samp_linear, self.samp_point];
             ps_set_samp(self.ctx, 0, 2, samps.as_ptr());
-            ps_set_srv(self.ctx, 0, 1, &src_srv);
+            let srvs = [src_srv, depth_for_fx];
+            ps_set_srv(self.ctx, 0, 2, srvs.as_ptr());
             draw(self.ctx, 3, 0);
 
             if let Some(ov) = overlay {
@@ -2923,19 +2981,20 @@ mod tests {
                 aniso_16x: true,
                 fxaa: false,
                 msaa_samples: 4,
+                cinematic_fx: false,
             };
             gpu.ensure_internal_targets(1280, 960, cfg.msaa_samples).unwrap();
             gpu.render_3d_scene_to_internal(&scene, cfg.aniso_16x).unwrap();
             gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &cfg, None)
                 .unwrap();
-            // Smoke-test the v0.2.7/v0.2.8 upscalers, FXAA, and zero-stretch 16:9 crop on the real D3D11 device.
-            for (upscaler, fxaa, aspect) in [
-                (UpscalerMode::Lanczos3, false, AspectMode::Ratio4x3),
-                (UpscalerMode::CrtScanline, false, AspectMode::Ratio4x3),
-                (UpscalerMode::Xbrz, false, AspectMode::Ratio4x3),
-                (UpscalerMode::FsrRcas, true, AspectMode::Ratio16x9),
+            // Smoke-test the v0.2.7/v0.2.8 upscalers, FXAA, cinematic post-FX, and 16:9 crop on the real D3D11 device.
+            for (upscaler, fxaa, cinematic_fx, aspect) in [
+                (UpscalerMode::Lanczos3, false, false, AspectMode::Ratio4x3),
+                (UpscalerMode::CrtScanline, false, false, AspectMode::Ratio4x3),
+                (UpscalerMode::Xbrz, false, false, AspectMode::Ratio4x3),
+                (UpscalerMode::FsrRcas, true, true, AspectMode::Ratio16x9),
             ] {
-                let test_cfg = PresentConfig { upscaler, fxaa, aspect, ..cfg };
+                let test_cfg = PresentConfig { upscaler, fxaa, cinematic_fx, aspect, ..cfg };
                 gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &test_cfg, None)
                     .unwrap();
             }

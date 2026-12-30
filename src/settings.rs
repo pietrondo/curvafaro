@@ -230,6 +230,7 @@ pub struct GameSettings {
     pub aniso_16x: bool,
     pub fxaa: bool,
     pub msaa_samples: u32,
+    pub cinematic_fx: bool,
     pub master_volume: u8,
     pub mute: bool,
     pub gamepad_enabled: bool,
@@ -255,6 +256,7 @@ impl Default for GameSettings {
             aniso_16x: true,
             fxaa: false,
             msaa_samples: 1,
+            cinematic_fx: true,
             master_volume: 80,
             mute: false,
             gamepad_enabled: true,
@@ -306,6 +308,9 @@ impl GameSettings {
                 };
             }
         }
+        if let Ok(v) = std::env::var("SEGAGT_CINEMATIC_FX") {
+            self.cinematic_fx = v == "1" || v.eq_ignore_ascii_case("true");
+        }
     }
 
     pub fn present_config(&self) -> PresentConfig {
@@ -320,6 +325,7 @@ impl GameSettings {
             aniso_16x: self.aniso_16x,
             fxaa: self.fxaa,
             msaa_samples: self.msaa_samples,
+            cinematic_fx: self.cinematic_fx,
         }
     }
 
@@ -372,6 +378,7 @@ impl GameSettings {
                 "fullscreen" => s.fullscreen = v.eq_ignore_ascii_case("true"),
                 "aniso_16x" => s.aniso_16x = v.eq_ignore_ascii_case("true"),
                 "fxaa" => s.fxaa = v.eq_ignore_ascii_case("true"),
+                "cinematic_fx" => s.cinematic_fx = v.eq_ignore_ascii_case("true"),
                 "msaa_samples" => {
                     if let Ok(n) = v.parse::<u32>() {
                         s.msaa_samples = match n {
@@ -415,6 +422,7 @@ impl GameSettings {
              aniso_16x = {}\n\
              fxaa = {}\n\
              msaa_samples = {}\n\
+             cinematic_fx = {}\n\
              master_volume = {}\n\
              mute = {}\n\
              gamepad_enabled = {}\n\
@@ -431,6 +439,7 @@ impl GameSettings {
             self.aniso_16x,
             self.fxaa,
             self.msaa_samples,
+            self.cinematic_fx,
             self.master_volume,
             self.mute,
             self.gamepad_enabled,
@@ -504,7 +513,7 @@ impl SettingsOverlay {
     fn row_count(&self) -> usize {
         // Row 0 = section switcher, 1..=N = page items, N+1 = RESUME GAME
         match self.page {
-            0 => 1 + 12 + 1, // GRAPHICS: 10 editable + 2 status
+            0 => 1 + 13 + 1, // GRAPHICS: 11 editable + 2 status
             1 => 1 + 3 + 1,  // AUDIO: 2 editable + 1 status
             2 => 1 + 6 + 1,  // CONTROLS: 2 editable + 4 legend
             _ => 1 + 4 + 1,  // GENERAL: 2 editable + 1 VMU status + 1 reset
@@ -648,6 +657,10 @@ impl SettingsOverlay {
                 };
                 true
             }
+            (0, 10) => {
+                self.config.cinematic_fx = !self.config.cinematic_fx;
+                true
+            }
             // AUDIO
             (1, 0) => {
                 let next = (self.config.master_volume as isize + delta * 10).clamp(0, 100) as u8;
@@ -741,6 +754,10 @@ impl SettingsOverlay {
                             2 => "2X",
                             _ => "OFF",
                         }
+                    ),
+                    format!(
+                        "CINEMATIC FX: < {} >",
+                        if self.config.cinematic_fx { "ON" } else { "OFF" }
                     ),
                     format!("GPU ADAPTER:  {}", adapter.to_ascii_uppercase()),
                     format!("DLSS RUNTIME: {dlss}"),
@@ -1067,6 +1084,7 @@ mod tests {
             aniso_16x: false,
             fxaa: true,
             msaa_samples: 4,
+            cinematic_fx: false,
             master_volume: 50,
             mute: true,
             gamepad_enabled: false,
