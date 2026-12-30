@@ -63,6 +63,8 @@ pub struct GpuTexture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// True when `rgba` packs raw PVR2 YUV422 bytes (`R=Y, G=U, B=V, A=255`) for GPU shader decode.
+    pub is_yuv: bool,
     /// Non-zero VRAM/palette generation stamp (0 for synthetic test textures).
     pub content_gen: u64,
 }
@@ -1116,6 +1118,55 @@ fn texture_vram_footprint(tsp: u32, tcw: u32, text_ctrl: u32) -> (u32, usize, bo
     (base, bytes.max(1), pal)
 }
 
+fn decode_texture_raw_yuv(mem: &Memory, tsp: u32, tcw: u32, text_ctrl: u32) -> (u32, u32, Vec<u8>) {
+    let tw = 8usize << ((tsp >> 3) & 7);
+    let th = 8usize << (tsp & 7);
+    let lw = ilog2(tw);
+    let lh = ilog2(th);
+    let mip = (tcw & (1 << 31)) != 0;
+    let twid = (tcw & (1 << 26)) == 0;
+    let stride = if !twid && (tcw & (1 << 25)) != 0 {
+        ((text_ctrl & 31) * 32) as usize
+    } else {
+        0
+    };
+    let row = if stride > 0 { stride as u32 } else { tw as u32 };
+    let base = (tcw & 0x001F_FFFF) << 3;
+    let mut mipoff = 0u32;
+    if mip && twid && lw == lh {
+        mipoff = 3;
+        for j in 0..lw {
+            mipoff += 1u32 << (2 * j);
+        }
+    }
+    let vram = &mem.vram;
+    let mut rgba = Vec::with_capacity(tw * th * 4);
+    for y in 0..th {
+        for x in 0..tw {
+            let xu = x as u32;
+            let yu = y as u32;
+            let i0 = if twid {
+                twiddle(xu & !1, yu, lw, lh).wrapping_add(mipoff)
+            } else {
+                yu * row + (xu & !1)
+            };
+            let i1 = if twid {
+                twiddle(xu | 1, yu, lw, lh).wrapping_add(mipoff)
+            } else {
+                i0 + 1
+            };
+            let a = read_vram16(vram, base.wrapping_add(2 * i0));
+            let b = read_vram16(vram, base.wrapping_add(2 * i1));
+            let yy = ((if (x & 1) != 0 { b } else { a }) >> 8) as u8;
+            rgba.push(yy);
+            rgba.push((a & 0xFF) as u8);
+            rgba.push((b & 0xFF) as u8);
+            rgba.push(0xFF);
+        }
+    }
+    (tw as u32, th as u32, rgba)
+}
+
 fn ensure_gpu_texture(
     mem: &mut Memory,
     scene_textures: &mut HashMap<u64, std::sync::Arc<GpuTexture>>,
@@ -1148,20 +1199,34 @@ fn ensure_gpu_texture(
             return key;
         }
     }
-    let tex = decode_texture(mem, tsp, tcw, pal_ctrl, text_ctrl);
-    let mut rgba = Vec::with_capacity(tex.px.len() * 4);
-    for &argb in &tex.px {
-        rgba.push(((argb >> 16) & 0xFF) as u8);
-        rgba.push(((argb >> 8) & 0xFF) as u8);
-        rgba.push((argb & 0xFF) as u8);
-        rgba.push(((argb >> 24) & 0xFF) as u8);
-    }
-    let gpu_tex = std::sync::Arc::new(GpuTexture {
-        width: tex.w as u32,
-        height: tex.h as u32,
-        rgba,
-        content_gen: cur_gen,
-    });
+    let fmt = (tcw >> 27) & 7;
+    let vq = (tcw & (1 << 30)) != 0;
+    let gpu_tex = if fmt == 3 && !vq {
+        let (w, h, rgba) = decode_texture_raw_yuv(mem, tsp, tcw, text_ctrl);
+        std::sync::Arc::new(GpuTexture {
+            width: w,
+            height: h,
+            rgba,
+            is_yuv: true,
+            content_gen: cur_gen,
+        })
+    } else {
+        let tex = decode_texture(mem, tsp, tcw, pal_ctrl, text_ctrl);
+        let mut rgba = Vec::with_capacity(tex.px.len() * 4);
+        for &argb in &tex.px {
+            rgba.push(((argb >> 16) & 0xFF) as u8);
+            rgba.push(((argb >> 8) & 0xFF) as u8);
+            rgba.push((argb & 0xFF) as u8);
+            rgba.push(((argb >> 24) & 0xFF) as u8);
+        }
+        std::sync::Arc::new(GpuTexture {
+            width: tex.w as u32,
+            height: tex.h as u32,
+            rgba,
+            is_yuv: false,
+            content_gen: cur_gen,
+        })
+    };
     if mem.decoded_tex_cache.len() > 512 {
         mem.decoded_tex_cache.clear();
     }

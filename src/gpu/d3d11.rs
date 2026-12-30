@@ -557,6 +557,16 @@ float4 ps_pvr2(VSOut i) : SV_Target {
     if (has_tex) {
         float2 uv = apply_uv(i.uv, flags);
         float4 tc = tex0.Sample(samp0, uv);
+        if ((flags & 1024u) != 0u) {
+            // Decode PVR2 YUV422 (R=Y, G=U, B=V) on GPU using Dreamcast BT.601 coefficients.
+            float yy = tc.r * 255.0;
+            float uu = tc.g * 255.0 - 128.0;
+            float vv = tc.b * 255.0 - 128.0;
+            tc.r = saturate((yy + 1.375 * vv) / 255.0);
+            tc.g = saturate((yy - 0.34375 * uu - 0.6875 * vv) / 255.0);
+            tc.b = saturate((yy + 1.71875 * uu) / 255.0);
+            tc.a = 1.0;
+        }
         if ((flags & 8u) != 0u) {
             tc.a = 1.0;
         }
@@ -939,6 +949,7 @@ struct CachedGpuTex {
     srv: ComPtr,
     width: u32,
     height: u32,
+    is_yuv: bool,
     content_gen: u64,
     content_hash: u64,
     last_used: u64,
@@ -2022,6 +2033,7 @@ impl GpuRenderer {
                                 0,
                             );
                         }
+                        entry.is_yuv = tex.is_yuv;
                         entry.content_gen = tex.content_gen;
                         entry.content_hash = content_hash;
                     }
@@ -2077,6 +2089,7 @@ impl GpuRenderer {
                         srv: gsrv,
                         width: tex.width,
                         height: tex.height,
+                        is_yuv: tex.is_yuv,
                         content_gen: tex.content_gen,
                         content_hash,
                         last_used: self.frame_counter,
@@ -2256,10 +2269,10 @@ impl GpuRenderer {
                     last_blend = blend_st;
                 }
 
-                let tex_srv = batch
+                let (tex_srv, tex_is_yuv) = batch
                     .tex_key
-                    .and_then(|k| self.tex_cache.get(&k).map(|t| t.srv))
-                    .unwrap_or(null_mut());
+                    .and_then(|k| self.tex_cache.get(&k).map(|t| (t.srv, t.is_yuv)))
+                    .unwrap_or((null_mut(), false));
                 if !srv_bound || tex_srv != last_srv {
                     ps_set_srv(self.ctx, 0, 1, &tex_srv);
                     last_srv = tex_srv;
@@ -2304,6 +2317,9 @@ impl GpuRenderer {
                 }
                 if (batch.tsp & (1 << 15)) != 0 {
                     flags |= 1 << 9; // clamp_v
+                }
+                if tex_is_yuv {
+                    flags |= 1 << 10; // GPU YUV422 -> RGB decode
                 }
                 if last_flags != Some(flags) {
                     let cb = Pvr2BatchCb {
@@ -2707,7 +2723,7 @@ mod tests {
             let mut textures = HashMap::new();
             textures.insert(
                 0x1E0C_5B00_0000_003Eu64,
-                std::sync::Arc::new(GpuTexture { width: 8, height: 8, rgba, content_gen: 0 }),
+                std::sync::Arc::new(GpuTexture { width: 8, height: 8, rgba, is_yuv: false, content_gen: 0 }),
             );
             TaScene {
                 scene_id,
@@ -2796,5 +2812,102 @@ mod tests {
         gpu.render_3d_scene_to_internal(&scene2, true).unwrap();
         let c2 = read_center(&gpu);
         assert!(c2[0] < 15 && c2[1] < 15 && c2[2] > 240, "frame 2 expected updated blue, got {c2:?}");
+    }
+
+    #[test]
+    fn d3d11_gpu_decodes_yuv422_texture_on_shader() {
+        use crate::dc::pvr2_ta::GpuTexture;
+
+        let mut gpu = GpuRenderer::init_offscreen_for_test().expect("D3D11 init failed");
+        gpu.ensure_internal_targets(640, 480, 1).unwrap();
+
+        // Pack raw YUV422 [Y=128, U=84, V=255] -> expected BT.601 RGB:
+        // R = 128 + 1.375*(127) = 255 (clamped)
+        // G = 128 - 0.34375*(-44) - 0.6875*(127) = ~56
+        // B = 128 + 1.71875*(-44) = ~52
+        let mut rgba = Vec::with_capacity(8 * 8 * 4);
+        for _ in 0..64 {
+            rgba.extend_from_slice(&[128, 84, 255, 255]);
+        }
+        let mut textures = HashMap::new();
+        textures.insert(
+            0x2222_0000_0000_0001u64,
+            std::sync::Arc::new(GpuTexture { width: 8, height: 8, rgba, is_yuv: true, content_gen: 1 }),
+        );
+        let scene = TaScene {
+            scene_id: 10,
+            width: 640,
+            height: 480,
+            bg_color: [0.0, 0.0, 0.0, 1.0],
+            bg_depth: 0.0,
+            alpha_ref: 0.0,
+            vertices: vec![
+                GpuVertex { pos: [0.0, 0.0, 1.0], uv: [0.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                GpuVertex { pos: [640.0, 0.0, 1.0], uv: [1.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                GpuVertex { pos: [0.0, 480.0, 1.0], uv: [0.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+                GpuVertex { pos: [640.0, 0.0, 1.0], uv: [1.0, 0.0], base: [1.0; 4], off: [0.0; 4] },
+                GpuVertex { pos: [640.0, 480.0, 1.0], uv: [1.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+                GpuVertex { pos: [0.0, 480.0, 1.0], uv: [0.0, 1.0], base: [1.0; 4], off: [0.0; 4] },
+            ],
+            batches: vec![GpuBatch {
+                start: 0,
+                count: 6,
+                list: 0,
+                tex_key: Some(0x2222_0000_0000_0001u64),
+                pcw: 0x08,
+                isp: 7 << 29,
+                tsp: 0,
+                clip: None,
+            }],
+            textures,
+            stats: RenderStats::default(),
+        };
+        gpu.render_3d_scene_to_internal(&scene, true).unwrap();
+
+        let rgba_out = unsafe {
+            let create_tex: unsafe extern "system" fn(
+                ComPtr,
+                *const D3D11Texture2dDesc,
+                *const D3D11SubresourceData,
+                *mut ComPtr,
+            ) -> HResult = std::mem::transmute(vtbl(gpu.device, 5));
+            let copy_res: unsafe extern "system" fn(ComPtr, ComPtr, ComPtr) =
+                std::mem::transmute(vtbl(gpu.ctx, 47));
+            let map: unsafe extern "system" fn(
+                ComPtr,
+                ComPtr,
+                u32,
+                u32,
+                u32,
+                *mut D3D11MappedSubresource,
+            ) -> HResult = std::mem::transmute(vtbl(gpu.ctx, 14));
+            let unmap: unsafe extern "system" fn(ComPtr, ComPtr, u32) =
+                std::mem::transmute(vtbl(gpu.ctx, 15));
+            let stage_desc = D3D11Texture2dDesc {
+                width: 640,
+                height: 480,
+                mip_levels: 1,
+                array_size: 1,
+                format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
+                usage: D3D11_USAGE_STAGING,
+                bind_flags: 0,
+                cpu_access_flags: D3D11_CPU_ACCESS_READ,
+                misc_flags: 0,
+            };
+            let mut stage = null_mut();
+            assert!(create_tex(gpu.device, &stage_desc, null(), &mut stage) >= 0);
+            copy_res(gpu.ctx, stage, gpu.scene_tex);
+            let mut mapped = D3D11MappedSubresource { data: null_mut(), row_pitch: 0, depth_pitch: 0 };
+            assert!(map(gpu.ctx, stage, 0, D3D11_MAP_READ, 0, &mut mapped) >= 0);
+            let p = (mapped.data as *const u8).add(240 * mapped.row_pitch as usize + 320 * 4);
+            let out = [*p, *p.add(1), *p.add(2), *p.add(3)];
+            unmap(gpu.ctx, stage, 0);
+            com_release(stage);
+            out
+        };
+        assert!(rgba_out[0] > 245, "expected R~255 from YUV422 GPU decode, got {rgba_out:?}");
+        assert!((48..=64).contains(&rgba_out[1]), "expected G~56 from YUV422 GPU decode, got {rgba_out:?}");
+        assert!((44..=60).contains(&rgba_out[2]), "expected B~52 from YUV422 GPU decode, got {rgba_out:?}");
     }
 }
