@@ -571,6 +571,17 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
                 if is_sp_alloc(w) && (mov_from_sp || mov_to_sp || mov_to_sp_disp) && (after_rts || after_literal) {
                     seeds.insert(addr);
                 }
+                // Tiny 2-instruction leaf helpers immediately after `rts; <delay>`:
+                // e.g. `add r5,r4; rts; mov.w r6,@r4` at `0x8c196292`.
+                if after_rts
+                    && next == 0x000B
+                    && w != 0x0009
+                    && w != 0x0000
+                    && (w & 0xFF00) != 0x8C00
+                    && insn.op != Op::Unknown
+                {
+                    seeds.insert(addr);
+                }
             }
         }
         if insn.op == Op::MovLLoadPc {
@@ -1371,5 +1382,14 @@ mod tests {
             0x2F52, 0x7F08, 0x000B, 0x0009,
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 16]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_tiny_leaf_after_rts_like_0x8c196292() {
+        let data = image(&[
+            0x345C, 0x000B, 0x2461, // add r5,r4; rts; mov.w r6,@r4 (0x8c19628c)
+            0x345C, 0x000B, 0x2461, // add r5,r4; rts; mov.w r6,@r4 (0x8c196292)
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 6]);
     }
 }

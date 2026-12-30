@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-30
+
+**Root-cause diagnosis of `0x8c099184` dangling pointer, non-destructive guard, and tiny-leaf AOT discovery (`0x8c196292` during Memory Card Save).**
+
+### Fixed (2026-12-30)
+- **Tiny-leaf AOT discovery (`src/sh4/discover.rs`)**: `scan_seeds` now discovers 2-instruction leaf helpers immediately after `rts; <delay>` (e.g. `add r5,r4; rts; mov.w r6,@r4` at `0x8c196292`, fixing the Memory Card Save AOT stop). Total translated functions for `sega-gt-eu-1.000` increased from `8,908` to `9,118`.
+- **Non-destructive `0x8c099184` guard (`src/game.rs`)**: traced the root cause via hardware watchpoints and disassembly — `0x8c042a96` allocates `0x8c80ed60` via `syMalloc`, `0x8c042c82` registers `*0x8c5533b8 = 0x8c80ed60` via `0x8c0991ee`, and the splash teardown (`0x8c0432dc`) frees `0x8c80ed60` via `syFree` without clearing `*0x8c5533b8`. CRI Sofdec then legitimately allocates that freed region for the intro FMV Y-plane (`0x10..0x59` bytes). The guard now returns `r0 = 0` directly without mutating guest RAM inside Sofdec's buffer.
+
 ## [0.2.4] - 2026-12-30
 
 **Unblocks Championship → Race → Official Race and My Garage → Memory Card → Save (`0x8c099184` guard + `0x8c09b970`/`0x8c09b97c` leaf SP-disp prologue discovery).**

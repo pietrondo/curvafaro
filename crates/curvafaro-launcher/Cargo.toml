@@ -1,6 +1,6 @@
 [package]
 name = "curvafaro-launcher"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "GPL-2.0-or-later"
 description = "Desktop GUI and RecompLauncher bridge for Curvafaro (Sega GT Dreamcast recompilation)"
