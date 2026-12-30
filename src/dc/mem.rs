@@ -201,6 +201,14 @@ pub struct Memory {
     pub gpu_scene_only: bool,
     /// Most recent parsed PVR2 TA scene for hardware GPU rendering.
     pub last_ta_scene: Option<crate::dc::pvr2_ta::TaScene>,
+    /// Monotonic VRAM write counter + per-32KB-page dirty stamps (8 MB / 32 KB = 256 pages)
+    /// so GPU texture extraction skips re-decoding unchanged textures across 3D frames.
+    pub vram_gen: u64,
+    pub vram_page_gen: [u64; 256],
+    /// Monotonic PVR2 palette RAM write counter (0x005F_9000..0x005F_A000).
+    pub pal_gen: u64,
+    /// Persistent decoded RGBA8 texture cache keyed by `(tsp, tcw, stride)`.
+    pub decoded_tex_cache: std::collections::HashMap<u64, std::sync::Arc<crate::dc::pvr2_ta::GpuTexture>>,
     /// Registri PVR2 che il guest ha scritto, per capire la configurazione
     /// del display e del render: (indirizzo, valore).
     pub pvr_writes: Vec<(u32, u32)>,
@@ -460,6 +468,10 @@ impl Memory {
             last_render_stats: crate::dc::pvr2_ta::RenderStats::default(),
             gpu_scene_only: false,
             last_ta_scene: None,
+            vram_gen: 1,
+            vram_page_gen: [1; 256],
+            pal_gen: 1,
+            decoded_tex_cache: std::collections::HashMap::new(),
             pvr_writes: Vec::new(),
             stat_video_iters: 0,
             stat_maple_iters: 0,
@@ -475,6 +487,57 @@ impl Memory {
             dma_trace: std::env::var_os("SEGAGT_DMA_TRACE").is_some(),
             dma_setup_trace_remaining: if std::env::var_os("SEGAGT_DMA_SETUP_TRACE").is_some() { 128 } else { 0 },
         }
+    }
+
+    /// Stamps one 32 KB VRAM page as modified for GPU texture-cache invalidation.
+    #[inline(always)]
+    pub fn mark_vram_dirty(&mut self, offset: usize) {
+        self.vram_gen = self.vram_gen.wrapping_add(1);
+        self.vram_page_gen[(offset & (VRAM_SIZE - 1)) >> 15] = self.vram_gen;
+    }
+
+    /// Stamps all 32 KB VRAM pages intersecting `[start, start + len)` as modified.
+    #[inline]
+    pub fn mark_vram_range_dirty(&mut self, start: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        self.vram_gen = self.vram_gen.wrapping_add(1);
+        let gen = self.vram_gen;
+        if len >= VRAM_SIZE {
+            self.vram_page_gen.fill(gen);
+            return;
+        }
+        let mut pos = start & (VRAM_SIZE - 1);
+        let mut rem = len;
+        while rem > 0 {
+            self.vram_page_gen[(pos & (VRAM_SIZE - 1)) >> 15] = gen;
+            let step = (32_768 - (pos & 32_767)).min(rem);
+            pos = pos.wrapping_add(step);
+            rem -= step;
+        }
+    }
+
+    /// Returns the maximum VRAM generation across all 32 KB pages intersecting `[start, start + len)`.
+    #[inline]
+    pub fn vram_max_gen(&self, start: u32, len: usize) -> u64 {
+        let len = len.max(1);
+        if len >= VRAM_SIZE {
+            return self.vram_gen;
+        }
+        let mut pos = (start as usize) & (VRAM_SIZE - 1);
+        let mut rem = len;
+        let mut max_gen = 0u64;
+        while rem > 0 {
+            let g = self.vram_page_gen[(pos & (VRAM_SIZE - 1)) >> 15];
+            if g > max_gen {
+                max_gen = g;
+            }
+            let step = (32_768 - (pos & 32_767)).min(rem);
+            pos = pos.wrapping_add(step);
+            rem -= step;
+        }
+        max_gen
     }
 
     /// Ricalcola il livello di interrupt pronto per la CPU: il bit più basso
@@ -757,6 +820,7 @@ impl Memory {
                 let b = self.ram[(source_offset + i) & (RAM_SIZE - 1)];
                 self.vram[(vram_dst + i) & (VRAM_SIZE - 1)] = b;
             }
+            self.mark_vram_range_dirty(vram_dst, length);
             self.ta_tex_dma_count += 1;
             self.ta_tex_bytes += length as u64;
             self.regs.insert(DMAC_SAR2, source.wrapping_add(length as u32));
@@ -1222,6 +1286,7 @@ impl Memory {
         }
         if let Some(o) = Self::g2_vram_offset(addr) {
             self.vram[o] = byte;
+            self.mark_vram_dirty(o);
             return;
         }
         if let Some(o) = Self::aica_offset(addr) {
@@ -1538,6 +1603,7 @@ impl Memory {
                     for (i, &b) in packet.iter().enumerate() {
                         self.vram[(base + i) & (VRAM_SIZE - 1)] = b;
                     }
+                    self.mark_vram_range_dirty(base, 32);
                     self.ta_tex_bytes += 32;
                 } else if sub == 0x0180_0000 {
                     for i in 0..8u32 {
@@ -1548,6 +1614,7 @@ impl Memory {
                         );
                         let off = vram32_offset(dst.wrapping_add(i * 4));
                         self.vram[off..off + 4].copy_from_slice(&word.to_le_bytes());
+                        self.mark_vram_range_dirty(off, 4);
                     }
                 }
             }
@@ -1557,6 +1624,7 @@ impl Memory {
                     for (i, &b) in packet.iter().enumerate() {
                         self.vram[(base + i) & (VRAM_SIZE - 1)] = b;
                     }
+                    self.mark_vram_range_dirty(base, 32);
                 } else {
                     for i in 0..8u32 {
                         let word = u32::from_le_bytes(
@@ -1566,6 +1634,7 @@ impl Memory {
                         );
                         let off = vram32_offset(dst.wrapping_add(i * 4));
                         self.vram[off..off + 4].copy_from_slice(&word.to_le_bytes());
+                        self.mark_vram_range_dirty(off, 4);
                     }
                 }
             }
@@ -1774,6 +1843,7 @@ impl Memory {
         self.yuv_block8x8(data, 4, 192, dest + 16);
         self.yuv_block8x8(data, 32, 256, dest + x_size * 16);
         self.yuv_block8x8(data, 36, 320, dest + x_size * 16 + 16);
+        self.mark_vram_range_dirty(dest, 16 * x_size * 2);
 
         self.yuv_dest = (self.yuv_dest + 32) & (VRAM_SIZE - 1);
         self.yuv_x_curr += 16;
@@ -2132,6 +2202,7 @@ impl Memory {
         }
         if let Some(o) = Self::vram_offset(a) {
             self.vram[o] = v;
+            self.mark_vram_dirty(o);
             return;
         }
         if let Some(o) = Self::aica_reg_offset(a) {
@@ -2177,6 +2248,9 @@ impl Memory {
         let shift = (a & 3) * 8;
         let mask = !(0xFFu32 << shift);
         self.regs.insert(base, (cur & mask) | ((v as u32) << shift));
+        if (0x005F_9000..0x005F_A000).contains(&phys) {
+            self.pal_gen = self.pal_gen.wrapping_add(1);
+        }
         self.note_spg_write(a);
         self.maple_write(base);
     }
@@ -2204,6 +2278,7 @@ impl Memory {
         }
         if let Some(o) = Self::vram_offset(a) {
             self.vram[o..o + 2].copy_from_slice(&v.to_le_bytes());
+            self.mark_vram_range_dirty(o, 2);
             return;
         }
         if let Some(o) = Self::aica_reg_offset(a) {
@@ -2249,6 +2324,9 @@ impl Memory {
         let shift = (a & 2) * 8;
         let mask = !(0xFFFFu32 << shift);
         self.regs.insert(base, (cur & mask) | ((v as u32) << shift));
+        if (0x005F_9000..0x005F_A000).contains(&phys) {
+            self.pal_gen = self.pal_gen.wrapping_add(1);
+        }
         if (a & 0x1FFF_0000) == 0x005F_0000 && self.pvr_writes.len() < 200 {
             self.pvr_writes.push((a, v as u32));
         }
@@ -2282,6 +2360,7 @@ impl Memory {
         }
         if let Some(o) = Self::vram_offset(a) {
             self.vram[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            self.mark_vram_range_dirty(o, 4);
             return;
         }
         if let Some(o) = Self::aica_reg_offset(a) {
@@ -2394,6 +2473,9 @@ impl Memory {
         }
         self.note_access(a, true, v);
         self.regs.insert(a, v);
+        if (0x005F_9000..0x005F_A000).contains(&phys) {
+            self.pal_gen = self.pal_gen.wrapping_add(1);
+        }
         if phys & 0x1FFF_0000 == 0x005F_0000 && self.pvr_writes.len() < 200 {
             self.pvr_writes.push((a, v));
         }

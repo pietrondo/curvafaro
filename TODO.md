@@ -4,6 +4,7 @@ Live issue tracking is maintained in **Beads** (`bd`) under epic **`pietr-uuew`*
 This file summarizes the current state and remaining milestones.
 
 ## Done
+- [x] **Championship / Single Race AOT completeness + 3D texture cache (`0.1.7`, 2026-12-30)**: 2-byte aligned prologue discovery (`0x8c0ad866`), `MOV #imm` switch bounds (`0x8c054e70`), attract-mode prologue `0x8c070804` (`8,721` functions), VRAM dirty-page GPU texture cache, and on-screen + `logs/last-stop.txt` AOT stop report.
 - [x] **Default to `NATIVE x86-64` on direct launch (`0.1.6`, 2026-12-30)**: launching a compiled `segagt.exe` directly without `--native-window` now defaults to native x86-64 AOT (`37.8 FPS` measured over 6.59B instructions / 1,651 frames in D3D11 window) instead of falling back to the interpreter, with an explicit `NATIVE x86-64` title-bar indicator.
 - [x] **Native x86-64 AOT 6.2x speedup + CRI Sofdec `SWAP.B` & D3D11 VRAM texture refresh fixes (`0.1.5`, 2026-12-30)**: fixed SH-4 `SWAP.B` upper-16-bit preservation (fixing CRI Sofdec MPEG-1 bitstream refill corruption), added live `UpdateSubresource` D3D11 GPU texture refresh, removed debug overlay flash during blank scene transitions, and sped up native AOT `1.5B` boot from `51s–59s` → **`8.88s`** (~169M SH-4 steps/sec) via intra-function AOT loops, block-level step/video coalescing, inlined RAM/AICA bus paths, direct `p1_table()` dispatch, batched ARM7 stepping, and `-O3` runtime crates.
 - [x] **32-crate parallel local AOT build & zero-prerequisite portable Rust installer (`0.1.3`–`0.1.4`, 2026-12-29)**: decoupled `segagt-core` + 32 parallel `part_000..part_031` crates (`19m 33s → 2m 19s` cold, `<5s` warm runtime rebuilds) and automatic portable `x86_64-pc-windows-gnu` / Linux rustup installer (`--install-rust`).
@@ -30,8 +31,9 @@ This file summarizes the current state and remaining milestones.
 ## Release Roadmap (synced with Beads epic `pietr-uuew`)
 
 ### `v0.1.7` — Live 3D Driving & Attract-Mode AOT Completeness (`pietr-uuew.11`)
-- [ ] Add attract-mode race target `0x8c070804` (and contiguous siblings) to `functions.extra`.
-- [ ] Verify active driving controls, HUD, physics, lap completion, and VMU save past the `DEEP ROCK ROAD` intro camera in strict native x86-64 `segagt`.
+- [x] Attract-mode / Championship targets `0x8c070804`, `0x8c054e70`, `0x8c0ad866` translated via general discovery fixes.
+- [x] Manual race start and finish verified by the user on strict native x86-64 `segagt` (`0.1.7`).
+- [ ] Scripted Championship path (`--press ... 5000000000:a`) still stops at `0x8c0a89ba` (called from `0x8c0a889a`); diagnose and fix in `0.1.8`.
 
 ### `v0.2.0` — Host AICA Audio Output (`pietr-uuew.12`)
 - [ ] Mix AICA 64-channel PCM/ADPCM wave memory at 44.1 kHz stereo and stream to host audio (WASAPI on Windows, ALSA/PulseAudio on Linux).

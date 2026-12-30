@@ -334,7 +334,7 @@ fn function_seeds(tsv: Option<&str>, base: u32, image: &[u8]) -> Vec<u32> {
         }
     }
     if out.len() == required {
-        out.extend(sh4::discover::scan_seeds(image, base, 6000));
+        out.extend(sh4::discover::scan_seeds(image, base, 15000));
     }
     let mut seen = std::collections::BTreeSet::new();
     out.retain(|addr| seen.insert(*addr));
@@ -1399,6 +1399,7 @@ fn run_app(
     let mut fps_display = 0.0f64;
     let mut last_title_mark = std::time::Instant::now();
     let mut last_title_frame = u64::MAX;
+    let mut stop_logged = false;
     let black_frame = vec![0xFF00_0000u32; (WIDTH * HEIGHT) as usize];
 
     for _frame in 0..total_frames {
@@ -1446,7 +1447,7 @@ fn run_app(
                 );
             }
         }
-        if !settings_blocked_frame {
+        if !settings_blocked_frame && g.stopped.is_none() {
             if native_window {
                 if fixed_shot {
                     g.run_native(steps);
@@ -1455,6 +1456,24 @@ fn run_app(
                 }
             } else {
                 g.run(steps);
+            }
+        }
+        if let Some(reason) = g.stopped.as_deref() {
+            if !stop_logged {
+                stop_logged = true;
+                let msg = format!(
+                    "STOPPED: {reason}\nPC=0x{:08x} PR=0x{:08x} steps={} frame={}\nR0..R7={:08x?}\nR8..R15={:08x?}\n",
+                    g.cpu.pc,
+                    g.cpu.pr,
+                    g.cpu.steps,
+                    g.cpu.mem.video.frame,
+                    &g.cpu.r[..8],
+                    &g.cpu.r[8..16],
+                );
+                eprintln!("{msg}");
+                let log_dir = data_dir().join("logs");
+                let _ = std::fs::create_dir_all(&log_dir);
+                let _ = std::fs::write(log_dir.join("last-stop.txt"), &msg);
             }
         }
         if !background {
@@ -1491,7 +1510,15 @@ fn run_app(
                             width: ow,
                             height: oh,
                         });
-                        let res = if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                        let res = if g.stopped.is_some() {
+                            if let Some(c) = &canvas {
+                                view::draw(c, &g, disc_path);
+                                let px = c.pixels();
+                                gpu::GpuBackend::present_framebuffer(renderer, &px, WIDTH as u32, HEIGHT as u32, &cfg, ov_layer)
+                            } else {
+                                Ok(())
+                            }
+                        } else if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
                             gpu::GpuBackend::present_scene(renderer, scene, &cfg, ov_layer)
                         } else if let Some(f) = &g.frame {
                             gpu::GpuBackend::present_framebuffer(renderer, &f.pixels, f.width, f.height, &cfg, ov_layer)
@@ -1521,7 +1548,16 @@ fn run_app(
 
                 if !presented_gpu {
                     let needs_overlay = settings_overlay.is_open() || settings_overlay.config.show_fps;
-                    if let Some(f) = &g.frame {
+                    if g.stopped.is_some() {
+                        if let Some(c) = &canvas {
+                            view::draw(c, &g, disc_path);
+                            if needs_overlay {
+                                let base = c.pixels();
+                                settings_overlay.draw_over(c, &base, WIDTH, HEIGHT, &hud);
+                            }
+                            w.present(&c.pixels(), WIDTH, HEIGHT);
+                        }
+                    } else if let Some(f) = &g.frame {
                         if needs_overlay {
                             if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
                                 settings_overlay.draw_over(
@@ -1570,15 +1606,21 @@ fn run_app(
                     } else {
                         "CPU SW".to_owned()
                     };
-                    w.set_title(&format!(
-                        "Curvafaro - Sega GT | {} | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
-                        if native_window { "NATIVE x86-64" } else { "DIAG" },
-                        backend_tag,
-                        fps_display,
-                        g.cpu.mem.video.frame,
-                        g.cpu.steps / 1_000_000,
-                        g.cpu.pc
-                    ));
+                    if let Some(reason) = g.stopped.as_deref() {
+                        w.set_title(&format!(
+                            "Curvafaro - Sega GT | STOPPED (ESC to close) | {reason}"
+                        ));
+                    } else {
+                        w.set_title(&format!(
+                            "Curvafaro - Sega GT | {} | {} | {:.1} fps | F9 Settings | frame {} | {}M instr | PC 0x{:08x}",
+                            if native_window { "NATIVE x86-64" } else { "DIAG" },
+                            backend_tag,
+                            fps_display,
+                            g.cpu.mem.video.frame,
+                            g.cpu.steps / 1_000_000,
+                            g.cpu.pc
+                        ));
+                    }
                 }
             }
         } else if let Some(c) = &canvas {
@@ -1606,7 +1648,10 @@ fn run_app(
             }
         }
         if g.stopped.is_some() {
-            break;
+            if fixed_shot || background {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
         }
     }
 

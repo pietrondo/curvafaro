@@ -63,6 +63,8 @@ pub struct GpuTexture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Non-zero VRAM/palette generation stamp (0 for synthetic test textures).
+    pub content_gen: u64,
 }
 
 /// Structured PVR2 TA scene extracted on `STARTRENDER` for hardware GPU rendering.
@@ -76,7 +78,7 @@ pub struct TaScene {
     pub alpha_ref: f32,
     pub vertices: Vec<GpuVertex>,
     pub batches: Vec<GpuBatch>,
-    pub textures: HashMap<u64, GpuTexture>,
+    pub textures: HashMap<u64, std::sync::Arc<GpuTexture>>,
     pub stats: RenderStats,
 }
 
@@ -1070,8 +1072,106 @@ pub fn render_frame(mem: &mut Memory, packets: &[[u8; 32]]) -> RenderStats {
     stats
 }
 
+fn texture_vram_footprint(tsp: u32, tcw: u32, text_ctrl: u32) -> (u32, usize, bool) {
+    let tw = 8usize << ((tsp >> 3) & 7);
+    let th = 8usize << (tsp & 7);
+    let fmt = (tcw >> 27) & 7;
+    let lw = ilog2(tw);
+    let lh = ilog2(th);
+    let mip = (tcw & (1 << 31)) != 0;
+    let vq = (tcw & (1 << 30)) != 0;
+    let pal = fmt == 5 || fmt == 6;
+    let twid = pal || vq || (tcw & (1 << 26)) == 0;
+    let stride = if !twid && (tcw & (1 << 25)) != 0 {
+        ((text_ctrl & 31) * 32) as usize
+    } else {
+        0
+    };
+    let row = if stride > 0 { stride } else { tw };
+    let base = (tcw & 0x001F_FFFF) << 3;
+    let mut mipoff = 0usize;
+    if mip && twid && lw == lh {
+        if vq {
+            for j in 0..lw {
+                mipoff += if j == 0 { 1 } else { 1usize << (2 * (j - 1)) };
+            }
+        } else {
+            mipoff = 3;
+            for j in 0..lw {
+                mipoff += 1usize << (2 * j);
+            }
+        }
+    }
+    let bytes = if vq {
+        2048 + mipoff + ((tw * th) / 4).max(1)
+    } else if fmt == 5 {
+        (mipoff + tw * th).div_ceil(2)
+    } else if fmt == 6 {
+        mipoff + tw * th
+    } else if twid {
+        2 * (mipoff + tw * th)
+    } else {
+        2 * (th * row)
+    };
+    (base, bytes.max(1), pal)
+}
+
+fn ensure_gpu_texture(
+    mem: &mut Memory,
+    scene_textures: &mut HashMap<u64, std::sync::Arc<GpuTexture>>,
+    stats: &mut RenderStats,
+    tsp: u32,
+    tcw: u32,
+    pal_ctrl: u32,
+    text_ctrl: u32,
+) -> u64 {
+    let stride = if (tcw & (1 << 25)) != 0 { (text_ctrl & 31) * 32 } else { 0 };
+    let key = tex_key(tsp, tcw, stride);
+    if scene_textures.contains_key(&key) {
+        return key;
+    }
+    stats.textures += 1;
+    let (base, byte_len, is_pal) = texture_vram_footprint(tsp, tcw, text_ctrl);
+    let mut cur_gen = mem.vram_max_gen(base, byte_len).max(1);
+    if is_pal {
+        cur_gen = cur_gen
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ mem.pal_gen
+            ^ (pal_ctrl as u64);
+        if cur_gen == 0 {
+            cur_gen = 1;
+        }
+    }
+    if let Some(cached) = mem.decoded_tex_cache.get(&key) {
+        if cached.content_gen == cur_gen {
+            scene_textures.insert(key, std::sync::Arc::clone(cached));
+            return key;
+        }
+    }
+    let tex = decode_texture(mem, tsp, tcw, pal_ctrl, text_ctrl);
+    let mut rgba = Vec::with_capacity(tex.px.len() * 4);
+    for &argb in &tex.px {
+        rgba.push(((argb >> 16) & 0xFF) as u8);
+        rgba.push(((argb >> 8) & 0xFF) as u8);
+        rgba.push((argb & 0xFF) as u8);
+        rgba.push(((argb >> 24) & 0xFF) as u8);
+    }
+    let gpu_tex = std::sync::Arc::new(GpuTexture {
+        width: tex.w as u32,
+        height: tex.h as u32,
+        rgba,
+        content_gen: cur_gen,
+    });
+    if mem.decoded_tex_cache.len() > 512 {
+        mem.decoded_tex_cache.clear();
+    }
+    mem.decoded_tex_cache.insert(key, std::sync::Arc::clone(&gpu_tex));
+    scene_textures.insert(key, gpu_tex);
+    key
+}
+
 /// Extracts a GPU-ready `TaScene` from submitted TA packets without CPU pixel rasterization.
-pub fn extract_scene(mem: &Memory, packets: &[[u8; 32]], scene_id: u64) -> TaScene {
+pub fn extract_scene(mem: &mut Memory, packets: &[[u8; 32]], scene_id: u64) -> TaScene {
     let mut stats = RenderStats::default();
     let xc = mem.pvr_reg(REG_FB_X_CLIP);
     let yc = mem.pvr_reg(REG_FB_Y_CLIP);
@@ -1089,18 +1189,8 @@ pub fn extract_scene(mem: &Memory, packets: &[[u8; 32]], scene_id: u64) -> TaSce
 
     let mut polys: Vec<Poly> = Vec::new();
     let mut lists: [Vec<Tri>; 5] = Default::default();
-    let mut raw_textures: HashMap<u64, Tex> = HashMap::new();
+    let mut textures: HashMap<u64, std::sync::Arc<GpuTexture>> = HashMap::new();
     let mut user_clip: Option<ClipRect> = None;
-
-    let ensure_tex = |textures: &mut HashMap<u64, Tex>, stats: &mut RenderStats, tsp: u32, tcw: u32| -> u64 {
-        let stride = if (tcw & (1 << 25)) != 0 { (text_ctrl & 31) * 32 } else { 0 };
-        let key = tex_key(tsp, tcw, stride);
-        if let std::collections::hash_map::Entry::Vacant(e) = textures.entry(key) {
-            stats.textures += 1;
-            e.insert(decode_texture(mem, tsp, tcw, pal_ctrl, text_ctrl));
-        }
-        key
-    };
 
     // Background color from ISP_BACKGND_T + PARAM_BASE.
     let bt = mem.pvr_reg(REG_ISP_BACKGND_T);
@@ -1193,7 +1283,7 @@ pub fn extract_scene(mem: &Memory, packets: &[[u8; 32]], scene_id: u64) -> TaSce
                 let clip_mode = (pcw >> 16) & 3;
                 let clip = if clip_mode == 2 { user_clip } else { None };
                 let tk = if (isp & (1 << 25)) != 0 {
-                    Some(ensure_tex(&mut raw_textures, &mut stats, tsp, tcw))
+                    Some(ensure_gpu_texture(mem, &mut textures, &mut stats, tsp, tcw, pal_ctrl, text_ctrl))
                 } else {
                     None
                 };
@@ -1219,7 +1309,7 @@ pub fn extract_scene(mem: &Memory, packets: &[[u8; 32]], scene_id: u64) -> TaSce
                 let clip_mode = (pcw >> 16) & 3;
                 let clip = if clip_mode == 2 { user_clip } else { None };
                 let tk = if (pcw & 8) != 0 {
-                    Some(ensure_tex(&mut raw_textures, &mut stats, tsp, tcw))
+                    Some(ensure_gpu_texture(mem, &mut textures, &mut stats, tsp, tcw, pal_ctrl, text_ctrl))
                 } else {
                     None
                 };
@@ -1400,25 +1490,6 @@ pub fn extract_scene(mem: &Memory, packets: &[[u8; 32]], scene_id: u64) -> TaSce
         }
     }
 
-    let mut textures = HashMap::with_capacity(raw_textures.len());
-    for (key, tex) in raw_textures {
-        let mut rgba = Vec::with_capacity(tex.px.len() * 4);
-        for &argb in &tex.px {
-            rgba.push(((argb >> 16) & 0xFF) as u8);
-            rgba.push(((argb >> 8) & 0xFF) as u8);
-            rgba.push((argb & 0xFF) as u8);
-            rgba.push(((argb >> 24) & 0xFF) as u8);
-        }
-        textures.insert(
-            key,
-            GpuTexture {
-                width: tex.w as u32,
-                height: tex.h as u32,
-                rgba,
-            },
-        );
-    }
-
     TaScene {
         scene_id,
         width: width as u32,
@@ -1588,7 +1659,7 @@ mod tests {
             pack_pkt([0xF000_0000, 10.0f32.to_bits(), 90.0f32.to_bits(), 1.0f32.to_bits(), 0, 0, 0xFFFF_0000, 0]),
             pack_pkt([0; 8]),
         ];
-        let scene = extract_scene(&mem, &packets, 42);
+        let scene = extract_scene(&mut mem, &packets, 42);
         assert_eq!(scene.scene_id, 42);
         assert_eq!(scene.width, 640);
         assert_eq!(scene.height, 480);
@@ -1599,5 +1670,35 @@ mod tests {
         assert_eq!(scene.batches[0].count, 3);
         assert_eq!(scene.vertices.len(), 3);
         assert!((scene.vertices[0].base[0] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn extract_scene_reuses_decoded_texture_until_vram_page_is_written() {
+        let mut mem = Memory::new();
+        setup_pvr_regs(&mut mem);
+        // Linear non-twiddled RGB565 8x8 texture at VRAM offset 0x000000.
+        let tcw = (1 << 27) | (1 << 26); // fmt=1 (RGB565), scan-order
+        let tsp = 0u32; // 8x8
+        mem.write16(0xA400_0000, 0xF800); // pure red pixel
+        let packets = vec![
+            pack_pkt([0x8080_0008, 0xE000_0000, tsp, tcw, 0, 0, 0, 0]),
+            pack_pkt([0xE000_0000, 0.0f32.to_bits(), 0.0f32.to_bits(), 1.0f32.to_bits(), 0, 0, 0xFFFF_FFFF, 0]),
+            pack_pkt([0xE000_0000, 64.0f32.to_bits(), 0.0f32.to_bits(), 1.0f32.to_bits(), 0, 0, 0xFFFF_FFFF, 0]),
+            pack_pkt([0xF000_0000, 0.0f32.to_bits(), 64.0f32.to_bits(), 1.0f32.to_bits(), 0, 0, 0xFFFF_FFFF, 0]),
+            pack_pkt([0; 8]),
+        ];
+        let s1 = extract_scene(&mut mem, &packets, 1);
+        let s2 = extract_scene(&mut mem, &packets, 2);
+        let (&k, t1) = s1.textures.iter().next().unwrap();
+        let t2 = s2.textures.get(&k).unwrap();
+        assert!(std::sync::Arc::ptr_eq(t1, t2), "unchanged VRAM must reuse cached Arc<GpuTexture>");
+        assert!(t1.rgba[0] > 240 && t1.rgba[2] < 15);
+
+        // Overwrite pixel 0 with pure blue; cache must invalidate and re-decode.
+        mem.write16(0xA400_0000, 0x001F);
+        let s3 = extract_scene(&mut mem, &packets, 3);
+        let t3 = s3.textures.get(&k).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(t1, t3), "VRAM write must invalidate cached Arc<GpuTexture>");
+        assert!(t3.rgba[0] < 15 && t3.rgba[2] > 240, "expected updated blue pixel, got {:?}", &t3.rgba[..4]);
     }
 }

@@ -293,6 +293,8 @@ fn bounded_braf_table_targets(image: &[u8], base: u32, pc: u32, reg: u8) -> Vec<
     let Some(compare) = insn_at(16) else { return Vec::new() };
     let Some(load_bound) = insn_at(18) else { return Vec::new() };
 
+    let is_cmp_hs = compare.op == Op::CmpHs;
+    let is_cmp_hi = compare.op == Op::CmpHi;
     if load_index.op != Op::MovWLoadR0
         || load_index.n != 0
         || load_table.op != Op::MovA
@@ -303,21 +305,28 @@ fn bounded_braf_table_targets(image: &[u8], base: u32, pc: u32, reg: u8) -> Vec<
         || scale_index.n != 0
         || guard.op != Op::Bf
         || guard.d as u32 != pc.wrapping_sub(8)
-        || compare.op != Op::CmpHs
+        || !(is_cmp_hs || is_cmp_hi)
         || compare.n != 0
         || compare.m != load_bound.n
-        || load_bound.op != Op::MovWLoadPc
+        || !matches!(load_bound.op, Op::MovWLoadPc | Op::MovImm)
     {
         return Vec::new();
     }
 
-    let Some(count) = word_at(image, load_bound.d as u32, base).map(|bound| bound as i16) else {
-        return Vec::new();
+    let raw_bound: i32 = match load_bound.op {
+        Op::MovWLoadPc => {
+            let Some(b) = word_at(image, load_bound.d as u32, base).map(|bound| bound as i16 as i32) else {
+                return Vec::new();
+            };
+            b
+        }
+        Op::MovImm => load_bound.d,
+        _ => return Vec::new(),
     };
-    if count <= 0 {
+    if raw_bound < 0 || (is_cmp_hs && raw_bound == 0) {
         return Vec::new();
     }
-    let count = count as usize;
+    let count = (if is_cmp_hi { raw_bound + 1 } else { raw_bound }) as usize;
     if count > image.len() / 2 {
         return Vec::new();
     }
@@ -531,9 +540,20 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
         if insn.op == Op::Bsr && code_address(image, base, insn.d as u32) {
             seeds.insert(insn.d as u32);
         }
-        if off % 4 == 0 && w == 0x2FE6 {
-            if word(off + 2) == Some(0x4F22) {
-                seeds.insert(addr);
+        let is_callee_push = |op: u16| (op & 0xFF0F) == 0x2F06 && ((op >> 4) & 0xF) >= 8;
+        let is_sp_alloc = |op: u16| (op & 0xFF80) == 0x7F80;
+        let prev_is_prologue = off >= 2
+            && word(off - 2).is_some_and(|p| p == 0x4F22 || is_callee_push(p));
+        if !prev_is_prologue {
+            if let Some(next) = word(off + 2) {
+                // SH-4 instructions are 16-bit aligned, so functions start at
+                // both 4-byte (`...0/4/8/c`) and 2-byte (`...2/6/a/e`) offsets
+                // (e.g. `0x8c0ad866`: `sts.l pr,@-r15; add #-8,r15`).
+                if (w == 0x4F22 && (is_sp_alloc(next) || is_callee_push(next)))
+                    || (is_callee_push(w) && (next == 0x4F22 || is_callee_push(next)))
+                {
+                    seeds.insert(addr);
+                }
             }
         }
         if insn.op == Op::MovLLoadPc {
@@ -1241,5 +1261,48 @@ mod tests {
             assert_eq!(entries, [BASE], "literal words: {literal:?}");
             assert!(scan_seeds(&data, BASE, 10).is_empty());
         }
+    }
+
+    #[test]
+    fn braf_discovery_handles_mov_imm_bound_like_sega_gt_mode_switch() {
+        // Exact Sega GT 0x8c054e00 pattern: MOV #2,R1; CMP/HS R1,R0; BF +2; BRA default; NOP;
+        // SHLL R0; MOV R0,R1; MOVA table,R0; MOV.W @(R0,R1),R0; BRAF R0; NOP
+        let mut words = vec![0x0009; 0x2C];
+        words[0] = 0xE102; // MOV #2, R1 (MovImm)
+        words[1] = 0x3012; // CMP/HS R1, R0
+        words[2] = 0x8B01; // BF BASE+0x0A
+        words[3] = 0xA023; // BRA BASE+0x50
+        words[4] = 0x0009; // NOP
+        words[5] = 0x4000; // SHLL R0
+        words[6] = 0x6103; // MOV R0, R1
+        words[7] = 0xC704; // MOVA BASE+0x20, R0
+        words[8] = 0x001D; // MOV.W @(R0,R1), R0
+        words[9] = 0x0023; // BRAF R0 (base = BASE+0x16)
+        words[10] = 0x0009; // NOP
+        words[16] = 0x001A; // case 0 -> BASE+0x30
+        words[17] = 0x002A; // case 1 -> BASE+0x40
+        words[24] = 0x000B; // RTS at BASE+0x30
+        words[32] = 0x000B; // RTS at BASE+0x40
+        words[40] = 0x000B; // RTS at BASE+0x50
+        let function = build_function(&image(&words), BASE, BASE, 64);
+        assert!(function.blocks.iter().any(|b| b.addr == BASE + 0x30));
+        assert!(function.blocks.iter().any(|b| b.addr == BASE + 0x40));
+    }
+
+    #[test]
+    fn scan_seeds_discovers_stsl_pr_and_callee_push_prologues() {
+        // 0x8c070804 (4-byte aligned) + 0x8c0ad866 (2-byte aligned) patterns:
+        // sts.l pr, @-r15 (0x4F22); add #-8, r15 (0x7FF8)
+        // plus mov.l r8, @-r15 (0x2F86); sts.l pr, @-r15 (0x4F22)
+        let data = image(&[
+            0x000B, 0x0009, // rts; nop at BASE
+            0x4F22, 0x7FF8, // sts.l pr, @-r15; add #-8, r15 at BASE+4 (4-byte aligned)
+            0x000B, 0x0009, // rts; nop at BASE+8
+            0x0009,         // pad 2 bytes so next prologue is at BASE+14 (2-byte aligned, % 4 == 2)
+            0x4F22, 0x7FF8, // sts.l pr, @-r15; add #-8, r15 at BASE+14
+            0x000B, 0x0009, // rts; nop at BASE+18
+            0x2F86, 0x4F22, // mov.l r8, @-r15; sts.l pr, @-r15 at BASE+22 (2-byte aligned)
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 14, BASE + 22]);
     }
 }

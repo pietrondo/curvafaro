@@ -795,6 +795,7 @@ struct CachedGpuTex {
     srv: ComPtr,
     width: u32,
     height: u32,
+    content_gen: u64,
     content_hash: u64,
     last_used: u64,
 }
@@ -1740,11 +1741,19 @@ impl GpuRenderer {
             if tex.width == 0 || tex.height == 0 || tex.rgba.len() < (tex.width * tex.height * 4) as usize {
                 continue;
             }
-            let content_hash = hash_rgba(&tex.rgba);
             if let Some(entry) = self.tex_cache.get_mut(&key) {
                 entry.last_used = self.frame_counter;
                 if entry.width == tex.width && entry.height == tex.height {
-                    if entry.content_hash != content_hash {
+                    if tex.content_gen != 0 && entry.content_gen == tex.content_gen {
+                        continue;
+                    }
+                    let content_hash = if tex.content_gen == 0 { hash_rgba(&tex.rgba) } else { 0 };
+                    let changed = if tex.content_gen != 0 {
+                        entry.content_gen != tex.content_gen
+                    } else {
+                        entry.content_hash != content_hash
+                    };
+                    if changed {
                         unsafe {
                             let update_subres: unsafe extern "system" fn(
                                 ComPtr,
@@ -1765,6 +1774,7 @@ impl GpuRenderer {
                                 0,
                             );
                         }
+                        entry.content_gen = tex.content_gen;
                         entry.content_hash = content_hash;
                     }
                     continue;
@@ -1776,6 +1786,7 @@ impl GpuRenderer {
                     }
                 }
             }
+            let content_hash = if tex.content_gen == 0 { hash_rgba(&tex.rgba) } else { 0 };
             unsafe {
                 let create_tex: unsafe extern "system" fn(
                     ComPtr,
@@ -1818,6 +1829,7 @@ impl GpuRenderer {
                         srv: gsrv,
                         width: tex.width,
                         height: tex.height,
+                        content_gen: tex.content_gen,
                         content_hash,
                         last_used: self.frame_counter,
                     },
@@ -2361,7 +2373,7 @@ mod tests {
             let mut textures = HashMap::new();
             textures.insert(
                 0x1E0C_5B00_0000_003Eu64,
-                GpuTexture { width: 8, height: 8, rgba },
+                std::sync::Arc::new(GpuTexture { width: 8, height: 8, rgba, content_gen: 0 }),
             );
             TaScene {
                 scene_id,

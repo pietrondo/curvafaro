@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-30
+
+**Championship and Single Race no longer stop on untranslated code, and 3D scenes stop re-decoding every texture every frame.**
+
+### Fixed (2026-12-30)
+- **AOT discovery of 2-byte aligned functions (`src/sh4/discover.rs`)**: SH-4 instructions are 16-bit aligned, so prologues at `...2/6/a/e` (e.g. Championship `0x8c0ad866`) were never seeded. `scan_seeds` now scans every halfword for `sts.l pr,@-r15` + stack alloc / callee-saved push prologues, deduplicated against the previous word (`6,914 -> 8,721` translated functions).
+- **Small switch tables (`bounded_braf_table_targets`)**: bounds loaded with `MOV #imm,Rn` and compared with `CMP/HI` are now enumerated (fixed the 20-case mode dispatcher at `0x8c054e12` / Championship stop `0x8c054e70`).
+- **Attract-mode / Championship stop `0x8c070804`**: `sts.l pr` + `add #-N,r15` prologues are seeded; seed limit raised `6000 -> 15000`.
+- **3D FPS collapse at Car Select / race track (`src/dc/mem.rs`, `src/dc/pvr2_ta.rs`, `src/gpu/d3d11.rs`)**: VRAM is tracked in 256 x 32 KB dirty pages plus a palette generation; decoded textures are cached as `Arc<GpuTexture>` with a `content_gen` stamp, so unchanged textures skip CPU decode, FNV hashing and `UpdateSubresource` (previously ~18 MB decoded + hashed per frame with 71 textures).
+- **AOT stops no longer look like a crash (`src/main.rs`)**: the native window stays open showing the stop reason, PC and registers; the same report is printed and written to `{data}/logs/last-stop.txt`.
+
 ## [0.1.6] - 2026-12-30
 
 **Default to native x86-64 execution on direct double-click launch** (`37.8+ FPS` across 1,651 frames instead of falling back to the 7–10 FPS interpreter when `--native-window` is omitted) + structured release roadmap across `README.md`, `TODO.md`, and Beads.
