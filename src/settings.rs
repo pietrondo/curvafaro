@@ -401,6 +401,9 @@ pub struct RuntimeHudInfo {
 
 pub struct SettingsOverlay {
     open: bool,
+    pause_mode: bool,
+    pause_row: usize,
+    quit_requested: bool,
     page: usize,
     row: usize,
     revision: u64,
@@ -423,6 +426,9 @@ impl SettingsOverlay {
         }
         Self {
             open: false,
+            pause_mode: false,
+            pause_row: 0,
+            quit_requested: false,
             page,
             row: 0,
             revision: 0,
@@ -436,6 +442,10 @@ impl SettingsOverlay {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn take_quit_requested(&mut self) -> bool {
+        std::mem::take(&mut self.quit_requested)
     }
 
     fn row_count(&self) -> usize {
@@ -454,15 +464,54 @@ impl SettingsOverlay {
         self.previous_keys = down;
 
         if pressed[0] {
-            self.open = !self.open;
+            if self.open && self.pause_mode {
+                self.pause_mode = false;
+            } else {
+                self.open = !self.open;
+                self.pause_mode = false;
+            }
+            self.revision = self.revision.wrapping_add(1);
             return self.open;
         }
         if !self.open {
-            return false;
+            if pressed[1] {
+                self.open = true;
+                self.pause_mode = true;
+                self.pause_row = 0;
+                self.revision = self.revision.wrapping_add(1);
+            }
+            return self.open;
         }
         if pressed[1] {
             self.open = false;
+            self.pause_mode = false;
+            self.revision = self.revision.wrapping_add(1);
             return false;
+        }
+        if self.pause_mode {
+            const PAUSE_ITEMS: usize = 3; // Resume, Settings, Quit
+            if pressed[4] {
+                self.pause_row = (self.pause_row + PAUSE_ITEMS - 1) % PAUSE_ITEMS;
+                self.revision = self.revision.wrapping_add(1);
+            } else if pressed[5] {
+                self.pause_row = (self.pause_row + 1) % PAUSE_ITEMS;
+                self.revision = self.revision.wrapping_add(1);
+            } else if pressed[6] {
+                self.revision = self.revision.wrapping_add(1);
+                match self.pause_row {
+                    0 => {
+                        self.open = false;
+                        self.pause_mode = false;
+                    }
+                    1 => {
+                        self.pause_mode = false;
+                    }
+                    _ => {
+                        self.quit_requested = true;
+                    }
+                }
+            }
+            return self.open;
         }
 
         let count = self.row_count();
@@ -650,6 +699,8 @@ impl SettingsOverlay {
             *h = h.wrapping_mul(0x0000_0100_0000_01b3);
         };
         mix(&mut h, self.open as u64);
+        mix(&mut h, self.pause_mode as u64);
+        mix(&mut h, self.pause_row as u64);
         mix(&mut h, self.page as u64);
         mix(&mut h, self.row as u64);
         mix(&mut h, self.revision);
@@ -709,8 +760,44 @@ impl SettingsOverlay {
             return Some((buf, w as u32, h as u32));
         }
 
-        // Semi-transparent backdrop + settings panel.
+        // Semi-transparent backdrop.
         buf.fill(0x9800_0000);
+        if self.pause_mode {
+            let pw = 360i32;
+            let ph = 216i32;
+            let x = (w as i32 - pw) / 2;
+            let y = (h as i32 - ph) / 2;
+            argb_fill(&mut buf, w, h, x, y, pw, ph, PANEL);
+            argb_fill(&mut buf, w, h, x, y, pw, 44, HEADER_BG);
+            argb_fill(&mut buf, w, h, x, y, pw, 4, ACCENT);
+            argb_text(&mut buf, w, h, x + 20, y + 14, "PAUSED", ACCENT, 2);
+            argb_text(&mut buf, w, h, x + pw - 108, y + 18, "ESC: RESUME", DIM, 1);
+
+            let items = ["RESUME GAME", "SETTINGS (F9)", "QUIT GAME"];
+            for (idx, label) in items.iter().enumerate() {
+                let ry = y + 66 + idx as i32 * 38;
+                let selected = self.pause_row == idx;
+                if selected {
+                    argb_fill(&mut buf, w, h, x + 18, ry - 6, pw - 36, 30, SELECTED);
+                    argb_fill(&mut buf, w, h, x + 18, ry - 6, 4, 30, ACCENT);
+                }
+                let color = if selected { ACCENT } else { WHITE };
+                argb_text(&mut buf, w, h, x + 32, ry + 3, label, color, 2);
+            }
+            argb_text(
+                &mut buf,
+                w,
+                h,
+                x + 20,
+                y + ph - 22,
+                "UP/DOWN: SELECT   ENTER: CONFIRM",
+                DIM,
+                1,
+            );
+            return Some((buf, w as u32, h as u32));
+        }
+
+        // Settings panel.
         let x = 22i32;
         let y = 20i32;
         let pw = 596i32;
@@ -932,6 +1019,48 @@ mod tests {
 
         // Esc closes overlay
         assert!(!ov.update([false, true, false, false, false, false, false]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn esc_opens_pause_modal_and_supports_resume_settings_and_quit() {
+        let dir = std::env::temp_dir().join("curvafaro-esc-pause-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ov = SettingsOverlay::load(&dir);
+
+        // Esc while playing opens pause mode instead of quitting.
+        assert!(ov.update([false, true, false, false, false, false, false]));
+        assert!(ov.pause_mode);
+        assert!(!ov.take_quit_requested());
+        ov.update([false; 7]);
+
+        // Esc again closes pause mode and resumes.
+        assert!(!ov.update([false, true, false, false, false, false, false]));
+        assert!(!ov.pause_mode);
+        ov.update([false; 7]);
+
+        // Esc -> Down -> Enter enters F9 settings mode.
+        assert!(ov.update([false, true, false, false, false, false, false]));
+        ov.update([false; 7]);
+        ov.update([false, false, false, false, false, true, false]);
+        ov.update([false; 7]);
+        ov.update([false, false, false, false, false, false, true]);
+        assert!(ov.is_open());
+        assert!(!ov.pause_mode);
+        ov.update([false; 7]);
+
+        // Esc closes settings; Esc -> Down -> Down -> Enter requests quit.
+        assert!(!ov.update([false, true, false, false, false, false, false]));
+        ov.update([false; 7]);
+        assert!(ov.update([false, true, false, false, false, false, false]));
+        ov.update([false; 7]);
+        ov.update([false, false, false, false, false, true, false]);
+        ov.update([false; 7]);
+        ov.update([false, false, false, false, false, true, false]);
+        ov.update([false; 7]);
+        ov.update([false, false, false, false, false, false, true]);
+        assert!(ov.take_quit_requested());
+        assert!(!ov.take_quit_requested());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

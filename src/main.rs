@@ -1394,7 +1394,6 @@ fn run_app(
         0x78, 0x1B, 0x25, 0x27, 0x26, 0x28, 0x0D, // F9, Escape, arrows, Enter
         0x5A, 0x20, 0x58, 0x08, 0x41, 0x53, 0x57, 0xA1, 0x51, 0xA0, // Maple bindings
     ];
-    let mut previous_escape_down = false;
     let mut suppress_held_keys = [false; SETTINGS_INPUT_KEYS.len()];
     let mut fps_mark = std::time::Instant::now();
     let mut fps_frames = 0u32;
@@ -1419,9 +1418,10 @@ fn run_app(
         if !background {
             let was_open = settings_overlay.is_open();
             let down = SETTINGS_INPUT_KEYS.map(platform::key_down);
-            let escape_pressed = down[1] && !previous_escape_down;
-            previous_escape_down = down[1];
             settings_overlay.update(std::array::from_fn(|index| down[index]));
+            if settings_overlay.take_quit_requested() {
+                break;
+            }
             let menu_active = was_open || settings_overlay.is_open();
             if menu_active {
                 for (blocked, is_down) in suppress_held_keys.iter_mut().zip(down) {
@@ -1439,9 +1439,6 @@ fn run_app(
                 g.cpu.mem.pad = dc::mem::Pad::new();
             }
             if !settings_blocked_frame {
-                if escape_pressed {
-                    break;
-                }
                 platform::poll_pad_from_input(
                     &mut g.cpu.mem.pad,
                     settings_overlay.config.gamepad_enabled,
