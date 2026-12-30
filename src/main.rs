@@ -1404,6 +1404,18 @@ fn run_app(
     let probe_camera = std::env::var("SEGAGT_PROBE_CAMERA")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let test_wide_addr: Option<u32> = std::env::var("SEGAGT_TEST_WIDE_ADDR")
+        .ok()
+        .and_then(|s| {
+            let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+            u32::from_str_radix(t, 16).ok()
+        });
+    let test_wide_mul: f32 = std::env::var("SEGAGT_TEST_WIDE_MUL")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v > 0.05 && *v < 10.0)
+        .unwrap_or(0.75);
+    let mut test_wide_applied = false;
     let mut probe_camera_tracker = gpu::motion::CameraMotionTracker::new();
     let mut probe_camera_last_scene = 0u64;
     let black_frame = vec![0xFF00_0000u32; (WIDTH * HEIGHT) as usize];
@@ -1540,6 +1552,25 @@ fn run_app(
                                 Ok(())
                             }
                         } else if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                            if !test_wide_applied && scene.scene_id >= 10 {
+                                if let Some(addr) = test_wide_addr {
+                                    test_wide_applied = true;
+                                    let off = (addr.wrapping_sub(0x8C00_0000)) as usize;
+                                    if off + 4 <= g.cpu.mem.ram.len() {
+                                        let before = f32::from_le_bytes([
+                                            g.cpu.mem.ram[off],
+                                            g.cpu.mem.ram[off + 1],
+                                            g.cpu.mem.ram[off + 2],
+                                            g.cpu.mem.ram[off + 3],
+                                        ]);
+                                        let after = before * test_wide_mul;
+                                        g.cpu.mem.ram[off..off + 4].copy_from_slice(&after.to_le_bytes());
+                                        println!("[wide-probe] addr=0x{addr:08x} before={before} after={after} mul={test_wide_mul}");
+                                    } else {
+                                        println!("[wide-probe] addr=0x{addr:08x} out of RAM range");
+                                    }
+                                }
+                            }
                             let cam_m = gpu::motion::extract_sh4_xmtrx(&g.cpu.fr, &g.cpu.xf, g.cpu.fpscr);
                             #[cfg(windows)]
                             renderer.update_camera_matrix(cam_m);
