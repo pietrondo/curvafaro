@@ -86,18 +86,36 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | **`v0.3.0`** | **Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Add hardware GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
 | **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
 
-## Your copy
+## Your copy (required files & checksums)
 
-Two verified European copies of **Sega GT (Dreamcast, PAL EU 1.000)** are supported (both have 100% identical SH-4 code; only the 3-byte PVD FAD constant differs):
+To launch Curvafaro you need **one single disc image** of **Sega GT (Dreamcast, PAL EU 1.000)** — nothing else (no Dreamcast BIOS dump, no extracted files, no separate audio tracks). The translator extracts and verifies `1ST_READ.BIN` directly from your image.
 
-1. **Option 1 — `Sega GT.nrg` (`sega-gt-eu-1.000`, Nero image)**:
-   - Disc size: `809,581,636` bytes · CRC32: `d362ad72`
-   - Disc SHA-256: `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b`
-   - `1ST_READ.BIN`: `1,956,804` bytes · SHA-256: `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33`
-2. **Option 2 — `Sega GT (Europe)[DCP].cdi` (`sega-gt-eu-1.000-cdi-dcp`, DiscJuggler image)**:
-   - Disc size: `798,970,711` bytes · CRC32: `93455a1d`
-   - Disc SHA-256: `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3`
-   - `1ST_READ.BIN`: `1,956,804` bytes · SHA-256: `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c`
+Both European copies below are supported and have **100% identical SH-4 code** (only the 3-byte PVD FAD constant differs):
+
+| Option | Filename / Format | Revision ID | Disc Size | CRC32 | Disc MD5 | Disc SHA-256 | `1ST_READ.BIN` (1,956,804 B) SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **1 (Nero)** | `Sega GT.nrg` | `sega-gt-eu-1.000` | `809,581,636` B | `d362ad72` | `22f80a249b5d7448a6aa1adad3e73780` | `7b4e3c00ffa8109aff7a0ed93b8b7fc328fde38c41d034fb9b0ee76aa2fe175b` | `8a6f63403df9e7be7bbf9b085f4d44f96b7fc03fa3760ec395e883350e22fb33` |
+| **2 (DiscJuggler)** | `Sega GT (Europe)[DCP].cdi` | `sega-gt-eu-1.000-cdi-dcp` | `798,970,711` B | `93455a1d` | *(verify via SHA-256)* | `d0567c868aa506f27d3be3b4adf06822bfa174ccbac430bf55256a948894a6e3` | `f09d576d96e55eb94711de902ef250d01f779a0c62f7fe8b5b0bc8ab15b57d6c` |
+
+**Not required:**
+- Dreamcast BIOS (`dc_boot.bin` / `dc_flash.bin`) — replaced by the runtime.
+- Manually extracted `1ST_READ.BIN` or assets — read directly from the `.nrg` / `.cdi` image.
+- Proprietary NVIDIA DLLs (`sl.interposer.dll` / `nvngx_dlss.dll`) — optional; without them the renderer runs `FSR/RCAS` + `Aniso 16x` + `MSAA`.
+
+**Quick check:**
+```powershell
+# Verify disc identity and 1ST_READ.BIN SHA-256
+.\segagt.exe --verify-disc "path\to\Sega GT.nrg"
+# Compute MD5 on Windows PowerShell
+Get-FileHash "path\to\Sega GT.nrg" -Algorithm MD5
+```
+```bash
+# Compute MD5 / SHA-256 on Linux
+md5sum "Sega GT.nrg"
+sha256sum "Sega GT.nrg"
+```
+
+> **Note:** USA (`NTSC-U`), Japan (`NTSC-J`), and `.gdi` / `.chd` dumps are **not** currently recognized by `verify.rs` (only the two PAL EU 1.000 hashes listed above).
 
 A plain ISO9660 `.iso` is read by the same dynamic geometry detector (`2048`/`2336`/`2352` bytes/sector) but has not been tested end to end; `.chd` and `.gdi` are not supported yet.
 
