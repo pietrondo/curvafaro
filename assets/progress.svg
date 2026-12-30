@@ -16,10 +16,10 @@
     <text x="613" y="150" fill="#62d98a" font-size="32" font-weight="750">32 ch</text>
     <text x="613" y="179" fill="#e1e5e7" font-size="16">Audio AICA 44.1 kHz (137k frame)</text>
     <text x="32" y="243" fill="#fffdf8" font-size="22" font-weight="650">Single Race giocabile con controlli, X11 e audio AICA live (Win + Linux)!</text>
-    <text x="32" y="270" fill="#e1e5e7" font-size="17">Windows D3D11 (MSAA 2x/4x, Aniso 16x, FSR/Lanczos3/xBRZ/CRT, FXAA) · Linux X11 · 16:9 no-stretch.</text>
+    <text x="32" y="270" fill="#e1e5e7" font-size="17">Windows D3D11 (MSAA 2x/4x, Aniso 16x, YUV422 GPU, FSR/Lanczos3/xBRZ/CRT, FXAA) · Linux X11.</text>
     <path d="M32 290H868" stroke="#83e4e6" opacity=".28"/>
     <text x="32" y="316" fill="#83e4e6" font-size="13" font-weight="700" letter-spacing="1.4">PROSSIMI TRAGUARDI</text>
-    <text x="32" y="341" fill="#e1e5e7" font-size="16">v0.3.0: YUV422 su GPU, Streamline/DLSS SDK e GPU Vulkan/wgpu su Linux.</text>
+    <text x="32" y="341" fill="#e1e5e7" font-size="16">v0.3.0: motion vectors camera + DLSS/Streamline opzionale, GPU Vulkan/wgpu su Linux.</text>
     <text x="32" y="364" fill="#e1e5e7" font-size="16">v0.4.0: gamepad avanzati, mod e HD textures.</text>
     <text x="32" y="393" fill="#bdc7c9" font-size="14">Zero interprete nel percorso di gioco · 2 copie europee verificate (.nrg e .cdi) · GPL-2.0-or-later.</text>
   </g>

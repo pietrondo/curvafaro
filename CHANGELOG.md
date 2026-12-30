@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **GPU YUV422 texture decoding (`src/dc/pvr2_ta.rs`, `src/gpu/d3d11.rs`)**: `GpuTexture::is_yuv` packs raw `[Y, U, V, 255]` bytes for non-VQ YUV422 textures (`fmt == 3 && !vq`) so `ps_pvr2` decodes Dreamcast BT.601 RGB directly on the GPU shader (flag bit `1024u`). Verified on real D3D11 hardware via `d3d11_gpu_decodes_yuv422_texture_on_shader`.
+
+### Still Queued (`v0.3.0`)
+- Full NVIDIA Streamline/DLSS evaluation (requires hooking Sega GT's SH-4 camera matrix or GPU optical flow to generate per-pixel motion vectors *before* adding an optional Streamline DLL downloader in `curvafaro-launcher`).
+- Linux Vulkan/`wgpu` backend (kept out of root `app/Cargo.toml` to preserve zero external dependencies for offline AOT builds).
+
 ## [0.2.8] - 2026-12-30
 
 **Hardware MSAA (2x/4x), zero-stretch 16:9 mode, D3D11 batch state deduplication, faster Linux X11 scaling, and +512 newly discovered SH-4 AOT functions (`9,657` total, fixing `0x8c151256`).**
