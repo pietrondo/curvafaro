@@ -547,11 +547,16 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
         if !prev_is_prologue {
             if let Some(next) = word(off + 2) {
                 let is_mova = (next & 0xFF00) == 0xC700;
+                // Large stack frame prologue: `sts.l pr,@-r15; mov.w/l @(disp,pc),r0; add r0,r15`
+                // (e.g. `0x8c0a9344` in License selection).
+                let is_large_sp_alloc = matches!(next & 0xFF00, 0x9000 | 0xD000)
+                    && word(off + 4) == Some(0x3F0C);
                 // SH-4 instructions are 16-bit aligned, so functions start at
                 // both 4-byte (`...0/4/8/c`) and 2-byte (`...2/6/a/e`) offsets
                 // (e.g. `0x8c0ad866`: `sts.l pr,@-r15; add #-8,r15`, or
                 // `0x8c02318c`: `sts.l pr,@-r15; mova @(disp,pc),r0`).
-                if (w == 0x4F22 && (is_sp_alloc(next) || is_callee_push(next) || is_mova))
+                if (w == 0x4F22
+                    && (is_sp_alloc(next) || is_callee_push(next) || is_mova || is_large_sp_alloc))
                     || (is_callee_push(w) && (next == 0x4F22 || is_callee_push(next)))
                 {
                     seeds.insert(addr);
@@ -1391,5 +1396,14 @@ mod tests {
             0x345C, 0x000B, 0x2461, // add r5,r4; rts; mov.w r6,@r4 (0x8c196292)
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 6]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_large_sp_alloc_prologue_like_0x8c0a9344() {
+        let data = image(&[
+            0x4F22, 0x906F, 0x3F0C, // sts.l pr,@-r15; mov.w @(disp,pc),r0; add r0,r15
+            0x000B, 0x0009,
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE]);
     }
 }

@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-30
+
+**Large-stack-frame AOT prologue discovery (`0x8c0a9344` in Driver's Test / License selection) and expanded end-to-end menu/track verification.**
+
+### Fixed (2026-12-30)
+- **Large-stack-frame AOT discovery (`src/sh4/discover.rs`)**: `scan_seeds` now discovers `sts.l pr,@-r15; mov.w/l @(disp,pc),r0; add r0,r15` prologues (fixing the `0x8c0a9344` stop when entering License / Driver's Test selection). Added unit test `scan_seeds_discovers_large_sp_alloc_prologue_like_0x8c0a9344`.
+- **Expanded verification on `sega-gt-eu-1.000` (all zero AOT stops, `bad=0`)**:
+  - **Driver's Test — Regulation (Extra Class Suzuki Sport)** 3D car preview + reflection (`polys=206, tris=2406, textures=15, audible=717,872`).
+  - **Driver's Test — Snowy Mountain** full 3D track intro flyover at `15B` instructions (`polys=1376, sprites=6, tris=5740, textures=63, audible=1,018,468`).
+  - **Race Session QUALIFY — Deep Rock Road** 3D track map & records (`polys=278, tris=2217, audible=374,374`).
+  - **Car Dealer — Alfa Romeo 145 1.6 T.SPARK 16V** (`polys=318, tris=632, textures=10, audible=460,264`).
+
+### Known Limitations
+- **DLSS / Streamline (`src/gpu/d3d11.rs`)**: `probe_dlss_runtime()` only checks for `sl.interposer.dll`; Streamline (`slInit` / `slEvaluate` / `nvngx`) is not yet wired into the D3D11 backend, so NVIDIA GPUs currently fall back to FSR.
+
 ## [0.2.5] - 2026-12-30
 
 **Root-cause diagnosis of `0x8c099184` dangling pointer, non-destructive guard, and tiny-leaf AOT discovery (`0x8c196292` during Memory Card Save).**
