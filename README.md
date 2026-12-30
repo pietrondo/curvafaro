@@ -52,15 +52,15 @@ FSR/RCAS, NIS Sharpen, Bicubic, Bilinear, Nearest, dynamic DLSS Streamline probe
 interactive **`F9` in-game settings overlay**, **XInput gamepad** support, **32-crate parallel
 local AOT compilation** (`19m 33s → 2m 19s`–`4m 43s` cold, `<5s` warm runtime rebuilds), and
 the **zero-prerequisite portable Rust toolchain installer** (`--install-rust`). Live driving
-controls/HUD verification past the race intro camera and host AICA audio output remain the next
-milestones.
+controls (Single Race start to finish) and live 44.1 kHz AICA stereo audio via Windows
+`waveOut` (wired to `F9` Master Volume / Mute) are now working in `v0.2.1`.
 
-![Curvafaro: 6.914 funzioni SH-4 in 32 crate, 10,5B istruzioni AOT native, 7.158 triangoli 3D su pista](assets/progress.svg)
+![Curvafaro: 8.815 funzioni SH-4 in 32 crate, 17.467 triangoli 3D, 32 canali audio AICA 44.1 kHz live](assets/progress.svg)
 
 | Step | State | Evidence |
 | --- | --- | --- |
 | Reads your copy (`.nrg`, `.cdi`, ISO9660) | **works** | `--verify-disc`: `sega-gt-eu-1.000` (`Sega GT.nrg`, `8a6f6340...`) and `sega-gt-eu-1.000-cdi-dcp` (`Sega GT (Europe)[DCP].cdi`, `f09d576d...`), both 1,956,804 bytes |
-| Parallel SH-4 → Rust native AOT build | **works** | `--launcher-prepare`: **6,914** SH-4 functions translated into **32 parallel library crates** (`gen_crates/part_000..part_031`) + decoupled `segagt-core` (`-O3`), O(1) direct P1 dispatch, zero-prerequisite portable Rust installer (`--install-rust`) |
+| Parallel SH-4 → Rust native AOT build | **works** | `--launcher-prepare`: **8,815** SH-4 functions translated into **32 parallel library crates** (`gen_crates/part_000..part_031`) + decoupled `segagt-core` (`-O3`), O(1) direct P1 dispatch, zero-prerequisite portable Rust installer (`--install-rust`) |
 | Strict native x86-64 execution (`segagt --native`) | **works (10.5B verified)** | Zero interpreter fallback; **1.5B in 8.88s** (~169M steps/sec, intra-function loops + block coalescing); reaches CRI Sofdec FMV, Title Screen (`2.2B`), `MODE SELECT` (`3.2B`), 3D `PEUGEOT 206 XS` (`5.6B`), and 3D `DEEP ROCK ROAD` track (`10.5B`, `bad=0`) |
 | Reads the disc & FlashROM | **works** | GD-ROM `0x11` DMAREAD (`MAX_READ_SECTORS=8192`), `0x10` PIOREAD, `0x13` GETTOC2 (NRG v1/v2 `DAOI`/`ETNF` & DiscJuggler CDI v2/v3), `0x28` GET_VERSION; EU 5-partition FlashROM |
 | PVR2 / TA renderer (GPU D3D11 + CPU fallback) | **works (3D + upscaling)** | Zero-dep Direct3D 11 hardware 3D renderer (`src/gpu/d3d11.rs`, `1x`–`4K`, FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, dynamic DLSS probe → FSR fallback, live `UpdateSubresource` VRAM texture refresh) + CPU software fallback; renders up to `DEEP ROCK ROAD` (`polys=1311, tris=7158, textures=71, bad=0`) |
@@ -79,7 +79,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 
 | Target | Milestone | Beads | Scope |
 | --- | --- | --- | --- |
-| **`v0.1.7`** ✅ | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Shipped: 2-byte aligned prologue discovery, `MOV #imm` switch bounds, VRAM dirty-page texture cache, on-screen AOT stop report. Remaining: scripted Championship stop `0x8c0a89ba` (`v0.1.8`). |
+| **`v0.1.7`** ✅ | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Shipped: 2-byte aligned prologue discovery, `MOV #imm` switch bounds, VRAM dirty-page texture cache, on-screen AOT stop report. `0x8c0a89ba` and `0x8c02318c` resolved in `v0.2.0`–`v0.2.1`. |
 | **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
 | **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
 | **`v0.3.0`** | **Native Linux Window (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Full windowed GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
@@ -189,7 +189,7 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (`v0.1.7`)
+## RecompLauncher Easy Setup (`v0.2.1`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Scegli una delle due immagini Dreamcast europee verificate:
@@ -218,8 +218,9 @@ I file della build rimangono nel `cache/native-build` della cartella dati di
 RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
 la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
 del codice originale in modalità nativa**, non la gara di pratica. Il
-menu e la prima gara non sono ancora verificati. CHD, GDI e una finestra
-Linux restano da implementare e non sono pubblicizzati come supportati.
+Single Race, 3D Car Select e audio AICA stereo 44.1 kHz su Windows sono
+attivi nella build nativa `v0.2.1`. CHD, GDI e una finestra Linux (con
+audio Linux) restano da implementare e non sono pubblicizzati come supportati.
 
 Verifica il manifest con `tools/check-recomplauncher.py --schema <schema-sdk>`
 e aggiungi `--zip <archivio>` per verificare il contenuto del pacchetto.
@@ -299,13 +300,12 @@ flow is adapted, not assumed.
 
 ## Limits
 
-- The interpreter-driven original binary reaches the authentic `MODE SELECT` menu at 3.2B instructions. The strict native AOT path reaches **1.345B** instructions (rendering `Presented by SEGA®` and `MPEG Sofdec` in 640×480) before stopping at `0x8c1b8398`; native title/menu and 3D race are not yet reached.
-- GPU acceleration and original 3D gameplay are not verified.
+- Strict native x86-64 AOT (`segagt --native`, **8,815** translated functions, zero interpreter fallback) runs Single Race start to finish on Windows with live controls, Direct3D 11 rendering (`polys=3118, tris=17467, textures=123, bad=0` at `5.6B`), and live 44.1 kHz AICA stereo audio via WinMM `waveOut` (`key_ons=32, audible=137,182`).
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
 - Two European PAL 1.000 copies are verified (`.nrg` and `Sega GT (Europe)[DCP].cdi`); plain `.iso` is untested; `.chd`/`.gdi` are unsupported.
-- Host audio output is not implemented or not verified yet; Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
-- The launcher integration is prepared but unproven until the checklist above passes.
+- Host audio output (`waveOut`) and interactive GPU windowing are Windows-only today; Linux x86-64 runs CLI/verification workflows (native Linux window + audio planned for `v0.3.0`). Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
+- Clean-PC RecompLauncher QA across both Windows and Linux remains open on the release checklist above.
 
 ## Pubblicazione
 
@@ -316,8 +316,7 @@ flow is adapted, not assumed.
    sull'archivio di release.
 3. `git log --all --name-only` nel clone di release — nessun file vietato nella storia.
 
-Stato attuale: **pubblicazione bloccata**. Il test di fedeltà (arrivo al menu e a una gara)
-non passa, e senza quel test la release non va pubblicata.
+Stato attuale (`v0.2.1`): **preview Windows pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte la finestra/audio nativa Linux (`v0.3.0`) e la QA finale su PC pulito.
 
 ## Licence
 
