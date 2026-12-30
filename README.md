@@ -7,7 +7,7 @@
 </p>
 <p align="center">
 <img alt="Windows x64: anteprima" src="https://img.shields.io/badge/Windows-x64%20preview-FBC433?labelColor=152C39">
-<img alt="Linux x86-64: solo terminale" src="https://img.shields.io/badge/Linux-x86--64%20CLI-FBC433?labelColor=152C39&logo=linux&logoColor=white">
+<img alt="Linux x86-64: X11 + audio" src="https://img.shields.io/badge/Linux-x86--64%20X11%20%2B%20audio-62d98a?labelColor=152C39&logo=linux&logoColor=white">
 <a href="LICENSE"><img alt="Licenza GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-FBC433?labelColor=152C39"></a>
 <img alt="Serve una copia originale" src="https://img.shields.io/badge/disc-own%20copy-FBC433?labelColor=152C39">
 </p>
@@ -25,13 +25,13 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT plays Single Race with live AICA 44.1 kHz audio (`v0.2.1`)
+## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.2`)
 
-`v0.2.1` translates **8,815** SH-4 functions (`sts.l pr,@-r15; mova` prologues included),
-fixes ARMv4T `STRH`/`LDRH`/scaled-register decoding so Sega GT's ARM7 sound driver drives
-all 32 active channels (`key_ons=32`, **`audible=93,096`** stereo frames during intro FMV,
-**`audible=137,182`** through 3D `5.6B` with `tris=17,467, bad=0`), and streams live
-44.1 kHz stereo audio to Windows `waveOut` wired to the `F9` Master Volume / Mute controls.
+`v0.2.2` adds a zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and
+Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback) on top
+of `v0.2.1`'s **8,815** translated SH-4 functions, ARMv4T audio driver fixes
+(`key_ons=32`, **`audible=93,096`** stereo frames during intro FMV, **`137,182`** through
+3D `5.6B` with `tris=17,467, bad=0`), and Windows Direct3D 11 / WinMM `waveOut` / `F9` controls.
 
 ![Playability roadmap](assets/playable-preview-status.svg)
 
@@ -83,7 +83,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | **`v0.2.2`** ✅ | **Linux Native X11 Window & Audio** | `pietr-uuew.14` | Shipped zero-dep Linux X11 window (`dlopen("libX11.so.6")`, keyboard→Maple, `F9`, fullscreen) and Linux `pacat`/`aplay` 44.1 kHz stereo audio with pacing & `F9` volume/mute. |
 | **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
 | **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
-| **`v0.3.0`** | **Native Linux Window (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Full windowed GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
+| **`v0.3.0`** | **Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Add hardware GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
 | **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
 
 ## Your copy
@@ -219,9 +219,9 @@ I file della build rimangono nel `cache/native-build` della cartella dati di
 RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
 la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
 del codice originale in modalità nativa**, non la gara di pratica. Il
-Single Race, 3D Car Select e audio AICA stereo 44.1 kHz su Windows sono
-attivi nella build nativa `v0.2.1`. CHD, GDI e una finestra Linux (con
-audio Linux) restano da implementare e non sono pubblicizzati come supportati.
+Single Race, 3D Car Select e audio AICA stereo 44.1 kHz sono attivi su Windows
+(D3D11 + `waveOut`) e Linux (X11 via `dlopen` + `pacat`/`aplay`) in `v0.2.2`.
+CHD, GDI e GPU hardware Vulkan/wgpu su Linux (`v0.3.0`) restano da implementare.
 
 Verifica il manifest con `tools/check-recomplauncher.py --schema <schema-sdk>`
 e aggiungi `--zip <archivio>` per verificare il contenuto del pacchetto.
@@ -296,8 +296,7 @@ flow is adapted, not assumed.
 - **`--prepare` says to run cargo.** That is expected: the developer step writes Rust
   modules, then you compile them. Players use `--setup`, which does not compile.
 - **Black frame around 200M or 2.0B.** Expected on transitions: `Presented by SEGA®` appears around 350M–700M, `MPEG Sofdec` around 1.2B, and the splash loop exits into a fade-to-black transition near 2.0B. Use `--window` or capture past the transition to inspect subsequent screens.
-- **No window on Linux.** Known: the Linux backend draws offscreen only; the other
-  commands work and `--screenshot` writes the frame.
+- **No window or audio on Linux.** Ensure `DISPLAY` is set for the X11 window (`libX11.so.6` loaded via `dlopen`) and `pacat` (PulseAudio/PipeWire) or `aplay` (ALSA) is installed; headless CLI/screenshot runs skip both automatically.
 
 ## Limits
 
@@ -317,7 +316,7 @@ flow is adapted, not assumed.
    sull'archivio di release.
 3. `git log --all --name-only` nel clone di release — nessun file vietato nella storia.
 
-Stato attuale (`v0.2.1`): **preview Windows pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte la finestra/audio nativa Linux (`v0.3.0`) e la QA finale su PC pulito.
+Stato attuale (`v0.2.2`): **preview Windows + Linux X11/audio pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte l'accelerazione GPU Vulkan/wgpu su Linux (`v0.3.0`) e la QA finale su PC pulito.
 
 ## Licence
 

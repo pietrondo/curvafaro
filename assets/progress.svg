@@ -20,7 +20,7 @@
     <path d="M32 290H868" stroke="#83e4e6" opacity=".28"/>
     <text x="32" y="316" fill="#83e4e6" font-size="13" font-weight="700" letter-spacing="1.4">PROSSIMI TRAGUARDI</text>
     <text x="32" y="341" fill="#e1e5e7" font-size="16">v0.2.5: Anisotropico 16x, MSAA, FXAA, Lanczos3, CRT/xBRZ e YUV422 su GPU.</text>
-    <text x="32" y="364" fill="#e1e5e7" font-size="16">v0.3.0 / v0.4.0: Finestra nativa e audio Linux, poi architettura mod e HD textures.</text>
+    <text x="32" y="364" fill="#e1e5e7" font-size="16">v0.3.0 / v0.4.0: GPU Vulkan/wgpu su Linux, gamepad, poi mod e HD textures.</text>
     <text x="32" y="393" fill="#bdc7c9" font-size="14">Zero interprete nel percorso di gioco · 2 copie europee verificate (.nrg e .cdi) · GPL-2.0-or-later.</text>
   </g>
 </svg>

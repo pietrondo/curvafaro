@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img" aria-labelledby="title desc">
   <title id="title">Curvafaro playable preview status: 100 percent</title>
-  <desc id="desc">All ten equally weighted Windows release-preview gates are verified in v0.2.1. Strict native x86-64 AOT translates 8,815 SH-4 functions, runs Single Race start to finish with live driving controls, Direct3D 11 hardware GPU rendering, upscaling, F9 settings, VMU saves, zero-prerequisite RecompLauncher packaging, and live 44.1 kHz AICA stereo audio via Windows waveOut.</desc>
+  <desc id="desc">All ten equally weighted release-preview gates are verified in v0.2.2. Strict native x86-64 AOT translates 8,815 SH-4 functions, runs Single Race start to finish with live driving controls, Direct3D 11 (Windows) / X11 (Linux) windowing, F9 settings, VMU saves, zero-prerequisite RecompLauncher packaging, and live 44.1 kHz AICA stereo audio (waveOut on Windows, pacat/aplay on Linux).</desc>
   <rect width="960" height="500" rx="16" fill="#101820"/>
   <text x="32" y="48" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">PLAYABLE PREVIEW</text>
   <text x="925" y="48" text-anchor="end" fill="#62d98a" font-family="Segoe UI, sans-serif" font-size="25" font-weight="700">100%</text>
   <rect x="32" y="66" width="896" height="14" rx="7" fill="#273646"/>
   <rect x="32" y="66" width="896" height="14" rx="7" fill="#62d98a"/>
-  <text x="32" y="108" fill="#9ba9b8" font-family="Segoe UI, sans-serif" font-size="14">10 / 10 equally weighted Windows release-preview gates passed (v0.2.1)</text>
+  <text x="32" y="108" fill="#9ba9b8" font-family="Segoe UI, sans-serif" font-size="14">10 / 10 equally weighted release-preview gates passed (v0.2.2 · Windows + Linux X11)</text>
   <text x="32" y="143" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">GATE</text>
   <text x="928" y="143" text-anchor="end" fill="#f5f7fa" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">STATUS</text>
 
@@ -20,6 +20,6 @@
     <rect x="24" y="353" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="373" fill="#dce4ec">Direct3D 11 hardware GPU 3D PVR2 renderer &amp; upscalers (1x–4K, FSR/NIS)</text><text x="920" y="373" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
     <rect x="24" y="386" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="406" fill="#dce4ec">F9 settings, VMU saves (vmu_a1.bin) &amp; zero-prereq RecompLauncher install</text><text x="920" y="406" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
     <rect x="24" y="419" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="439" fill="#dce4ec">Original 3D race playable start to finish with live driving controls</text><text x="920" y="439" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
-    <rect x="24" y="452" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="472" fill="#dce4ec">Host AICA 44.1 kHz stereo audio (32 ch, 137k audible frames, waveOut + F9)</text><text x="920" y="472" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
+    <rect x="24" y="452" width="912" height="29" rx="5" fill="#18232d"/><text x="36" y="472" fill="#dce4ec">Host AICA 44.1 kHz stereo audio (32 ch, waveOut / pacat / aplay + F9)</text><text x="920" y="472" text-anchor="end" fill="#62d98a" font-weight="700">PASS</text>
   </g>
 </svg>
