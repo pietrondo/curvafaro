@@ -335,7 +335,7 @@ fn function_seeds(tsv: Option<&str>, base: u32, image: &[u8]) -> Vec<u32> {
         }
     }
     if out.len() == required {
-        out.extend(sh4::discover::scan_seeds(image, base, 15000));
+        out.extend(sh4::discover::scan_seeds(image, base, 25000));
     }
     let mut seen = std::collections::BTreeSet::new();
     out.retain(|addr| seen.insert(*addr));

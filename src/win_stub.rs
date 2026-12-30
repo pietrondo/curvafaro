@@ -501,13 +501,27 @@ mod imp {
                 if dw == sw && dh == sh {
                     guard.pixels.copy_from_slice(&pixels[..sw * sh]);
                 } else {
+                    let x_step = ((sw as u64) << 16) / dw as u64;
+                    let y_step = ((sh as u64) << 16) / dh as u64;
+                    let mut y_acc = 0u64;
+                    let mut prev_sy = usize::MAX;
                     for yy in 0..dh {
-                        let sy = (yy * sh) / dh;
-                        let src_row = sy * sw;
+                        let sy = ((y_acc >> 16) as usize).min(sh - 1);
+                        y_acc += y_step;
                         let dst_row = yy * dw;
-                        for xx in 0..dw {
-                            let sx = (xx * sw) / dw;
-                            guard.pixels[dst_row + xx] = pixels[src_row + sx];
+                        if sy == prev_sy && yy > 0 {
+                            let prev_row = (yy - 1) * dw;
+                            guard.pixels.copy_within(prev_row..prev_row + dw, dst_row);
+                        } else {
+                            let src_row = &pixels[sy * sw..(sy + 1) * sw];
+                            let dst = &mut guard.pixels[dst_row..dst_row + dw];
+                            let mut x_acc = 0u64;
+                            for p in dst.iter_mut() {
+                                let sx = ((x_acc >> 16) as usize).min(sw - 1);
+                                *p = src_row[sx];
+                                x_acc += x_step;
+                            }
+                            prev_sy = sy;
                         }
                     }
                 }

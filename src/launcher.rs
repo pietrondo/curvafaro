@@ -10,7 +10,7 @@ use std::{
 };
 
 const RELEASE_FILES: &str = include_str!("../RELEASE-ALLOWLIST.txt");
-const MAX_FUNCTIONS: usize = 20000;
+const MAX_FUNCTIONS: usize = 25000;
 const CARGO_POLL: Duration = Duration::from_millis(250);
 const STATUS_HEARTBEAT: Duration = Duration::from_secs(20);
 

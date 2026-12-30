@@ -161,7 +161,7 @@ fn build_aot_audit(disc_path: &str, max_functions: usize) -> Result<game::AotAud
     let mut p1_seeds = vec![base, BOOTSTRAP];
     p1_seeds.extend(manifest_seeds(EXTRA_FUNCTIONS, &program.sha256, "P1"));
     p1_seeds.push(PAL_VECTOR_RELOCATED_LITERAL);
-    p1_seeds.extend(sh4::discover::scan_seeds(data, base, 15000));
+    p1_seeds.extend(sh4::discover::scan_seeds(data, base, 25000));
     let mut seen = std::collections::BTreeSet::new();
     p1_seeds.retain(|pc| seen.insert(*pc));
 

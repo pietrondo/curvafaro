@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-30
+
+**Hardware MSAA (2x/4x), zero-stretch 16:9 mode, D3D11 batch state deduplication, faster Linux X11 scaling, and +512 newly discovered SH-4 AOT functions (`9,657` total, fixing `0x8c151256`).**
+
+### Added (2026-12-30)
+- **Hardware MSAA (`2x` / `4x`) (`src/gpu/mod.rs`, `src/gpu/d3d11.rs`, `src/settings.rs`)**: multisampled D3D11 render target and `D32_FLOAT` depth buffer using verified Windows SDK vtable slots (`CheckMultisampleQualityLevels` = 30, `ResolveSubresource` = 57), with `MSAA: < OFF | 2X | 4X >` in `F9 -> GRAPHICS` and `SEGAGT_MSAA`.
+- **Streamline/DLSS export probe (`src/gpu/d3d11.rs`)**: `probe_dlss_runtime` now verifies exported `slInit` and `slIsFeatureSupported` entry points via `GetProcAddress` when `sl.interposer.dll` is present, avoiding false positives.
+- **SH-4 AOT discovery (`src/sh4/discover.rs`, `src/main.rs`, `src/bin/diag.rs`, `src/launcher.rs`)**:
+  - Discovers GCC-scheduled callee-saved pushes (`mov.l r8..r14,@-r15`) immediately after `rts; <delay>` (fixing **`0x8c151256`**) and when another push or `sts.l pr,@-r15` follows two instructions later (`0x8c140a14`, `0x8c1bd360`, `0x8c193e90`).
+  - Allows `after_rts` skipping a single `0x0009` alignment pad and `sts.l pr,@-r15` followed by `fmov.s @r0,frN` / `mov.l @(disp,rM),rN` (`0x8c140a24`, `0x8c16908e`).
+  - Raised `scan_seeds` / `MAX_FUNCTIONS` limit to `25,000`, bringing translated coverage from `9,145` to **`9,657` functions** (+512).
+
+### Fixed & Optimized (2026-12-30)
+- **16:9 without stretching (`src/gpu/d3d11.rs`, `src/settings.rs`)**: `AspectMode::Ratio16x9` now applies a centered vertical zoom (`uv_scale_y`) in `ps_upscale` instead of stretching 4:3 horizontally by +33% (labeled `16:9 (NO STRETCH)` in `F9 -> GRAPHICS`).
+- **D3D11 GPU engine optimization (`src/gpu/d3d11.rs`)**: deduplicates per-batch `scissor`, `depth`, `blend`, `SRV`, `sampler`, and `cb_batch` `Map/Unmap` updates across consecutive draws, and uses zero-allocation `tex_cache.retain(...)` for eviction.
+- **Linux X11 software scaler optimization (`src/win_stub.rs`)**: replaced per-pixel integer divisions with 16.16 fixed-point DDA stepping and duplicate-row `copy_within`.
+- **Car & scene upscaling quality (`src/gpu/d3d11.rs`)**: upgraded `FSR/RCAS` with a compact diagonal edge-directed base before sharpening, and added local `[mn, mx]` anti-ringing clamps to `Bicubic` and `NIS` to keep car silhouettes, decals, and specular highlights crisp without halos.
+
+### Still Queued (`v0.3.0`)
+- GPU YUV422 texture decoding path, full NVIDIA Streamline/DLSS SDK integration (requires external `sl.interposer.dll` + `nvngx_dlss.dll` and motion vectors), and Linux Vulkan/`wgpu` backend.
+
 ## [0.2.7] - 2026-12-30
 
 **ESC pause modal and D3D11 GPU rendering upgrades: Anisotropic 16x, Lanczos3, xBRZ-style edge smoothing, CRT scanline/shadow-mask, and FXAA post-process.**

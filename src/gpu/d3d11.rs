@@ -636,52 +636,75 @@ float4 sample_bicubic(float2 uv) {
     float4 wx = cubic_weights(f.x);
     float4 wy = cubic_weights(f.y);
     float4 sum = 0.0;
+    float3 mn = 1.0;
+    float3 mx = 0.0;
     [unroll]
     for (int y = -1; y <= 2; y++) {
         float4 row = 0.0;
         [unroll]
         for (int x = -1; x <= 2; x++) {
             float2 p = base + float2(x * inv_w, y * inv_h);
-            row += src_tex.Sample(pt_samp, saturate(p)) * wx[x + 1];
+            float4 s = src_tex.Sample(pt_samp, saturate(p));
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+                mn = min(mn, s.rgb);
+                mx = max(mx, s.rgb);
+            }
+            row += s * wx[x + 1];
         }
         sum += row * wy[y + 1];
     }
-    return saturate(sum);
+    return float4(clamp(sum.rgb, mn, mx), 1.0);
 }
 
-// AMD FidelityFX-style Robust Contrast Adaptive Sharpening (RCAS).
+// Edge-directed EASU-inspired base + Robust Contrast Adaptive Sharpening (RCAS).
+// Keeps car contours, decals, and road markings sharp with minimal ringing.
 float4 sample_fsr_rcas(float2 uv, float sharp) {
-    float3 c = src_tex.Sample(lin_samp, uv).rgb;
-    float3 n = src_tex.Sample(lin_samp, uv + float2(0.0, -inv_h)).rgb;
-    float3 s = src_tex.Sample(lin_samp, uv + float2(0.0,  inv_h)).rgb;
-    float3 w = src_tex.Sample(lin_samp, uv + float2(-inv_w, 0.0)).rgb;
-    float3 e = src_tex.Sample(lin_samp, uv + float2( inv_w, 0.0)).rgb;
+    float3 c  = src_tex.Sample(lin_samp, uv).rgb;
+    float3 n  = src_tex.Sample(lin_samp, saturate(uv + float2(0.0, -inv_h))).rgb;
+    float3 s  = src_tex.Sample(lin_samp, saturate(uv + float2(0.0,  inv_h))).rgb;
+    float3 w  = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w, 0.0))).rgb;
+    float3 e  = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w, 0.0))).rgb;
+    float3 nw = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w, -inv_h))).rgb;
+    float3 ne = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w, -inv_h))).rgb;
+    float3 sw = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w,  inv_h))).rgb;
+    float3 se = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w,  inv_h))).rgb;
+
+    // Subtle edge-directed anti-aliasing along dominant diagonals/axes (cars & fences).
+    float ln = luma(n); float ls = luma(s); float lw = luma(w); float le = luma(e);
+    float d_diag1 = abs(luma(nw) - luma(se));
+    float d_diag2 = abs(luma(ne) - luma(sw));
+    float d_hv    = abs(ln - ls) + abs(lw - le);
+    float3 diag_avg = (d_diag1 < d_diag2) ? 0.5 * (nw + se) : 0.5 * (ne + sw);
+    float dir_w = saturate((d_hv - min(d_diag1, d_diag2)) * 1.5) * 0.18;
+    float3 base = lerp(c, diag_avg, dir_w);
 
     float3 mn = min(c, min(min(n, s), min(w, e)));
     float3 mx = max(c, max(max(n, s), max(w, e)));
 
     float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
     amp = sqrt(amp);
-    float peak = lerp(-0.08, -0.22, saturate(sharp));
+    float peak = lerp(-0.10, -0.24, saturate(sharp));
     float3 weight = amp * peak;
-    float3 out_c = (c + (n + s + w + e) * weight) / (1.0 + 4.0 * weight);
-    return float4(saturate(out_c), 1.0);
+    float3 out_c = (base + (n + s + w + e) * weight) / (1.0 + 4.0 * weight);
+    return float4(clamp(out_c, mn, mx), 1.0);
 }
 
-// NVIDIA NIS-style directional luminance-adaptive edge sharpening.
+// NVIDIA NIS-style directional luminance-adaptive edge sharpening with anti-ringing clamp.
 float4 sample_nis(float2 uv, float sharp) {
-    float3 c = src_tex.Sample(lin_samp, uv).rgb;
-    float3 n = src_tex.Sample(lin_samp, uv + float2(0.0, -inv_h)).rgb;
-    float3 s = src_tex.Sample(lin_samp, uv + float2(0.0,  inv_h)).rgb;
-    float3 w = src_tex.Sample(lin_samp, uv + float2(-inv_w, 0.0)).rgb;
-    float3 e = src_tex.Sample(lin_samp, uv + float2( inv_w, 0.0)).rgb;
+    float3 c  = src_tex.Sample(lin_samp, uv).rgb;
+    float3 n  = src_tex.Sample(lin_samp, saturate(uv + float2(0.0, -inv_h))).rgb;
+    float3 s  = src_tex.Sample(lin_samp, saturate(uv + float2(0.0,  inv_h))).rgb;
+    float3 w  = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w, 0.0))).rgb;
+    float3 e  = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w, 0.0))).rgb;
+    float3 nw = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w, -inv_h))).rgb;
+    float3 se = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w,  inv_h))).rgb;
     float3 blur = (n + s + w + e) * 0.25;
     float3 detail = c - blur;
-    float edge = abs(luma(n) - luma(s)) + abs(luma(w) - luma(e));
-    float gain = saturate(sharp) * (0.65 + 0.6 * saturate(edge * 4.0));
+    float edge = abs(luma(n) - luma(s)) + abs(luma(w) - luma(e)) + 0.5 * abs(luma(nw) - luma(se));
+    float gain = saturate(sharp) * (0.7 + 0.65 * saturate(edge * 3.5));
     float3 mn = min(c, min(min(n, s), min(w, e)));
     float3 mx = max(c, max(max(n, s), max(w, e)));
-    return float4(clamp(c + detail * gain, mn * 0.9, min(mx * 1.1, 1.0)), 1.0);
+    return float4(clamp(c + detail * gain, mn, mx), 1.0);
 }
 
 float lanczos_weight(float x) {
@@ -1950,20 +1973,17 @@ impl GpuRenderer {
         self.frame_counter += 1;
         if self.tex_cache.len() > 512 {
             let cutoff = self.frame_counter.saturating_sub(120);
-            let old_keys: Vec<u64> = self
-                .tex_cache
-                .iter()
-                .filter(|(_, t)| t.last_used < cutoff)
-                .map(|(&k, _)| k)
-                .collect();
-            for k in old_keys {
-                if let Some(t) = self.tex_cache.remove(&k) {
+            self.tex_cache.retain(|_, t| {
+                if t.last_used < cutoff {
                     unsafe {
                         com_release(t.srv);
                         com_release(t.tex);
                     }
+                    false
+                } else {
+                    true
                 }
-            }
+            });
         }
         for (&key, tex) in &scene.textures {
             if tex.width == 0 || tex.height == 0 || tex.rgba.len() < (tex.width * tex.height * 4) as usize {
@@ -2187,6 +2207,15 @@ impl GpuRenderer {
                 bottom: ih as i32,
             };
             let blend_factor = [1.0f32; 4];
+            let screen_w_f = scene.width.max(1) as f32;
+            let screen_h_f = scene.height.max(1) as f32;
+            let mut last_scissor: Option<[i32; 4]> = None;
+            let mut last_depth: ComPtr = null_mut();
+            let mut last_blend: ComPtr = null_mut();
+            let mut last_srv: ComPtr = null_mut();
+            let mut srv_bound = true; // null_srv was just bound above
+            let mut last_samp: ComPtr = null_mut();
+            let mut last_flags: Option<u32> = None;
 
             for batch in &scene.batches {
                 if batch.count == 0 {
@@ -2201,12 +2230,19 @@ impl GpuRenderer {
                     },
                     None => full_scissor,
                 };
-                rs_set_scissor(self.ctx, 1, &scissor);
+                let sc_key = [scissor.left, scissor.top, scissor.right, scissor.bottom];
+                if last_scissor != Some(sc_key) {
+                    rs_set_scissor(self.ctx, 1, &scissor);
+                    last_scissor = Some(sc_key);
+                }
 
                 let zwrite = (batch.isp & (1 << 26)) == 0;
                 let zfunc = pvr2_depth_func(batch.isp);
                 let depth_st = self.get_or_create_depth(zfunc, zwrite);
-                om_set_depth(self.ctx, depth_st, 0);
+                if depth_st != last_depth {
+                    om_set_depth(self.ctx, depth_st, 0);
+                    last_depth = depth_st;
+                }
 
                 let blend_st = if batch.list == 2 {
                     let src = pvr2_blend_factor((batch.tsp >> 29) & 7);
@@ -2215,13 +2251,20 @@ impl GpuRenderer {
                 } else {
                     self.blend_opaque
                 };
-                om_set_blend(self.ctx, blend_st, blend_factor.as_ptr(), 0xFFFF_FFFF);
+                if blend_st != last_blend {
+                    om_set_blend(self.ctx, blend_st, blend_factor.as_ptr(), 0xFFFF_FFFF);
+                    last_blend = blend_st;
+                }
 
                 let tex_srv = batch
                     .tex_key
                     .and_then(|k| self.tex_cache.get(&k).map(|t| t.srv))
                     .unwrap_or(null_mut());
-                ps_set_srv(self.ctx, 0, 1, &tex_srv);
+                if !srv_bound || tex_srv != last_srv {
+                    ps_set_srv(self.ctx, 0, 1, &tex_srv);
+                    last_srv = tex_srv;
+                    srv_bound = true;
+                }
 
                 let filter = (batch.tsp >> 13) & 3;
                 let samp = if filter == 0 {
@@ -2231,7 +2274,10 @@ impl GpuRenderer {
                 } else {
                     self.samp_linear
                 };
-                ps_set_samp(self.ctx, 0, 1, &samp);
+                if samp != last_samp {
+                    ps_set_samp(self.ctx, 0, 1, &samp);
+                    last_samp = samp;
+                }
 
                 let mut flags = 0u32;
                 if !tex_srv.is_null() {
@@ -2259,13 +2305,16 @@ impl GpuRenderer {
                 if (batch.tsp & (1 << 15)) != 0 {
                     flags |= 1 << 9; // clamp_v
                 }
-                let cb = Pvr2BatchCb {
-                    screen_w: scene.width.max(1) as f32,
-                    screen_h: scene.height.max(1) as f32,
-                    alpha_ref: scene.alpha_ref,
-                    flags,
-                };
-                self.write_cb(self.cb_batch, &cb);
+                if last_flags != Some(flags) {
+                    let cb = Pvr2BatchCb {
+                        screen_w: screen_w_f,
+                        screen_h: screen_h_f,
+                        alpha_ref: scene.alpha_ref,
+                        flags,
+                    };
+                    self.write_cb(self.cb_batch, &cb);
+                    last_flags = Some(flags);
+                }
                 draw(self.ctx, batch.count, batch.start);
             }
             if self.msaa_samples > 1 && !self.scene_msaa_tex.is_null() {
