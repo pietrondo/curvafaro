@@ -1404,6 +1404,9 @@ fn run_app(
     let probe_camera = std::env::var("SEGAGT_PROBE_CAMERA")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let test_wide_scan = std::env::var("SEGAGT_TEST_WIDE_ADDR")
+        .map(|s| s.trim().eq_ignore_ascii_case("scan"))
+        .unwrap_or(false);
     let test_wide_addr: Option<u32> = std::env::var("SEGAGT_TEST_WIDE_ADDR")
         .ok()
         .and_then(|s| {
@@ -1552,6 +1555,23 @@ fn run_app(
                                 Ok(())
                             }
                         } else if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                            if !test_wide_applied && test_wide_scan && scene.stats.tris > 1500 {
+                                test_wide_applied = true;
+                                let ram = &g.cpu.mem.ram;
+                                let mut hits = 0usize;
+                                for off in (0..ram.len().saturating_sub(16)).step_by(4) {
+                                    let a = f32::from_le_bytes([ram[off], ram[off + 1], ram[off + 2], ram[off + 3]]);
+                                    let b = f32::from_le_bytes([ram[off + 4], ram[off + 5], ram[off + 6], ram[off + 7]]);
+                                    let c = f32::from_le_bytes([ram[off + 8], ram[off + 9], ram[off + 10], ram[off + 11]]);
+                                    let d = f32::from_le_bytes([ram[off + 12], ram[off + 13], ram[off + 14], ram[off + 15]]);
+                                    if a == 640.0 && b == 480.0 && c == 320.0 && d == 240.0 {
+                                        println!("[wide-scan] [640,480,320,240] at 0x{:08x}", 0x8C00_0000 + off as u32);
+                                        hits += 1;
+                                        if hits >= 20 { break; }
+                                    }
+                                }
+                                println!("[wide-scan] done ({hits} hits at tris={})", scene.stats.tris);
+                            }
                             if !test_wide_applied && scene.scene_id >= 10 {
                                 if let Some(addr) = test_wide_addr {
                                     test_wide_applied = true;
