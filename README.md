@@ -217,8 +217,11 @@ oppure `SEGAGT_SETUP_LANG=en`.
 
 I file della build rimangono nel `cache/native-build` della cartella dati di
 RecompLauncher. Conserva l'immagine originale: il gioco la legge anche dopo
-la compilazione. Il pulsante Play di questo profilo apre **la diagnostica
-del codice originale in modalità nativa**, non la gara di pratica. Il
+la compilazione. Il pulsante **Play** avvia direttamente il **gioco originale
+ricompilato in modalità nativa x86-64** (`segagt --native-window`, zero
+interprete, GPU D3D11 + audio `waveOut` su Windows, X11 + `pacat`/`aplay` su
+Linux, controlli live e menu `F9`), non una schermata diagnostica né la gara
+di pratica. Il
 Single Race, 3D Car Select e audio AICA stereo 44.1 kHz sono attivi su Windows
 (D3D11 + `waveOut`) e Linux (X11 via `dlopen` + `pacat`/`aplay`) in `v0.2.2`.
 CHD, GDI e GPU hardware Vulkan/wgpu su Linux (`v0.3.0`) restano da implementare.
