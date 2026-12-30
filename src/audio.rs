@@ -15,11 +15,11 @@
 
 pub const SAMPLE_RATE: u32 = 44_100;
 /// Queue length kept in front of the sound card.
-const TARGET_MS: u32 = 70;
+const TARGET_MS: u32 = 120;
 /// Above this the frame loop waits for the card to catch up.
-const HIGH_WATER_MS: u32 = 120;
+const HIGH_WATER_MS: u32 = 200;
 /// Longest stretch applied to a chunk when the game runs slow.
-const MAX_STRETCH: f32 = 1.5;
+const MAX_STRETCH: f32 = 1.25;
 
 /// Stretch factor for the next chunk given how much sound is queued.
 /// 1.0 when the queue is at or above the target; up to [`MAX_STRETCH`] when it

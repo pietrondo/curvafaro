@@ -190,7 +190,7 @@ fn step_upscaler(mode: UpscalerMode, delta: isize) -> UpscalerMode {
 pub fn aspect_label(mode: AspectMode) -> &'static str {
     match mode {
         AspectMode::Ratio4x3 => "4:3 (ORIGINAL)",
-        AspectMode::Ratio16x9 => "16:9 (NO STRETCH)",
+        AspectMode::Ratio16x9 => "16:9 (ZOOM/CROP)",
         AspectMode::Stretch => "STRETCH",
     }
 }
@@ -911,25 +911,28 @@ impl SettingsOverlay {
             argb_text(&mut buf, w, h, tx + 10, tab_y + 7, label, if active { WHITE } else { DIM }, 2);
         }
 
-        // Settings rows
+        // Settings rows (dynamically fitted above the Resume button so rows never overlap).
         let lines = self.build_page_lines(hud);
-        let rows_y = tab_y + 40;
-        let row_h = 28i32;
+        let resume_idx = lines.len() + 1;
+        let resume_y = y + ph - 50;
+        let rows_y = tab_y + 34;
+        let available_h = (resume_y - 10 - rows_y).max(1);
+        let row_h = (available_h / lines.len().max(1) as i32).clamp(18, 28);
+        let text_scale = if row_h < 20 { 1 } else { 2 };
+        let text_pad_y = ((row_h - 6 * text_scale) / 2).max(1);
         for (idx, line) in lines.iter().enumerate() {
             let ry = rows_y + idx as i32 * row_h;
             let selected = self.row == idx + 1;
             if selected {
-                argb_fill(&mut buf, w, h, x + 14, ry - 4, pw - 28, row_h - 2, SELECTED);
-                argb_fill(&mut buf, w, h, x + 14, ry - 4, 4, row_h - 2, ACCENT);
+                argb_fill(&mut buf, w, h, x + 14, ry, pw - 28, row_h - 2, SELECTED);
+                argb_fill(&mut buf, w, h, x + 14, ry, 4, row_h - 2, ACCENT);
             }
-            let max_chars = 68;
+            let max_chars = if text_scale == 2 { 68 } else { 110 };
             let clipped = if line.len() > max_chars { &line[..max_chars] } else { line.as_str() };
-            argb_text(&mut buf, w, h, x + 24, ry + 3, clipped, if selected { WHITE } else { DIM }, 2);
+            argb_text(&mut buf, w, h, x + 24, ry + text_pad_y, clipped, if selected { WHITE } else { DIM }, text_scale);
         }
 
         // Resume row
-        let resume_idx = lines.len() + 1;
-        let resume_y = y + ph - 58;
         if self.row == resume_idx {
             argb_fill(&mut buf, w, h, x + 14, resume_y - 4, pw - 28, 26, SELECTED);
             argb_fill(&mut buf, w, h, x + 14, resume_y - 4, 4, 26, ACCENT);
@@ -1075,6 +1078,32 @@ mod tests {
         let (parsed, page) = GameSettings::parse_toml(&text);
         assert_eq!(parsed, orig);
         assert_eq!(page, 2);
+    }
+
+    #[test]
+    fn settings_overlay_rows_fit_above_resume_on_every_page() {
+        let dir = std::env::temp_dir().join("curvafaro-f9-layout-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ov = SettingsOverlay::load(&dir);
+        let hud = RuntimeHudInfo::default();
+        let y = 20i32;
+        let ph = 440i32;
+        let tab_y = y + 54;
+        let rows_y = tab_y + 34;
+        let resume_y = y + ph - 50;
+        let available_h = (resume_y - 10 - rows_y).max(1);
+        for page in 0..PAGES.len() {
+            ov.page = page;
+            let lines = ov.build_page_lines(&hud);
+            let row_h = (available_h / lines.len().max(1) as i32).clamp(18, 28);
+            let bottom = rows_y + lines.len() as i32 * row_h;
+            assert!(
+                bottom <= resume_y - 6,
+                "page {page} ({}) overflows into RESUME row: bottom={bottom}, resume_y={resume_y}",
+                PAGES[page]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

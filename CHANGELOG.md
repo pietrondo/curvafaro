@@ -5,12 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Added
+## [0.2.9] - 2026-12-30
+
+**F9 overlay layout fix (no more overlap with `RESUME GAME`), smoother AICA audio buffering, GPU YUV422 shader decode, SH-4 `XMTRX` camera motion vectors (`R16G16_FLOAT`), optional `StreamlineBridge`, and verified disc checksums.**
+
+### Added (2026-12-30)
 - **GPU YUV422 texture decoding (`src/dc/pvr2_ta.rs`, `src/gpu/d3d11.rs`)**: `GpuTexture::is_yuv` packs raw `[Y, U, V, 255]` bytes for non-VQ YUV422 textures (`fmt == 3 && !vq`) so `ps_pvr2` decodes Dreamcast BT.601 RGB directly on the GPU shader (flag bit `1024u`). Verified on real D3D11 hardware via `d3d11_gpu_decodes_yuv422_texture_on_shader`.
+- **SH-4 `XMTRX` camera motion vectors (`src/gpu/motion.rs`, `src/gpu/d3d11.rs`, `src/main.rs`)**: extracts Sega GT's live orthonormal 3D view matrix from `XMTRX`, promotes affine view matrices through a `4:3` perspective projection (`FOV 55°`, D3D `[0, 1]` depth), and writes per-pixel UV motion vectors into a live `DXGI_FORMAT_R16G16_FLOAT` target using a `R32_TYPELESS` (`D32_FLOAT` DSV + `R32_FLOAT` SRV) depth buffer. Includes opt-in `SEGAGT_PROBE_CAMERA=1` sampler.
+- **Optional `StreamlineBridge` (`src/gpu/d3d11.rs`)**: dynamically loads `sl.interposer.dll` (`slInit`, `slIsFeatureSupported`, `slShutdown`, `FreeLibrary` on `Drop`) and exposes `motion_srv()` / `depth_srv()`, with zero external crates and clean FSR fallback when the DLLs are absent.
+- **Disc documentation (`README.md`)**: documents exact required disc image (`Sega GT.nrg` MD5 `22f80a249b5d7448a6aa1adad3e73780`, CRC32, SHA-256, `1ST_READ.BIN` hashes), what is not required, and quick verification commands.
+
+### Fixed (2026-12-30)
+- **F9 overlay overlap (`src/settings.rs`)**: dynamically computes row height (`row_h`) above `RESUME GAME [ENTER]` on every tab so the 12-row `GRAPHICS` page never overlaps `GPU ADAPTER` / `RESUME GAME` / footer. Added regression test `settings_overlay_rows_fit_above_resume_on_every_page`.
+- **16:9 label clarity (`src/settings.rs`)**: renamed `16:9 (NO STRETCH)` to `16:9 (ZOOM/CROP)` so users know filling 16:9 from a 4:3 frame trims top/bottom HUD edges; `4:3 (ORIGINAL)` keeps 100% of the HUD uncropped.
+- **Audio crackling cushion (`src/audio.rs`)**: raised `TARGET_MS` (`70 -> 120`), `HIGH_WATER_MS` (`120 -> 200`), and softened `MAX_STRETCH` (`1.5 -> 1.25`) to prevent harsh pitch-drop crackling during short Windows frame-time stalls.
 
 ### Still Queued (`v0.3.0`)
-- Full NVIDIA Streamline/DLSS evaluation (requires hooking Sega GT's SH-4 camera matrix or GPU optical flow to generate per-pixel motion vectors *before* adding an optional Streamline DLL downloader in `curvafaro-launcher`).
-- Linux Vulkan/`wgpu` backend (kept out of root `app/Cargo.toml` to preserve zero external dependencies for offline AOT builds).
+- Full Streamline/DLSS evaluation (requires external NVIDIA `sl.interposer.dll` + `nvngx_dlss.dll` SDK runtime) and Linux Vulkan/`wgpu` backend.
 
 ## [0.2.8] - 2026-12-30
 
