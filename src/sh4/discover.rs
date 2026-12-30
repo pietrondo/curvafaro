@@ -556,15 +556,17 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
                 {
                     seeds.insert(addr);
                 }
-                // Leaf functions without `sts.l pr`: `add #-N,r15; mov r15,rN`
-                // right after `rts; nop` or a literal pool word pointing into
-                // P1 RAM (e.g. `0x8c0a89a0`, `0x8c0a89ba`).
+                // Leaf functions without `sts.l pr`: `add #-N,r15` followed by
+                // `mov r15,rN` (`0x6_F3`) or `mov.l rN,@r15` (`0x2F_2`) right
+                // after `rts; nop` or a P1 literal pool word (e.g. `0x8c0a89a0`,
+                // `0x8c0a89ba`, `0x8c09978c`).
                 let after_rts = off >= 4 && word(off - 4) == Some(0x000B);
                 let after_literal = off % 4 == 0
                     && off >= 2
                     && word(off - 2).is_some_and(|p| (p & 0xFF00) == 0x8C00);
                 let mov_from_sp = (next & 0xF0FF) == 0x60F3;
-                if is_sp_alloc(w) && mov_from_sp && (after_rts || after_literal) {
+                let mov_to_sp = (next & 0xFF0F) == 0x2F02;
+                if is_sp_alloc(w) && (mov_from_sp || mov_to_sp) && (after_rts || after_literal) {
                     seeds.insert(addr);
                 }
             }
@@ -1343,6 +1345,16 @@ mod tests {
             0x000B, 0x0009, // rts; nop
             0x4F22, 0xC723, // sts.l pr,@-r15; mova @(disp,pc),r0 (like 0x8c02318c)
             0x000B, 0x0009,
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_leaf_sp_store_like_0x8c09978c() {
+        let data = image(&[
+            0x978C, 0x8C09, // literal pool word 0x8c09978c
+            0x7FFC, 0x2F42, // add #-4,r15; mov.l r4,@r15
+            0x7F04, 0x000B, 0x0009,
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4]);
     }

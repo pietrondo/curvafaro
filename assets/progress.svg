@@ -4,7 +4,7 @@
   <rect x="1" y="1" width="898" height="418" rx="20" fill="#111e27" stroke="#355363" stroke-width="2"/>
   <g font-family="system-ui, Segoe UI, sans-serif">
     <text x="32" y="40" fill="#83e4e6" font-size="14" font-weight="700" letter-spacing="2">DREAMCAST PAL / NATIVE x86-64 AOT / D3D11 + AICA</text>
-    <text x="868" y="40" fill="#cad2d5" font-size="14" text-anchor="end">v0.2.2 · 2026-12-30</text>
+    <text x="868" y="40" fill="#cad2d5" font-size="14" text-anchor="end">v0.2.3 · 2026-12-30</text>
     <text x="32" y="88" fill="#fffdf8" font-size="38" font-weight="750">Curvafaro</text>
     <rect x="32" y="110" width="272" height="93" rx="10" fill="none" stroke="#355363"/>
     <text x="49" y="150" fill="#83e4e6" font-size="32" font-weight="750">8.815</text>

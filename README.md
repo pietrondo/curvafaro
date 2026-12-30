@@ -25,7 +25,7 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.2`)
+## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.3`)
 
 `v0.2.2` adds a zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and
 Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback) on top
@@ -190,7 +190,7 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (`v0.2.2`)
+## RecompLauncher Easy Setup (`v0.2.3`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Scegli una delle due immagini Dreamcast europee verificate:

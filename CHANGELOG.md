@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+**Leaf SP-store AOT prologue discovery (`0x8c09978c` in Championship → Car Select) and updated README clarifying that `Play` launches the native game directly.**
+
+### Fixed (2026-12-30)
+- **Leaf SP-store AOT discovery (`src/sh4/discover.rs`)**: `scan_seeds` now discovers `add #-N,r15; mov.l rN,@r15` (`0x2F_2`) leaf functions right after `rts; nop` or a 4-byte aligned P1 literal pool word (fixing Championship → Car Select stop `0x8c09978c`).
+- **README `Play` button wording (`README.md`)**: clarified that RecompLauncher's `Play` button runs `curvafaro-launcher play --disc={input:game}` (`"opens": "game"`), launching `segagt --native-window` directly into the recompiled game (not a diagnostic screen or practice fallback).
+
+### Known Issues
+- Championship → Race → Official Race can spin in `0x8c0991a2 ↔ 0x8c0991cc` when the shared arena `0x8c80ed60` still holds CRI Sofdec Y-plane bytes from the intro FMV.
+
 ## [0.2.2] - 2026-12-30
 
 **Zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and live Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback).**
