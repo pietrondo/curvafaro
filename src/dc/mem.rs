@@ -1328,7 +1328,7 @@ impl Memory {
     /// Un campione audio: i timer dell'AICA avanzano e gli interrupt si
     /// aggiornano.
     pub fn tick_aica_sample(&mut self) {
-        let _events = self.aica_regs.tick_sample();
+        let _events = self.aica_regs.tick_sample(&self.aica);
         self.sync_aica_irq();
     }
 

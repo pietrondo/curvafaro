@@ -270,13 +270,15 @@ pub fn diagnostic_scripted(
         )
     );
     println!(
-        "CH2 texture DMA: count={} bytes={} | SQ flushes={} | YUV dma={} cnt={} | AICA key_ons={}",
+        "CH2 texture DMA: count={} bytes={} | SQ flushes={} | YUV dma={} cnt={} | AICA key_ons={} audible={} mvol={}",
         g.cpu.mem.ta_tex_dma_count,
         g.cpu.mem.ta_tex_bytes,
         g.cpu.mem.sq_flush_count,
         g.cpu.mem.ta_yuv_dma_count,
         g.cpu.mem.yuv_tex_cnt,
-        g.cpu.mem.aica_regs.key_ons
+        g.cpu.mem.aica_regs.key_ons,
+        g.cpu.mem.aica_regs.audible_samples,
+        g.cpu.mem.aica_regs.raw32(0x2800) & 15
     );
     let rs = g.cpu.mem.last_render_stats;
     println!(

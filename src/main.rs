@@ -22,6 +22,7 @@ mod sha256;
 #[cfg(feature = "split-gen")]
 pub(crate) use segagt_core::{dc, disc, sh4, sha256};
 
+mod audio;
 mod drive;
 mod font;
 mod game;
@@ -1360,6 +1361,7 @@ fn run_app(
     // ferma dopo 120 frame; senza l'opzione la finestra resta aperta.
     let total_frames: u32 = if shot.is_some() || frame_out.is_some() { 120 } else { u32::MAX };
     let mut settings_overlay = settings::SettingsOverlay::load(&data_dir());
+    let mut audio_out = if !background { audio::Output::open() } else { None };
     let mut gpu = if !background {
         window.as_ref().and_then(|w| {
             match gpu::GpuRenderer::for_hwnd(w.raw_hwnd(), win_w as u32, win_h as u32) {
@@ -1456,6 +1458,23 @@ fn run_app(
                 }
             } else {
                 g.run(steps);
+            }
+        }
+        if !background && g.stopped.is_none() {
+            let gain = audio::gain_for(
+                settings_overlay.config.master_volume,
+                settings_overlay.config.mute,
+            );
+            if let Some(out) = audio_out.as_mut() {
+                if !g.cpu.mem.aica_regs.out.is_empty() {
+                    out.push(&g.cpu.mem.aica_regs.out, gain);
+                    g.cpu.mem.aica_regs.out.clear();
+                }
+                if !settings_blocked_frame {
+                    out.pace(100);
+                }
+            } else {
+                g.cpu.mem.aica_regs.out.clear();
             }
         }
         if let Some(reason) = g.stopped.as_deref() {

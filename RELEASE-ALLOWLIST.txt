@@ -37,6 +37,7 @@ docs/tool-ecosystem.md
 functions.extra
 mechanics.json
 recomplauncher.json
+src/audio.rs
 src/bin/diag.rs
 src/bin/disc_audit.rs
 src/boot.rs

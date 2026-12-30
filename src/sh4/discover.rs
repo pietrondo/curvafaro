@@ -554,6 +554,17 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
                 {
                     seeds.insert(addr);
                 }
+                // Leaf functions without `sts.l pr`: `add #-N,r15; mov r15,rN`
+                // right after `rts; nop` or a literal pool word pointing into
+                // P1 RAM (e.g. `0x8c0a89a0`, `0x8c0a89ba`).
+                let after_rts = off >= 4 && word(off - 4) == Some(0x000B);
+                let after_literal = off % 4 == 0
+                    && off >= 2
+                    && word(off - 2).is_some_and(|p| (p & 0xFF00) == 0x8C00);
+                let mov_from_sp = (next & 0xF0FF) == 0x60F3;
+                if is_sp_alloc(w) && mov_from_sp && (after_rts || after_literal) {
+                    seeds.insert(addr);
+                }
             }
         }
         if insn.op == Op::MovLLoadPc {
@@ -1304,5 +1315,23 @@ mod tests {
             0x2F86, 0x4F22, // mov.l r8, @-r15; sts.l pr, @-r15 at BASE+22 (2-byte aligned)
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 14, BASE + 22]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_leaf_sp_alloc_prologues_like_sega_gt_0x8c0a89ba() {
+        let data = image(&[
+            0x000B, 0x0009, // rts; nop at BASE
+            0x7FF8, 0x63F3, // add #-8,r15; mov r15,r3 at BASE+4 (after rts)
+            0x7F08, 0x000B, 0x0009, // add #8,r15; rts; nop
+            0x7FF8, 0x63F3, // BASE+14 (after rts, 2-byte aligned)
+            0x000B, 0x0009, // rts; nop
+            0x8F62, 0x8C05, // literal pool word 0x8c058f62 at BASE+22
+            0x7FF8, 0x63F3, // BASE+26: 2-byte aligned after literal (mid-pool) -> rejected
+            0x0009,
+            0x8F62, 0x8C05, // literal at BASE+32
+            0x7FF8, 0x63F3, // BASE+36 (4-byte aligned after literal)
+            0x7FF8, 0x6233, // add #-8,r15 mid-function without mov from r15 -> rejected
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 14, BASE + 36]);
     }
 }

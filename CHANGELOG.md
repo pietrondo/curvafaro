@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+**AICA 44.1 kHz stereo mixer, zero-dependency Windows `waveOut` audio output wired to `F9` Master Volume/Mute, and leaf-prologue AOT discovery (`0x8c0a89ba`).**
+
+### Added (2026-12-30)
+- **AICA 64-channel sample mixer (`src/dc/aica.rs`, `src/dc/mem.rs`)**: mixes PCM16, PCM8, and Yamaha 4-bit ADPCM (with loop-state save/restore) from the 2 MB wave memory into a 44.1 kHz stereo `i16` output queue (`out`), applying `MVOL`, `TL`, envelope attenuation (`att_lut`), `DISDL` (with dry fallback to `IMXL` for DSP-only channels), and Flycast-verified `DIPAN` direction (`bit 4` set attenuates right; `(~pan) & 0xF` attenuation index).
+- **Windows `waveOut` host audio output (`src/audio.rs`, `src/main.rs`, `src/bin/diag.rs`, `src/settings.rs`)**: zero-dependency WinMM `waveOut` streaming backend with adaptive linear stretch (`1.0x–1.5x`) on underrun, 120 ms high-water pacing, and live `F9` Master Volume (square-law gain) + Mute control.
+- **Audio diagnostics (`src/boot.rs`)**: logs `audible` stereo frame count and `mvol` alongside `AICA key_ons`.
+
+### Fixed (2026-12-30)
+- **Leaf SP-alloc AOT prologue discovery (`src/sh4/discover.rs`)**: `scan_seeds` now discovers `add #-N,r15; mov r15,rN` leaf functions right after `rts; nop` or a 4-byte aligned P1 literal pool word (fixing Championship stop `0x8c0a89ba`).
+- **Frame pacing on native GPU window (`src/game.rs`)**: `run_native_fast` with `stop_on_frame` now breaks on VBlank frames only instead of splitting 50 Hz frames on every TA render.
+
+### Known Issues
+- During Sega GT boot/FMV (`1.6B`–`5.25B`), CRI Sofdec channels `56`/`57` carry active PCM16 waveforms (`tl=0`, `eg=0`, `mvol=15`) but the ARM7 driver leaves `DISDL=0` and `IMXL=0` (`audible=0`); tracing the missing `DISDL` write is the next audio fix.
+- One scripted `MODE SELECT -> down -> A` path stops at untranslated `0x8c02318c` (`sts.l pr,@-r15; mova`).
+
 ## [0.1.7] - 2026-12-30
 
 **Championship and Single Race no longer stop on untranslated code, and 3D scenes stop re-decoding every texture every frame.**

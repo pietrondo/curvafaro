@@ -612,7 +612,7 @@ impl SettingsOverlay {
             1 => vec![
                 format!("MASTER VOLUME: < {}% >", self.config.master_volume),
                 format!("MUTE:          < {} >", if self.config.mute { "ON" } else { "OFF" }),
-                "AICA ENGINE:   ACTIVE (HOST AUDIO PENDING)".to_owned(),
+                "AICA ENGINE:   44.1 KHZ STEREO (WAVEOUT)".to_owned(),
             ],
             2 => vec![
                 format!(

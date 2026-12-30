@@ -4,6 +4,7 @@ Live issue tracking is maintained in **Beads** (`bd`) under epic **`pietr-uuew`*
 This file summarizes the current state and remaining milestones.
 
 ## Done
+- [x] **Host AICA audio mixer + Windows `waveOut` + `0x8c0a89ba` discovery (`0.2.0`, 2026-12-30)**: 64-channel PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`, Flycast-verified `DIPAN`), zero-dep WinMM `waveOut` streaming with adaptive stretch/pacing (`src/audio.rs`) wired to `F9` Master Volume & Mute, VBlank-only frame pacing (`src/game.rs`), and leaf SP-alloc prologue discovery (`0x8c0a89ba`).
 - [x] **Championship / Single Race AOT completeness + 3D texture cache (`0.1.7`, 2026-12-30)**: 2-byte aligned prologue discovery (`0x8c0ad866`), `MOV #imm` switch bounds (`0x8c054e70`), attract-mode prologue `0x8c070804` (`8,721` functions), VRAM dirty-page GPU texture cache, and on-screen + `logs/last-stop.txt` AOT stop report.
 - [x] **Default to `NATIVE x86-64` on direct launch (`0.1.6`, 2026-12-30)**: launching a compiled `segagt.exe` directly without `--native-window` now defaults to native x86-64 AOT (`37.8 FPS` measured over 6.59B instructions / 1,651 frames in D3D11 window) instead of falling back to the interpreter, with an explicit `NATIVE x86-64` title-bar indicator.
 - [x] **Native x86-64 AOT 6.2x speedup + CRI Sofdec `SWAP.B` & D3D11 VRAM texture refresh fixes (`0.1.5`, 2026-12-30)**: fixed SH-4 `SWAP.B` upper-16-bit preservation (fixing CRI Sofdec MPEG-1 bitstream refill corruption), added live `UpdateSubresource` D3D11 GPU texture refresh, removed debug overlay flash during blank scene transitions, and sped up native AOT `1.5B` boot from `51s–59s` → **`8.88s`** (~169M SH-4 steps/sec) via intra-function AOT loops, block-level step/video coalescing, inlined RAM/AICA bus paths, direct `p1_table()` dispatch, batched ARM7 stepping, and `-O3` runtime crates.
@@ -33,11 +34,14 @@ This file summarizes the current state and remaining milestones.
 ### `v0.1.7` — Live 3D Driving & Attract-Mode AOT Completeness (`pietr-uuew.11`)
 - [x] Attract-mode / Championship targets `0x8c070804`, `0x8c054e70`, `0x8c0ad866` translated via general discovery fixes.
 - [x] Manual race start and finish verified by the user on strict native x86-64 `segagt` (`0.1.7`).
-- [ ] Scripted Championship path (`--press ... 5000000000:a`) still stops at `0x8c0a89ba` (called from `0x8c0a889a`); diagnose and fix in `0.1.8`.
+- [x] Scripted Championship target `0x8c0a89ba` discovered via leaf SP-alloc prologue scan (`0.2.0`).
+- [ ] Scripted `MODE SELECT -> down -> A` path stops at untranslated `0x8c02318c` (`sts.l pr,@-r15; mova`).
 
 ### `v0.2.0` — Host AICA Audio Output (`pietr-uuew.12`)
-- [ ] Mix AICA 64-channel PCM/ADPCM wave memory at 44.1 kHz stereo and stream to host audio (WASAPI on Windows, ALSA/PulseAudio on Linux).
-- [ ] Wire live `F9` Master Volume and Mute controls to the host audio mixer and verify BGM, engine, and race SFX.
+- [x] Mix AICA 64-channel PCM/ADPCM wave memory at 44.1 kHz stereo and stream to Windows `waveOut` with adaptive stretch/pacing (`src/dc/aica.rs`, `src/audio.rs`).
+- [x] Wire live `F9` Master Volume and Mute controls to the host audio mixer.
+- [ ] Trace why Sega GT's ARM7 driver leaves `DISDL=0` / `IMXL=0` on active Sofdec channels `56`/`57` during boot (`audible=0`), then verify audible BGM, engine, and race SFX end-to-end.
+- [ ] Add Linux audio backend alongside native Linux window (`v0.3.0`).
 
 ### `v0.2.5` — Advanced GPU Video Filters & D3D11 Pipeline Optimizations (`pietr-uuew.13`)
 - [ ] Add 16x Anisotropic Filtering and 2x/4x MSAA to the Direct3D 11 3D PVR2 pass.

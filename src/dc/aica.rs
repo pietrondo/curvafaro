@@ -65,6 +65,13 @@ pub struct Channel {
     pub pos: u32,
     pub frac: u32,
     pub eg: i32,
+    /// Yamaha ADPCM decoder state: last decoded sample and step size.
+    adpcm_sample: i32,
+    adpcm_quant: i32,
+    /// Next ADPCM nibble index to decode.
+    adpcm_next: u32,
+    /// Decoder state captured when decoding reached the loop start.
+    adpcm_loop: Option<(i32, i32)>,
 }
 
 impl Channel {
@@ -76,9 +83,42 @@ impl Channel {
             pos: 0,
             frac: 0,
             eg: 0x3FF << 16,
+            adpcm_sample: 0,
+            adpcm_quant: ADPCM_QUANT_MIN,
+            adpcm_next: 0,
+            adpcm_loop: None,
+        }
+    }
+
+    fn keyed_on() -> Channel {
+        Channel {
+            active: true,
+            state: 0,
+            eg: 0x280 << 16,
+            ..Channel::new()
         }
     }
 }
+
+/// Yamaha ADPCM tables (MAME `aica.cpp`, `DecodeADPCM`; same as Flycast).
+const ADPCM_QUANT_MIN: i32 = 0x7F;
+const ADPCM_QUANT_MAX: i32 = 0x6000;
+const ADPCM_SCALE: [i32; 8] = [230, 230, 230, 230, 307, 409, 512, 614];
+const ADPCM_DIFF: [i32; 16] = [1, 3, 5, 7, 9, 11, 13, 15, -1, -3, -5, -7, -9, -11, -13, -15];
+
+/// One step of the AICA 4-bit ADPCM decoder.
+fn adpcm_step(sample: &mut i32, quant: &mut i32, nibble: u8) {
+    let x = *quant * ADPCM_DIFF[(nibble & 15) as usize];
+    let x = *sample + ((x + ((x as u32) >> 29) as i32) >> 3);
+    *sample = x.clamp(-32768, 32767);
+    *quant = ((*quant * ADPCM_SCALE[(nibble & 7) as usize]) >> 8).clamp(ADPCM_QUANT_MIN, ADPCM_QUANT_MAX);
+}
+
+/// Wave memory is 2 MB; the AICA wraps addresses inside it.
+const WAVE_MASK: usize = 0x1F_FFFF;
+
+/// Default host output queue: one second of interleaved stereo samples.
+pub const OUT_CAP_DEFAULT: usize = 44_100 * 2;
 
 pub struct Aica {
     /// Finestra grezza dei registri (32 KB).
@@ -88,6 +128,14 @@ pub struct Aica {
     keyed: [bool; 64],
     decay_step: [u32; 64],
     attack_coef: [u32; 64],
+    /// Attenuation curve: `att_lut[i] = 2^(-i/64)` (0.094 dB per step).
+    att_lut: Vec<f32>,
+    /// Interleaved stereo i16 samples at 44.1 kHz, drained by the host.
+    pub out: Vec<i16>,
+    /// Maximum `out` length before the oldest half is dropped.
+    pub out_cap: usize,
+    /// Non-silent stereo frames produced since boot (diagnostics).
+    pub audible_samples: u64,
     pub key_ons: u64,
     /// L'ARM7 ha un interrupt AICA in attesa.
     pub arm_interrupt: bool,
@@ -126,6 +174,10 @@ impl Aica {
             keyed: [false; 64],
             decay_step,
             attack_coef,
+            att_lut: (0..2048).map(|i| (-(i as f32) / 64.0).exp2()).collect(),
+            out: Vec::with_capacity(OUT_CAP_DEFAULT),
+            out_cap: OUT_CAP_DEFAULT,
+            audible_samples: 0,
             key_ons: 0,
             arm_interrupt: false,
             arm_level: 0,
@@ -370,14 +422,7 @@ impl Aica {
             }
             self.keyed[i] = on;
             if on {
-                self.channels[i] = Channel {
-                    active: true,
-                    looped: false,
-                    state: 0,
-                    pos: 0,
-                    frac: 0,
-                    eg: 0x280 << 16,
-                };
+                self.channels[i] = Channel::keyed_on();
                 self.key_ons += 1;
             } else if self.channels[i].active {
                 self.channels[i].state = 3;
@@ -497,11 +542,125 @@ impl Aica {
         }
     }
 
-    fn step_channels(&mut self) {
+    /// Raw sample of channel `ch` at its current position, as a signed 16-bit
+    /// value. PCMS: 0 = PCM16, 1 = PCM8, 2/3 = Yamaha ADPCM (low nibble first).
+    fn fetch_sample(&mut self, ch: usize, wave: &[u8]) -> i32 {
+        if wave.is_empty() {
+            return 0;
+        }
+        let q0 = self.ch_reg16(ch, 0x00) as usize;
+        let sa = ((q0 & 0x7F) << 16) | self.ch_reg16(ch, 0x04) as usize;
+        let pos = self.channels[ch].pos as usize;
+        let byte = |at: usize| wave.get(at & WAVE_MASK).copied().unwrap_or(0);
+        match (q0 >> 7) & 3 {
+            0 => {
+                let at = sa + pos * 2;
+                i16::from_le_bytes([byte(at), byte(at + 1)]) as i32
+            }
+            1 => ((byte(sa + pos) as i8) as i32) << 8,
+            _ => {
+                let lsa = self.ch_reg16(ch, 0x08) as u32;
+                let c = &mut self.channels[ch];
+                let target = pos as u32;
+                if target + 1 < c.adpcm_next {
+                    // The play position jumped back (loop): resume from the
+                    // state saved at the loop start, or decode from the top.
+                    match c.adpcm_loop {
+                        Some((sample, quant)) if lsa <= target => {
+                            c.adpcm_sample = sample;
+                            c.adpcm_quant = quant;
+                            c.adpcm_next = lsa;
+                        }
+                        _ => {
+                            c.adpcm_sample = 0;
+                            c.adpcm_quant = ADPCM_QUANT_MIN;
+                            c.adpcm_next = 0;
+                        }
+                    }
+                }
+                while c.adpcm_next <= target {
+                    let index = c.adpcm_next;
+                    if index == lsa && c.adpcm_loop.is_none() {
+                        c.adpcm_loop = Some((c.adpcm_sample, c.adpcm_quant));
+                    }
+                    let packed = byte(sa + (index as usize >> 1));
+                    let nibble = if index & 1 == 0 { packed & 15 } else { packed >> 4 };
+                    adpcm_step(&mut c.adpcm_sample, &mut c.adpcm_quant, nibble);
+                    c.adpcm_next += 1;
+                }
+                c.adpcm_sample
+            }
+        }
+    }
+
+    /// Linear gain of the 3 dB-step level fields (DISDL, IMXL, MVOL): 0 mutes.
+    fn level_gain(level: u32) -> f32 {
+        if level == 0 {
+            0.0
+        } else {
+            (-((15 - level.min(15)) as f32) / 2.0).exp2()
+        }
+    }
+
+    /// Left/right gains of a 5-bit pan (Flycast `sgc_if.cpp:UpdateAtts`):
+    /// bit 4 set attenuates the right side; clear attenuates the left side.
+    /// `(~pan) & 0xF` is the send-level index (0 = muted).
+    fn pan_gains(pan: u32) -> (f32, f32) {
+        let side = Self::level_gain((!pan) & 15);
+        if pan & 0x10 != 0 {
+            (1.0, side)
+        } else {
+            (side, 1.0)
+        }
+    }
+
+    /// Direct-output contribution of channel `ch`, before it advances.
+    /// Channels routed only to the effect DSP (DISDL = 0, IMXL > 0) are mixed
+    /// dry at their send level: the DSP is not emulated, and without this the
+    /// music that the sound driver sends through reverb would be silent.
+    fn channel_output(&mut self, ch: usize, wave: &[u8]) -> (f32, f32) {
+        let q9 = self.ch_reg16(ch, 0x24) as u32;
+        let disdl = (q9 >> 8) & 15;
+        let imxl = (self.ch_reg16(ch, 0x20) as u32 >> 4) & 15;
+        let send = if disdl != 0 { disdl } else { imxl };
+        if send == 0 {
+            return (0.0, 0.0);
+        }
+        let tl = (self.ch_reg16(ch, 0x28) as u32 >> 8) & 0xFF;
+        let eg = ((self.channels[ch].eg >> 16).clamp(0, 0x3FF)) as u32;
+        let att = (tl * 4 + eg) as usize;
+        if att >= 0x3FF {
+            return (0.0, 0.0);
+        }
+        let gain = self.att_lut[att] * Self::level_gain(send);
+        let sample = self.fetch_sample(ch, wave) as f32 * gain;
+        let (left, right) = Self::pan_gains(q9 & 0x1F);
+        (sample * left, sample * right)
+    }
+
+    fn push_out(&mut self, left: f32, right: f32) {
+        if self.out.len() + 2 > self.out_cap {
+            let half = (self.out.len() / 2) & !1;
+            self.out.drain(..half);
+        }
+        let l = left.clamp(-32768.0, 32767.0) as i16;
+        let r = right.clamp(-32768.0, 32767.0) as i16;
+        if l != 0 || r != 0 {
+            self.audible_samples += 1;
+        }
+        self.out.push(l);
+        self.out.push(r);
+    }
+
+    fn step_channels(&mut self, wave: &[u8]) {
+        let (mut left, mut right) = (0.0f32, 0.0f32);
         for ch in 0..64 {
             if !self.channels[ch].active {
                 continue;
             }
+            let (l, r) = self.channel_output(ch, wave);
+            left += l;
+            right += r;
             let q6 = self.ch_reg16(ch, 0x18) as u32;
             let mut oct = ((q6 >> 11) & 15) as i32;
             if (oct & 8) != 0 {
@@ -517,6 +676,8 @@ impl Aica {
                 self.envelope_channel(ch);
             }
         }
+        let master = Self::level_gain(self.reg16(0x2800) as u32 & 15);
+        self.push_out(left * master, right * master);
     }
 
     fn write_raw(&mut self, off: u32, size: u32, value: u32) {
@@ -587,9 +748,11 @@ impl Aica {
         }
     }
 
-    /// Un campione audio: i timer avanzano e si segnala la fine del campione.
-    pub fn tick_sample(&mut self) -> u8 {
-        self.step_channels();
+    /// Un campione audio: i canali producono un campione stereo in `out`
+    /// (letto da `wave`, la wave memory), i timer avanzano e si segnala la
+    /// fine del campione.
+    pub fn tick_sample(&mut self, wave: &[u8]) -> u8 {
+        self.step_channels(wave);
         for index in 0..3 {
             self.step_timer(index);
         }
@@ -637,7 +800,7 @@ mod tests {
     fn il_campione_alza_l_interrupt_aica_verso_lo_sh4() {
         let mut a = Aica::new();
         a.write(MCIEB, 4, 1 << 10);
-        assert_eq!(a.tick_sample() & EV_SH4_IRQ, EV_SH4_IRQ);
+        assert_eq!(a.tick_sample(&[]) & EV_SH4_IRQ, EV_SH4_IRQ);
     }
 
     /// Scrivere ARMRST riavvia l'ARM7.
@@ -666,7 +829,7 @@ mod tests {
         let mut a = Aica::new();
         a.write(SCIEB, 4, 1 << 6);
         for _ in 0..256 {
-            a.tick_sample();
+            a.tick_sample(&[]);
         }
         assert!(a.arm_interrupt);
         a.write(SCIRE, 4, 1 << 6);
@@ -678,7 +841,7 @@ mod tests {
     fn scire_cancella_i_bit_di_scipd() {
         let mut a = Aica::new();
         a.write(SCIEB, 4, 0x7FF);
-        a.tick_sample();
+        a.tick_sample(&[]);
         assert_ne!(a.raw32(SCIPD) & (1 << 10), 0);
         a.write(SCIRE, 4, 1 << 10);
         assert_eq!(a.raw32(SCIPD) & (1 << 10), 0);
@@ -702,11 +865,11 @@ mod tests {
         // Select channel 2 via 1-byte write to MSLC high byte (0x280D).
         a.write(0x280D, 1, 2);
         assert_eq!(a.read(0x2814, 2), 0);
-        a.tick_sample();
-        a.tick_sample();
+        a.tick_sample(&[]);
+        a.tick_sample(&[]);
         assert_eq!(a.read(0x2814, 2), 2);
-        a.tick_sample();
-        a.tick_sample(); // wraps 3 -> LSA (1) and sets LP
+        a.tick_sample(&[]);
+        a.tick_sample(&[]); // wraps 3 -> LSA (1) and sets LP
         assert_eq!(a.read(0x2814, 2), 1);
         let lp_status = a.read(0x2810, 2);
         assert_ne!(lp_status & 0x8000, 0);
@@ -723,11 +886,103 @@ mod tests {
         a.write(ch3 + 0x18, 2, 0);
         a.write(ch3 + 0x01, 1, 0xC0); // KYONB | KYONEX, no loop
         a.write(0x280D, 1, 3);
-        a.tick_sample();
-        a.tick_sample();
+        a.tick_sample(&[]);
+        a.tick_sample(&[]);
         assert!(!a.channels[3].active);
         assert_ne!(a.read(0x2810, 2) & 0x8000, 0);
         assert_eq!(a.read(0x2810, 2) & 0x1FFF, 0x1FFF);
+    }
+
+    /// Key on a looping channel with instant attack, full level and centre pan.
+    fn key_on_loud(a: &mut Aica, ch: u32, pcms: u32, sa: u32, lea: u32) {
+        let base = ch * 0x80;
+        a.write(base + 0x04, 2, sa & 0xFFFF);
+        a.write(base + 0x08, 2, 0); // LSA
+        a.write(base + 0x0C, 2, lea);
+        a.write(base + 0x10, 2, 0x001F); // AR = 31: instant attack
+        a.write(base + 0x14, 2, 0x001F);
+        a.write(base + 0x18, 2, 0); // OCT=0, FNS=0: one sample per tick
+        a.write(base + 0x24, 2, 0x0F00); // DISDL=15, DIPAN=0
+        a.write(base + 0x28, 2, 0); // TL=0
+        a.write(0x2800, 2, 0x000F); // MVOL=15
+        // KYONEX | KYONB | LPCTL | PCMS | SA high bits.
+        a.write(base, 2, 0xC200 | (pcms << 7) | ((sa >> 16) & 0x7F));
+    }
+
+    #[test]
+    fn pcm16_channel_mixes_wave_memory_to_stereo_output() {
+        let mut a = Aica::new();
+        let mut wave = vec![0u8; 0x20_0000];
+        for (i, s) in [1000i16, -2000, 3000, -4000].iter().enumerate() {
+            wave[0x1000 + i * 2..0x1002 + i * 2].copy_from_slice(&s.to_le_bytes());
+        }
+        key_on_loud(&mut a, 0, 0, 0x1000, 4);
+        a.tick_sample(&wave); // attack tick: envelope starts below full level
+        a.out.clear();
+        a.tick_sample(&wave);
+        a.tick_sample(&wave);
+        assert_eq!(a.out, [-2000, -2000, 3000, 3000]);
+        assert!(a.audible_samples >= 2);
+    }
+
+    #[test]
+    fn pan_mutes_one_side_and_zero_direct_level_falls_back_to_dsp_send() {
+        let mut a = Aica::new();
+        let mut wave = vec![0u8; 0x20_0000];
+        wave[0..2].copy_from_slice(&8000i16.to_le_bytes());
+        wave[2..4].copy_from_slice(&8000i16.to_le_bytes());
+        key_on_loud(&mut a, 1, 0, 0, 2);
+        a.write(0x80 + 0x24, 2, 0x0F1F); // DIPAN bit 4 + (~0x1F & 0xF == 0): right silent
+        a.tick_sample(&wave);
+        a.out.clear();
+        a.tick_sample(&wave);
+        assert_eq!(a.out, [8000, 0]);
+
+        // DISDL = 0 but IMXL = 15: mixed dry at the DSP send level.
+        a.write(0x80 + 0x24, 2, 0x0000);
+        a.write(0x80 + 0x20, 2, 0x00F0);
+        a.out.clear();
+        a.tick_sample(&wave);
+        assert_eq!(a.out, [8000, 8000]);
+    }
+
+    #[test]
+    fn adpcm_channel_decodes_nibbles_and_restarts_at_the_loop() {
+        let mut a = Aica::new();
+        let mut wave = vec![0u8; 0x20_0000];
+        // Nibbles 7,7,7,7 (low first): the signal ramps up.
+        wave[0x400] = 0x77;
+        wave[0x401] = 0x77;
+        key_on_loud(&mut a, 2, 2, 0x400, 4);
+        let mut expected = Vec::new();
+        let (mut s, mut q) = (0, ADPCM_QUANT_MIN);
+        for _ in 0..4 {
+            adpcm_step(&mut s, &mut q, 7);
+            expected.push(s);
+        }
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            a.out.clear();
+            let before = a.channels[2].pos;
+            a.tick_sample(&wave);
+            got.push((before, a.out[1]));
+        }
+        assert!(expected.windows(2).all(|w| w[1] > w[0]));
+        // Sample 0 is decoded at full level from the second tick on; after
+        // the loop (LEA = 4) position 0 decodes the first value again.
+        assert_eq!(got[1], (1, expected[1] as i16));
+        assert_eq!(got[4], (0, expected[0] as i16));
+    }
+
+    #[test]
+    fn out_queue_drops_the_oldest_half_when_full() {
+        let mut a = Aica::new();
+        a.out_cap = 8;
+        for _ in 0..5 {
+            a.tick_sample(&[]);
+        }
+        assert!(a.out.len() <= 8);
+        assert_eq!(a.out.len() % 2, 0);
     }
 
     #[test]
@@ -743,7 +998,7 @@ mod tests {
         a.write(SCILV0, 2, 1 << 7);
         a.write(SCILV2, 2, 1 << 7);
         a.write(SCIEB, 4, 1 << 10);
-        a.tick_sample();
+        a.tick_sample(&[]);
         assert_eq!(a.read(REG_L, 1), 5);
     }
 }

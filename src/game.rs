@@ -649,7 +649,6 @@ impl Game {
     /// without `OnceLock` indirection and batches ARM7 stepping.
     fn run_native_fast(&mut self, max_steps: u64, stop_on_frame: bool) {
         let start_steps = self.cpu.steps;
-        let start_renders = self.cpu.mem.render_count;
         let start_vframe = self.cpu.mem.video.frame;
         let p1 = crate::gen::p1_table();
         let p1_bytes = (p1.len() as u32).saturating_mul(2);
@@ -786,10 +785,11 @@ impl Game {
                 self.arm7.advance_steps(&mut self.cpu.mem, arm7_pending_sh4 / 9);
                 arm7_pending_sh4 %= 9;
             }
-            if stop_on_frame
-                && (self.cpu.mem.render_count != start_renders
-                    || self.cpu.mem.video.frame != start_vframe)
-            {
+            // One host loop per guest video frame (VBlank). Stopping on every
+            // TA render too split a 50 Hz frame into two host loops, so a
+            // 60 Hz VSync present capped the game at ~60% speed. The latest
+            // render is still the one presented.
+            if stop_on_frame && self.cpu.mem.video.frame != start_vframe {
                 break;
             }
             if self.cpu.pc == last_pc {

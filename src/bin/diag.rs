@@ -47,6 +47,8 @@ mod sh4;
 mod sha256;
 #[path = "../verify.rs"]
 mod verify;
+#[path = "../audio.rs"]
+mod audio;
 #[path = "../boot.rs"]
 mod boot;
 #[path = "../png.rs"]
@@ -560,6 +562,7 @@ fn main() {
             })
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let mut settings_overlay = settings::SettingsOverlay::load(&data_dir);
+        let mut audio_out = audio::Output::open();
         let mut gpu = match gpu::GpuRenderer::for_hwnd(w.raw_hwnd(), win_w as u32, win_h as u32) {
             Ok(r) => {
                 eprintln!(
@@ -634,6 +637,19 @@ fn main() {
                     settings_overlay.config.deadzone_pct,
                 );
                 g.run(4_000_000);
+                if let Some(out) = audio_out.as_mut() {
+                    let gain = audio::gain_for(
+                        settings_overlay.config.master_volume,
+                        settings_overlay.config.mute,
+                    );
+                    if !g.cpu.mem.aica_regs.out.is_empty() {
+                        out.push(&g.cpu.mem.aica_regs.out, gain);
+                        g.cpu.mem.aica_regs.out.clear();
+                    }
+                    out.pace(100);
+                } else {
+                    g.cpu.mem.aica_regs.out.clear();
+                }
             }
 
             fps_frames += 1;
