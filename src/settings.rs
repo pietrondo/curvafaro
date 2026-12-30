@@ -136,6 +136,9 @@ pub fn upscaler_label(mode: UpscalerMode) -> &'static str {
         UpscalerMode::Bilinear => "BILINEAR",
         UpscalerMode::Nearest => "NEAREST",
         UpscalerMode::DlssAuto => "DLSS (AUTO -> FSR)",
+        UpscalerMode::Lanczos3 => "LANCZOS3",
+        UpscalerMode::CrtScanline => "CRT SCANLINE",
+        UpscalerMode::Xbrz => "XBRZ SMOOTH",
     }
 }
 
@@ -147,6 +150,9 @@ pub fn upscaler_str(mode: UpscalerMode) -> &'static str {
         UpscalerMode::Bilinear => "bilinear",
         UpscalerMode::Nearest => "nearest",
         UpscalerMode::DlssAuto => "dlss",
+        UpscalerMode::Lanczos3 => "lanczos3",
+        UpscalerMode::CrtScanline => "crt",
+        UpscalerMode::Xbrz => "xbrz",
     }
 }
 
@@ -158,15 +164,21 @@ pub fn parse_upscaler(s: &str) -> Option<UpscalerMode> {
         "bilinear" => Some(UpscalerMode::Bilinear),
         "nearest" | "integer" => Some(UpscalerMode::Nearest),
         "dlss" | "dlss_auto" => Some(UpscalerMode::DlssAuto),
+        "lanczos" | "lanczos3" => Some(UpscalerMode::Lanczos3),
+        "crt" | "scanline" | "crt_scanline" => Some(UpscalerMode::CrtScanline),
+        "xbrz" | "xbr" => Some(UpscalerMode::Xbrz),
         _ => None,
     }
 }
 
 fn step_upscaler(mode: UpscalerMode, delta: isize) -> UpscalerMode {
-    const ALL: [UpscalerMode; 6] = [
+    const ALL: [UpscalerMode; 9] = [
         UpscalerMode::FsrRcas,
         UpscalerMode::NisSharpen,
         UpscalerMode::Bicubic,
+        UpscalerMode::Lanczos3,
+        UpscalerMode::Xbrz,
+        UpscalerMode::CrtScanline,
         UpscalerMode::Bilinear,
         UpscalerMode::Nearest,
         UpscalerMode::DlssAuto,
@@ -215,6 +227,8 @@ pub struct GameSettings {
     pub aspect: AspectMode,
     pub vsync: bool,
     pub fullscreen: bool,
+    pub aniso_16x: bool,
+    pub fxaa: bool,
     pub master_volume: u8,
     pub mute: bool,
     pub gamepad_enabled: bool,
@@ -237,6 +251,8 @@ impl Default for GameSettings {
             aspect: AspectMode::Ratio4x3,
             vsync: true,
             fullscreen: false,
+            aniso_16x: true,
+            fxaa: false,
             master_volume: 80,
             mute: false,
             gamepad_enabled: true,
@@ -273,6 +289,12 @@ impl GameSettings {
                 self.fullscreen = false;
             }
         }
+        if let Ok(v) = std::env::var("SEGAGT_ANISO_16X") {
+            self.aniso_16x = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("SEGAGT_FXAA") {
+            self.fxaa = v == "1" || v.eq_ignore_ascii_case("true");
+        }
     }
 
     pub fn present_config(&self) -> PresentConfig {
@@ -284,6 +306,8 @@ impl GameSettings {
             sharpness: self.sharpness as f32 / 100.0,
             aspect: self.aspect,
             vsync: self.vsync,
+            aniso_16x: self.aniso_16x,
+            fxaa: self.fxaa,
         }
     }
 
@@ -334,6 +358,8 @@ impl GameSettings {
                 }
                 "vsync" => s.vsync = v.eq_ignore_ascii_case("true"),
                 "fullscreen" => s.fullscreen = v.eq_ignore_ascii_case("true"),
+                "aniso_16x" => s.aniso_16x = v.eq_ignore_ascii_case("true"),
+                "fxaa" => s.fxaa = v.eq_ignore_ascii_case("true"),
                 "master_volume" => {
                     if let Ok(n) = v.parse::<u8>() {
                         s.master_volume = (n / 10 * 10).min(100);
@@ -365,6 +391,8 @@ impl GameSettings {
              aspect = \"{}\"\n\
              vsync = {}\n\
              fullscreen = {}\n\
+             aniso_16x = {}\n\
+             fxaa = {}\n\
              master_volume = {}\n\
              mute = {}\n\
              gamepad_enabled = {}\n\
@@ -378,6 +406,8 @@ impl GameSettings {
             aspect_str(self.aspect),
             self.vsync,
             self.fullscreen,
+            self.aniso_16x,
+            self.fxaa,
             self.master_volume,
             self.mute,
             self.gamepad_enabled,
@@ -451,10 +481,10 @@ impl SettingsOverlay {
     fn row_count(&self) -> usize {
         // Row 0 = section switcher, 1..=N = page items, N+1 = RESUME GAME
         match self.page {
-            0 => 1 + 9 + 1, // GRAPHICS: 7 editable + 2 status
-            1 => 1 + 3 + 1, // AUDIO: 2 editable + 1 status
-            2 => 1 + 6 + 1, // CONTROLS: 2 editable + 4 legend
-            _ => 1 + 4 + 1, // GENERAL: 2 editable + 1 VMU status + 1 reset
+            0 => 1 + 11 + 1, // GRAPHICS: 9 editable + 2 status
+            1 => 1 + 3 + 1,  // AUDIO: 2 editable + 1 status
+            2 => 1 + 6 + 1,  // CONTROLS: 2 editable + 4 legend
+            _ => 1 + 4 + 1,  // GENERAL: 2 editable + 1 VMU status + 1 reset
         }
     }
 
@@ -576,6 +606,14 @@ impl SettingsOverlay {
                 self.config.fullscreen = !self.config.fullscreen;
                 true
             }
+            (0, 7) => {
+                self.config.aniso_16x = !self.config.aniso_16x;
+                true
+            }
+            (0, 8) => {
+                self.config.fxaa = !self.config.fxaa;
+                true
+            }
             // AUDIO
             (1, 0) => {
                 let next = (self.config.master_volume as isize + delta * 10).clamp(0, 100) as u8;
@@ -653,6 +691,14 @@ impl SettingsOverlay {
                     format!(
                         "DISPLAY MODE: < {} >",
                         if self.config.fullscreen { "FULLSCREEN" } else { "WINDOWED" }
+                    ),
+                    format!(
+                        "ANISOTROPIC:  < {} >",
+                        if self.config.aniso_16x { "16X" } else { "OFF" }
+                    ),
+                    format!(
+                        "FXAA:         < {} >",
+                        if self.config.fxaa { "ON" } else { "OFF" }
                     ),
                     format!("GPU ADAPTER:  {}", adapter.to_ascii_uppercase()),
                     format!("DLSS RUNTIME: {dlss}"),
@@ -968,11 +1014,13 @@ mod tests {
         let orig = GameSettings {
             renderer: RendererMode::CpuSoftware,
             internal_scale: InternalScale::Uhd4K,
-            upscaler: UpscalerMode::NisSharpen,
+            upscaler: UpscalerMode::Lanczos3,
             sharpness: 80,
             aspect: AspectMode::Ratio16x9,
             vsync: false,
             fullscreen: true,
+            aniso_16x: false,
+            fxaa: true,
             master_volume: 50,
             mute: true,
             gamepad_enabled: false,

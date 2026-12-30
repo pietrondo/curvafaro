@@ -73,6 +73,7 @@ const D3D11_COMPARISON_ALWAYS: u32 = 8;
 
 const D3D11_FILTER_MIN_MAG_MIP_POINT: u32 = 0;
 const D3D11_FILTER_MIN_MAG_MIP_LINEAR: u32 = 0x15;
+const D3D11_FILTER_ANISOTROPIC: u32 = 0x55;
 const D3D11_TEXTURE_ADDRESS_WRAP: u32 = 1;
 const D3D11_TEXTURE_ADDRESS_CLAMP: u32 = 3;
 
@@ -327,7 +328,7 @@ struct UpscaleCb {
     inv_h: f32,
     mode: u32,
     sharpness: f32,
-    pad0: f32,
+    flags: u32,
     pad1: f32,
 }
 
@@ -587,7 +588,7 @@ cbuffer UpscaleCB : register(b0) {
     float inv_h;
     uint mode;
     float sharpness;
-    float pad0;
+    uint flags;
     float pad1;
 };
 
@@ -678,17 +679,131 @@ float4 sample_nis(float2 uv, float sharp) {
     return float4(clamp(c + detail * gain, mn * 0.9, min(mx * 1.1, 1.0)), 1.0);
 }
 
-float4 ps_upscale(FSOut i) : SV_Target {
-    if (mode == 0u || mode == 5u) {
-        return sample_fsr_rcas(i.uv, sharpness);
-    } else if (mode == 1u) {
-        return sample_nis(i.uv, sharpness);
-    } else if (mode == 2u) {
-        return sample_bicubic(i.uv);
-    } else if (mode == 4u) {
-        return float4(src_tex.Sample(pt_samp, i.uv).rgb, 1.0);
+float lanczos_weight(float x) {
+    float ax = abs(x);
+    if (ax < 1e-4) return 1.0;
+    if (ax >= 3.0) return 0.0;
+    float pix = 3.14159265 * ax;
+    return (sin(pix) / pix) * (sin(pix / 3.0) / (pix / 3.0));
+}
+
+float4 sample_lanczos3(float2 uv) {
+    float2 coord = uv * float2(tex_w, tex_h) - 0.5;
+    float2 f = frac(coord);
+    float2 base = (floor(coord) + 0.5) * float2(inv_w, inv_h);
+    float3 sum = 0.0;
+    float3 mn = 1.0;
+    float3 mx = 0.0;
+    float wsum = 0.0;
+    [unroll]
+    for (int y = -2; y <= 3; y++) {
+        float wy = lanczos_weight(float(y) - f.y);
+        [unroll]
+        for (int x = -2; x <= 3; x++) {
+            float wx = lanczos_weight(float(x) - f.x);
+            float w = wx * wy;
+            float2 p = saturate(base + float2(x * inv_w, y * inv_h));
+            float3 s = src_tex.Sample(pt_samp, p).rgb;
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+                mn = min(mn, s);
+                mx = max(mx, s);
+            }
+            sum += s * w;
+            wsum += w;
+        }
     }
-    return float4(src_tex.Sample(lin_samp, i.uv).rgb, 1.0);
+    float3 out_c = sum / max(wsum, 1e-5);
+    return float4(clamp(out_c, mn, mx), 1.0);
+}
+
+// Edge-aware diagonal smoothing inspired by xBRZ / Eagle for crisp UI and low-res textures.
+float4 sample_xbrz(float2 uv) {
+    float3 c  = src_tex.Sample(pt_samp, uv).rgb;
+    float3 n  = src_tex.Sample(pt_samp, saturate(uv + float2(0.0, -inv_h))).rgb;
+    float3 s  = src_tex.Sample(pt_samp, saturate(uv + float2(0.0,  inv_h))).rgb;
+    float3 w  = src_tex.Sample(pt_samp, saturate(uv + float2(-inv_w, 0.0))).rgb;
+    float3 e  = src_tex.Sample(pt_samp, saturate(uv + float2( inv_w, 0.0))).rgb;
+    float3 nw = src_tex.Sample(pt_samp, saturate(uv + float2(-inv_w, -inv_h))).rgb;
+    float3 ne = src_tex.Sample(pt_samp, saturate(uv + float2( inv_w, -inv_h))).rgb;
+    float3 sw = src_tex.Sample(pt_samp, saturate(uv + float2(-inv_w,  inv_h))).rgb;
+    float3 se = src_tex.Sample(pt_samp, saturate(uv + float2( inv_w,  inv_h))).rgb;
+
+    float ln = luma(n); float ls = luma(s); float lw = luma(w); float le = luma(e);
+    float d1 = abs(ln - lw) + abs(ls - le) + abs(luma(nw) - luma(se)) * 0.5;
+    float d2 = abs(ln - le) + abs(ls - lw) + abs(luma(ne) - luma(sw)) * 0.5;
+    float3 diag1 = (nw + se) * 0.5;
+    float3 diag2 = (ne + sw) * 0.5;
+    float3 lin = src_tex.Sample(lin_samp, uv).rgb;
+    float k = saturate(abs(d1 - d2) * 3.0);
+    float3 edge_mix = (d1 < d2) ? lerp(c, diag1, 0.35 * k) : lerp(c, diag2, 0.35 * k);
+    return float4(saturate(lerp(lin, edge_mix, 0.65)), 1.0);
+}
+
+// Soft CRT scanline + subtle shadow-mask triad + gentle vignette.
+float4 sample_crt(float2 uv, float sharp) {
+    float3 c = sample_fsr_rcas(uv, sharp).rgb;
+    float scan = sin(uv.y * tex_h * 3.14159265 * 2.0);
+    float scan_mul = lerp(1.0, 0.84 + 0.16 * (0.5 + 0.5 * scan), 0.75);
+    float triad = fmod(floor(uv.x * tex_w * 3.0), 3.0);
+    float3 mask = (triad < 1.0) ? float3(1.04, 0.96, 0.96)
+                : (triad < 2.0) ? float3(0.96, 1.04, 0.96)
+                                : float3(0.96, 0.96, 1.04);
+    float2 centered = uv * 2.0 - 1.0;
+    float vig = 1.0 - dot(centered, centered) * 0.08;
+    return float4(saturate(c * scan_mul * mask * vig), 1.0);
+}
+
+// Compact single-pass FXAA luma-gradient edge antialiasing.
+float3 apply_fxaa(float2 uv, float3 c) {
+    float3 nw = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w, -inv_h))).rgb;
+    float3 ne = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w, -inv_h))).rgb;
+    float3 sw = src_tex.Sample(lin_samp, saturate(uv + float2(-inv_w,  inv_h))).rgb;
+    float3 se = src_tex.Sample(lin_samp, saturate(uv + float2( inv_w,  inv_h))).rgb;
+    float lm = luma(c);
+    float lnw = luma(nw); float lne = luma(ne); float lsw = luma(sw); float lse = luma(se);
+    float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
+    float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+    float2 dir;
+    dir.x = -((lnw + lne) - (lsw + lse));
+    dir.y =  ((lnw + lsw) - (lne + lse));
+    float dir_reduce = max((lnw + lne + lsw + lse) * (0.25 * 0.125), 1.0 / 128.0);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + dir_reduce);
+    dir = clamp(dir * rcp, float2(-8.0, -8.0), float2(8.0, 8.0)) * float2(inv_w, inv_h);
+    float3 rgb_a = 0.5 * (
+        src_tex.Sample(lin_samp, saturate(uv + dir * (1.0 / 3.0 - 0.5))).rgb +
+        src_tex.Sample(lin_samp, saturate(uv + dir * (2.0 / 3.0 - 0.5))).rgb
+    );
+    float3 rgb_b = rgb_a * 0.5 + 0.25 * (
+        src_tex.Sample(lin_samp, saturate(uv + dir * -0.5)).rgb +
+        src_tex.Sample(lin_samp, saturate(uv + dir *  0.5)).rgb
+    );
+    float lb = luma(rgb_b);
+    return (lb < lmin || lb > lmax) ? rgb_a : rgb_b;
+}
+
+float4 ps_upscale(FSOut i) : SV_Target {
+    float4 out_c;
+    if (mode == 0u || mode == 5u) {
+        out_c = sample_fsr_rcas(i.uv, sharpness);
+    } else if (mode == 1u) {
+        out_c = sample_nis(i.uv, sharpness);
+    } else if (mode == 2u) {
+        out_c = sample_bicubic(i.uv);
+    } else if (mode == 4u) {
+        out_c = float4(src_tex.Sample(pt_samp, i.uv).rgb, 1.0);
+    } else if (mode == 6u) {
+        out_c = sample_lanczos3(i.uv);
+    } else if (mode == 7u) {
+        out_c = sample_crt(i.uv, sharpness);
+    } else if (mode == 8u) {
+        out_c = sample_xbrz(i.uv);
+    } else {
+        out_c = float4(src_tex.Sample(lin_samp, i.uv).rgb, 1.0);
+    }
+    if ((flags & 1u) != 0u) {
+        out_c.rgb = apply_fxaa(i.uv, out_c.rgb);
+    }
+    return float4(saturate(out_c.rgb), 1.0);
 }
 
 float4 ps_overlay(FSOut i) : SV_Target {
@@ -850,6 +965,7 @@ pub struct GpuRenderer {
     rs_state: ComPtr,
     samp_linear: ComPtr,
     samp_point: ComPtr,
+    samp_aniso: ComPtr,
     blend_opaque: ComPtr,
     blend_overlay: ComPtr,
     blend_cache: HashMap<(u32, u32), ComPtr>,
@@ -876,6 +992,7 @@ impl Drop for GpuRenderer {
             com_release(self.depth_off);
             com_release(self.blend_overlay);
             com_release(self.blend_opaque);
+            com_release(self.samp_aniso);
             com_release(self.samp_point);
             com_release(self.samp_linear);
             com_release(self.rs_state);
@@ -1217,8 +1334,9 @@ impl GpuRenderer {
         )?;
 
         let rs_state = Self::create_rasterizer_state(device)?;
-        let samp_linear = Self::create_sampler(device, D3D11_FILTER_MIN_MAG_MIP_LINEAR)?;
-        let samp_point = Self::create_sampler(device, D3D11_FILTER_MIN_MAG_MIP_POINT)?;
+        let samp_linear = Self::create_sampler(device, D3D11_FILTER_MIN_MAG_MIP_LINEAR, 1)?;
+        let samp_point = Self::create_sampler(device, D3D11_FILTER_MIN_MAG_MIP_POINT, 1)?;
+        let samp_aniso = Self::create_sampler(device, D3D11_FILTER_ANISOTROPIC, 16)?;
         let blend_opaque = Self::create_blend_state(device, false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO)?;
         let blend_overlay = Self::create_blend_state(
             device,
@@ -1266,6 +1384,7 @@ impl GpuRenderer {
             rs_state,
             samp_linear,
             samp_point,
+            samp_aniso,
             blend_opaque,
             blend_overlay,
             blend_cache: HashMap::new(),
@@ -1334,14 +1453,14 @@ impl GpuRenderer {
         Ok(out)
     }
 
-    fn create_sampler(device: ComPtr, filter: u32) -> Result<ComPtr, String> {
+    fn create_sampler(device: ComPtr, filter: u32, max_anisotropy: u32) -> Result<ComPtr, String> {
         let desc = D3D11SamplerDesc {
             filter,
             address_u: D3D11_TEXTURE_ADDRESS_CLAMP,
             address_v: D3D11_TEXTURE_ADDRESS_CLAMP,
             address_w: D3D11_TEXTURE_ADDRESS_CLAMP,
             mip_lod_bias: 0.0,
-            max_anisotropy: 1,
+            max_anisotropy,
             comparison_func: D3D11_COMPARISON_NEVER,
             border_color: [0.0; 4],
             min_lod: 0.0,
@@ -1858,7 +1977,7 @@ impl GpuRenderer {
         d
     }
 
-    fn render_3d_scene_to_internal(&mut self, scene: &TaScene) -> Result<(), String> {
+    fn render_3d_scene_to_internal(&mut self, scene: &TaScene, aniso_16x: bool) -> Result<(), String> {
         self.upload_scene_textures(scene);
         self.ensure_vertex_buffer(&scene.vertices)?;
 
@@ -1981,7 +2100,13 @@ impl GpuRenderer {
                 ps_set_srv(self.ctx, 0, 1, &tex_srv);
 
                 let filter = (batch.tsp >> 13) & 3;
-                let samp = if filter == 0 { self.samp_point } else { self.samp_linear };
+                let samp = if filter == 0 {
+                    self.samp_point
+                } else if aniso_16x {
+                    self.samp_aniso
+                } else {
+                    self.samp_linear
+                };
                 ps_set_samp(self.ctx, 0, 1, &samp);
 
                 let mut flags = 0u32;
@@ -2104,7 +2229,7 @@ impl GpuRenderer {
                 inv_h: 1.0 / src_h.max(1) as f32,
                 mode: cfg.upscaler as u32,
                 sharpness: cfg.sharpness.clamp(0.0, 1.0),
-                pad0: 0.0,
+                flags: u32::from(cfg.fxaa),
                 pad1: 0.0,
             };
             self.write_cb(self.cb_upscale, &cb);
@@ -2189,7 +2314,7 @@ impl GpuBackend for GpuRenderer {
         let resized = iw != self.internal_w || ih != self.internal_h;
         self.ensure_internal_targets(iw, ih)?;
         if scene.scene_id != self.last_scene_id || resized {
-            self.render_3d_scene_to_internal(scene)?;
+            self.render_3d_scene_to_internal(scene, cfg.aniso_16x)?;
             self.last_scene_id = scene.scene_id;
         }
         self.run_upscale_and_overlay(
@@ -2279,7 +2404,7 @@ mod tests {
             stats: RenderStats { polys: 1, tris: 1, ..Default::default() },
         };
         gpu.ensure_internal_targets(1280, 960).unwrap();
-        gpu.render_3d_scene_to_internal(&scene).unwrap();
+        gpu.render_3d_scene_to_internal(&scene, true).unwrap();
 
         // Create an offscreen output texture + RTV + staging texture to read back FSR/RCAS output.
         unsafe {
@@ -2328,7 +2453,22 @@ mod tests {
                 sharpness: 0.7,
                 aspect: AspectMode::Ratio4x3,
                 vsync: false,
+                aniso_16x: true,
+                fxaa: false,
             };
+            gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &cfg, None)
+                .unwrap();
+            // Smoke-test the v0.2.7 upscalers and FXAA pass on the real D3D11 device.
+            for (upscaler, fxaa) in [
+                (UpscalerMode::Lanczos3, false),
+                (UpscalerMode::CrtScanline, false),
+                (UpscalerMode::Xbrz, false),
+                (UpscalerMode::FsrRcas, true),
+            ] {
+                let test_cfg = PresentConfig { upscaler, fxaa, ..cfg };
+                gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &test_cfg, None)
+                    .unwrap();
+            }
             gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &cfg, None)
                 .unwrap();
 
@@ -2453,13 +2593,13 @@ mod tests {
 
         // Frame 1: solid red at key 0x1E0C_5B00_0000_003E
         let scene1 = make_scene(1, [255, 0, 0, 255]);
-        gpu.render_3d_scene_to_internal(&scene1).unwrap();
+        gpu.render_3d_scene_to_internal(&scene1, true).unwrap();
         let c1 = read_center(&gpu);
         assert!(c1[0] > 240 && c1[1] < 15 && c1[2] < 15, "frame 1 expected red, got {c1:?}");
 
         // Frame 2: guest overwrites VRAM at the SAME tex_key with solid blue (Sofdec FMV / dynamic UI).
         let scene2 = make_scene(2, [0, 0, 255, 255]);
-        gpu.render_3d_scene_to_internal(&scene2).unwrap();
+        gpu.render_3d_scene_to_internal(&scene2, true).unwrap();
         let c2 = read_center(&gpu);
         assert!(c2[0] < 15 && c2[1] < 15 && c2[2] > 240, "frame 2 expected updated blue, got {c2:?}");
     }

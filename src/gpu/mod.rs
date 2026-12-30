@@ -22,6 +22,9 @@ pub enum UpscalerMode {
     Bilinear = 3,
     Nearest = 4,
     DlssAuto = 5,
+    Lanczos3 = 6,
+    CrtScanline = 7,
+    Xbrz = 8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +68,8 @@ pub struct PresentConfig {
     pub sharpness: f32,
     pub aspect: AspectMode,
     pub vsync: bool,
+    pub aniso_16x: bool,
+    pub fxaa: bool,
 }
 
 impl Default for PresentConfig {
@@ -76,6 +81,8 @@ impl Default for PresentConfig {
             sharpness: 0.6,
             aspect: AspectMode::Ratio4x3,
             vsync: true,
+            aniso_16x: true,
+            fxaa: false,
         }
     }
 }

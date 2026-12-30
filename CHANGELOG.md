@@ -5,6 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-30
+
+**ESC pause modal and D3D11 GPU rendering upgrades: Anisotropic 16x, Lanczos3, xBRZ-style edge smoothing, CRT scanline/shadow-mask, and FXAA post-process.**
+
+### Added (2026-12-30)
+- **ESC pause modal (`src/settings.rs`, `src/main.rs`)**: pressing `ESC` now opens a centered pause overlay (`RESUME GAME`, `SETTINGS (F9)`, `QUIT GAME`) instead of exiting immediately; pressing `ESC` again resumes, `F9` opens full settings, and `QUIT GAME` exits cleanly.
+- **Anisotropic 16x filtering (`src/gpu/d3d11.rs`, `src/settings.rs`)**: adds a hardware `D3D11_FILTER_ANISOTROPIC` (`max_anisotropy = 16`) sampler for filtered 3D scene textures (default `ON`, toggleable in `F9 -> GRAPHICS` and persisted in `game-settings.toml`, env `SEGAGT_ANISO_16X`).
+- **New GPU upscaling / filter shaders (`src/gpu/mod.rs`, `src/gpu/d3d11.rs`, `src/settings.rs`)**:
+  - `LANCZOS3` (6×6 separable windowed-sinc with ringing clamp),
+  - `XBRZ SMOOTH` (luminance-weighted diagonal edge-aware smoothing),
+  - `CRT SCANLINE` (horizontal scanlines + subtle RGB shadow-mask triad + gentle vignette),
+  - `FXAA` post-process pass (default `OFF`, toggleable in `F9 -> GRAPHICS`, env `SEGAGT_FXAA`).
+- **Tests**: extended `d3d11_gpu_compiles_shaders_renders_3d_scene_and_upscales_fsr` to compile and execute `Lanczos3`, `CrtScanline`, `Xbrz`, `FXAA`, and `aniso_16x` on the real D3D11 GPU, plus unit tests for the ESC pause modal and settings round-trip.
+
+### Still Queued (`v0.2.8` / `v0.3.0`)
+- Hardware MSAA multisampled render target + resolve, GPU YUV422 video decoding path, NVIDIA Streamline/DLSS SDK integration (`slInit`/`slEvaluate`/`nvngx`), and Linux Vulkan/`wgpu` backend.
+
 ## [0.2.6] - 2026-12-30
 
 **Large-stack-frame AOT prologue discovery (`0x8c0a9344` in Driver's Test / License selection) and expanded end-to-end menu/track verification.**
