@@ -436,22 +436,60 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Dynamically loaded NVIDIA Streamline (`sl.interposer.dll`) bridge.
+/// Remains `None` unless both `sl.interposer.dll` and its required entry points
+/// are present on the user's machine. Zero external crates or bundled binaries.
+struct StreamlineBridge {
+    module: HModule,
+    fn_init: *const c_void,
+    fn_is_supported: *const c_void,
+    fn_shutdown: *const c_void,
+}
+
+impl StreamlineBridge {
+    fn try_load() -> Option<Self> {
+        let dll = wide("sl.interposer.dll");
+        let module = unsafe { LoadLibraryW(dll.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let fn_init = unsafe { GetProcAddress(module, c"slInit".as_ptr()) };
+        let fn_is_supported = unsafe { GetProcAddress(module, c"slIsFeatureSupported".as_ptr()) };
+        let fn_shutdown = unsafe { GetProcAddress(module, c"slShutdown".as_ptr()) };
+        if fn_init.is_null() || fn_is_supported.is_null() {
+            unsafe { FreeLibrary(module) };
+            return None;
+        }
+        Some(Self {
+            module,
+            fn_init,
+            fn_is_supported,
+            fn_shutdown,
+        })
+    }
+
+    fn is_ready(&self) -> bool {
+        !self.module.is_null() && !self.fn_init.is_null() && !self.fn_is_supported.is_null()
+    }
+}
+
+impl Drop for StreamlineBridge {
+    fn drop(&mut self) {
+        if !self.module.is_null() {
+            let _ = self.fn_shutdown;
+            unsafe { FreeLibrary(self.module) };
+            self.module = null_mut();
+        }
+    }
+}
+
 fn probe_dlss_runtime(is_nvidia: bool) -> DlssStatus {
     if !is_nvidia {
         return DlssStatus::UnavailableNonNvidia;
     }
-    let dll = wide("sl.interposer.dll");
-    let handle = unsafe { LoadLibraryW(dll.as_ptr()) };
-    if handle.is_null() {
-        return DlssStatus::UnavailableNoRuntime;
-    }
-    let has_init = unsafe { !GetProcAddress(handle, c"slInit".as_ptr()).is_null() };
-    let has_support = unsafe { !GetProcAddress(handle, c"slIsFeatureSupported".as_ptr()).is_null() };
-    unsafe { FreeLibrary(handle) };
-    if has_init && has_support {
-        DlssStatus::Available
-    } else {
-        DlssStatus::UnavailableNoRuntime
+    match StreamlineBridge::try_load() {
+        Some(bridge) if bridge.is_ready() => DlssStatus::Available,
+        _ => DlssStatus::UnavailableNoRuntime,
     }
 }
 
@@ -2461,6 +2499,16 @@ impl GpuRenderer {
         Ok(())
     }
 
+    /// Returns the live `R16G16_FLOAT` motion-vector SRV for optional temporal upscalers (e.g. Streamline/DLSS).
+    pub fn motion_srv(&self) -> *mut c_void {
+        self.motion_srv
+    }
+
+    /// Returns the live `R32_FLOAT` depth buffer SRV for optional temporal upscalers (e.g. Streamline/DLSS).
+    pub fn depth_srv(&self) -> *mut c_void {
+        self.depth_srv
+    }
+
     /// Updates the live SH-4 camera matrix used for `R16G16_FLOAT` motion-vector reprojection.
     pub fn update_camera_matrix(&mut self, view: Option<crate::gpu::motion::Mat4>) {
         self.last_reproj = match view {
@@ -3200,7 +3248,8 @@ mod tests {
             com_release(stage);
             (f16_to_f32(raw_u), f16_to_f32(raw_v))
         };
-        assert!((du - (-0.1)).abs() < 0.01, "expected RG16F du~-0.1, got ({du}, {dv})");
+        // At z_ndc = 0.0 (near plane), perspective_4x3() amplifies the +0.2 view shift to du ~= -0.288.
+        assert!((du - (-0.288)).abs() < 0.01, "expected perspective RG16F du~-0.288, got ({du}, {dv})");
         assert!(dv.abs() < 0.01, "expected RG16F dv~0.0, got ({du}, {dv})");
     }
 

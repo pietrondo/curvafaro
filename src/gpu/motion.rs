@@ -142,6 +142,29 @@ pub struct CameraMotionTracker {
     cut_threshold: f32,
 }
 
+/// Builds a column-major right-handed perspective projection matrix for D3D `[0, 1]` depth.
+pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (fov_y_rad * 0.5).tan();
+    let nf = 1.0 / (near - far);
+    [
+        f / aspect.max(1e-4), 0.0, 0.0, 0.0, // col 0
+        0.0, f, 0.0, 0.0, // col 1
+        0.0, 0.0, far * nf, -1.0, // col 2
+        0.0, 0.0, far * near * nf, 0.0, // col 3
+    ]
+}
+
+/// Default Dreamcast 4:3 perspective projection (`55°` vertical FOV).
+pub fn perspective_4x3() -> Mat4 {
+    perspective(55.0f32.to_radians(), 4.0 / 3.0, 0.5, 1000.0)
+}
+
+/// True when `m` is a pure rigid/affine view matrix (row 3 is `[0, 0, 0, 1]`).
+pub fn is_affine_view_matrix(m: &Mat4) -> bool {
+    m[3].abs() < 1e-4 && m[7].abs() < 1e-4 && m[11].abs() < 1e-4 && (m[15] - 1.0).abs() < 1e-3
+}
+
+/// Pushes the camera matrix for the current frame.
 impl CameraMotionTracker {
     pub fn new() -> Self {
         Self {
@@ -156,26 +179,32 @@ impl CameraMotionTracker {
         self.curr_vp = None;
     }
 
-    /// Pushes the camera VP matrix for the current frame.
-    /// Returns the reprojection matrix `prev_vp * inv(curr_vp)` when history is valid
-    /// and the frame is not a hard camera cut.
+    /// Pushes the camera VP (or affine view) matrix for the current frame.
+    /// Pure affine SH-4 `XMTRX` view matrices (like Sega GT's) are automatically
+    /// promoted to `proj_4x3 * view` so depth reprojection is perspective-accurate.
+    /// Returns `prev_vp * inv(curr_vp)` when history is valid and not a camera cut.
     pub fn update(&mut self, curr: Mat4) -> Option<Mat4> {
         if !is_valid_camera_matrix(&curr) {
             self.reset();
             return None;
         }
-        let prev = self.curr_vp.replace(curr);
+        let curr_vp = if is_affine_view_matrix(&curr) {
+            mat4_mul(&perspective_4x3(), &curr)
+        } else {
+            curr
+        };
+        let prev = self.curr_vp.replace(curr_vp);
         self.prev_vp = prev;
         let prev = prev?;
         let max_delta = prev
             .iter()
-            .zip(curr.iter())
+            .zip(curr_vp.iter())
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         if max_delta > self.cut_threshold {
             return None;
         }
-        let inv_curr = mat4_inverse(&curr)?;
+        let inv_curr = mat4_inverse(&curr_vp)?;
         Some(mat4_mul(&prev, &inv_curr))
     }
 
@@ -268,12 +297,13 @@ mod tests {
         let mut tracker = CameraMotionTracker::new();
         assert!(tracker.update(translate(0.0, 0.0, 0.0)).is_none());
 
-        // Camera shifts right by +0.2 in NDC (+0.1 in UV).
+        // Camera shifts right by +0.2 in view space; promoted through perspective_4x3()
+        // (focal_x = 1/tan(27.5deg) / (4/3) ~= 1.44146), at z_ndc = 0.5 UV shifts by ~ -0.14415.
         let reproj = tracker
             .update(translate(0.2, 0.0, 0.0))
             .expect("second frame must yield reprojection matrix");
         let mv = CameraMotionTracker::reproject_uv(&reproj, [0.5, 0.5], 0.5);
-        assert!((mv[0] - (-0.1)).abs() < 1e-5, "expected du=-0.1, got {mv:?}");
+        assert!((mv[0] - (-0.144_145_7)).abs() < 1e-4, "expected perspective du~-0.1441, got {mv:?}");
         assert!(mv[1].abs() < 1e-5, "expected dv=0.0, got {mv:?}");
     }
 
@@ -290,5 +320,31 @@ mod tests {
         let xf = IDENTITY.map(f32::to_bits);
         assert!(extract_sh4_xmtrx(&fr, &xf, 0).is_some());
         assert!(extract_sh4_xmtrx(&fr, &xf, FPSCR_FR).is_none());
+    }
+
+    #[test]
+    fn real_sega_gt_affine_xmtrx_promotes_to_perspective_vp() {
+        // Real camera frames captured from Sega GT PAL (scene=1645 & scene=1646).
+        let v1: Mat4 = [
+            0.038, 0.063, -0.997, 0.0,
+            0.000, -0.998, -0.064, 0.0,
+            -0.999, 0.002, -0.038, 0.0,
+            0.000, 16.755, 1.067, 1.0,
+        ];
+        let v2: Mat4 = [
+            0.055, 0.063, -0.996, 0.0,
+            0.000, -0.998, -0.064, 0.0,
+            -0.998, 0.004, -0.055, 0.0,
+            0.000, 16.758, 1.067, 1.0,
+        ];
+        assert!(is_affine_view_matrix(&v1));
+        assert!(is_valid_camera_matrix(&perspective_4x3()));
+
+        let mut tracker = CameraMotionTracker::new();
+        assert!(tracker.update(v1).is_none());
+        let reproj = tracker.update(v2).expect("must produce perspective reprojection");
+        let mv = CameraMotionTracker::reproject_uv(&reproj, [0.5, 0.5], 0.5);
+        assert!(mv[0].is_finite() && mv[1].is_finite());
+        assert!(mv[0].abs() + mv[1].abs() > 1e-4, "expected non-zero motion vector, got {mv:?}");
     }
 }
