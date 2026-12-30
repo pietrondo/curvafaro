@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-30
+
+**Unblocks Championship → Race → Official Race and My Garage → Memory Card → Save (`0x8c099184` guard + `0x8c09b970`/`0x8c09b97c` leaf SP-disp prologue discovery).**
+
+### Fixed (2026-12-30)
+- **Leaf SP-disp AOT discovery (`src/sh4/discover.rs`)**: `scan_seeds` now discovers `add #-N,r15; mov.l rN,@(disp,r15)` (`0x1F__`) leaf functions right after `rts; nop` or a 4-byte aligned P1 literal pool word (fixing Official Race stops `0x8c09b970` and `0x8c09b97c`).
+- **Temporary `0x8c099184` black-screen guard (`src/game.rs`)**: when `0x8c099184` reads an invalid table count (`> 0x10000`, caused by CRI Sofdec reusing `0x8c80ed60` for its FMV Y-plane after boot), clears `count` to `0` so both **Championship → Race → Official Race** and **My Garage → Memory Card → Save** exit the 825M-iteration black-screen loop and continue normally (Memory Card Save reaches the `YES / NO` dialog cleanly).
+
 ## [0.2.3] - 2026-12-30
 
 **Leaf SP-store AOT prologue discovery (`0x8c09978c` in Championship → Car Select) and updated README clarifying that `Play` launches the native game directly.**

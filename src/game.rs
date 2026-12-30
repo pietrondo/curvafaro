@@ -580,6 +580,20 @@ impl Game {
             }
             let before = self.watch.map(|a| self.cpu.mem.read32(a));
             let steps_before = self.cpu.steps;
+            // WORKAROUND (Sega GT PAL EU 1.000): `0x8c042c7c` initializes
+            // `*0x8c5533b8 = 0x8c80ed60` (all zeros) at boot, then CRI Sofdec
+            // (`0x8c1e6df4`) reuses `0x8c80ed60` for the intro FMV Y-plane.
+            // Without re-clearing it, `0x8c099184` reads pixel bytes (e.g.
+            // `0x31313132` = 825M iterations) and freezes both Official Race
+            // and My Garage -> Memory Card -> Save on a black screen.
+            if pc == 0x8c09_9184 {
+                let base = self.cpu.mem.read32(0x8c55_33b8);
+                if matches!(base, 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF)
+                    && self.cpu.mem.read32(base.wrapping_add(4)) > 0x1_0000
+                {
+                    self.cpu.mem.write32(base.wrapping_add(4), 0);
+                }
+            }
             self.recent.push(pc);
             match if native { self.cpu.aot_block(pc) } else { None } {
                 Some((f, entry)) => {
@@ -770,6 +784,20 @@ impl Game {
             };
 
             let steps_before = self.cpu.steps;
+            // WORKAROUND (Sega GT PAL EU 1.000): `0x8c042c7c` initializes
+            // `*0x8c5533b8 = 0x8c80ed60` (all zeros) at boot, then CRI Sofdec
+            // (`0x8c1e6df4`) reuses `0x8c80ed60` for the intro FMV Y-plane.
+            // Without re-clearing it, `0x8c099184` reads pixel bytes (e.g.
+            // `0x31313132` = 825M iterations) and freezes both Official Race
+            // and My Garage -> Memory Card -> Save on a black screen.
+            if pc == 0x8c09_9184 {
+                let base = self.cpu.mem.read32(0x8c55_33b8);
+                if matches!(base, 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF)
+                    && self.cpu.mem.read32(base.wrapping_add(4)) > 0x1_0000
+                {
+                    self.cpu.mem.write32(base.wrapping_add(4), 0);
+                }
+            }
             self.recent.push(pc);
             self.cpu.pc = entry;
             self.cpu.mem.pc = entry;

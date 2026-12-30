@@ -557,16 +557,18 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
                     seeds.insert(addr);
                 }
                 // Leaf functions without `sts.l pr`: `add #-N,r15` followed by
-                // `mov r15,rN` (`0x6_F3`) or `mov.l rN,@r15` (`0x2F_2`) right
-                // after `rts; nop` or a P1 literal pool word (e.g. `0x8c0a89a0`,
-                // `0x8c0a89ba`, `0x8c09978c`).
+                // `mov r15,rN` (`0x6_F3`), `mov.l rN,@r15` (`0x2F_2`), or
+                // `mov.l rN,@(disp,r15)` (`0x1F__`) right after `rts; nop` or
+                // a P1 literal pool word (e.g. `0x8c0a89a0`, `0x8c0a89ba`,
+                // `0x8c09978c`, `0x8c09b970`, `0x8c09b97c`).
                 let after_rts = off >= 4 && word(off - 4) == Some(0x000B);
                 let after_literal = off % 4 == 0
                     && off >= 2
                     && word(off - 2).is_some_and(|p| (p & 0xFF00) == 0x8C00);
                 let mov_from_sp = (next & 0xF0FF) == 0x60F3;
                 let mov_to_sp = (next & 0xFF0F) == 0x2F02;
-                if is_sp_alloc(w) && (mov_from_sp || mov_to_sp) && (after_rts || after_literal) {
+                let mov_to_sp_disp = (next & 0xFF00) == 0x1F00;
+                if is_sp_alloc(w) && (mov_from_sp || mov_to_sp || mov_to_sp_disp) && (after_rts || after_literal) {
                     seeds.insert(addr);
                 }
             }
@@ -1357,5 +1359,17 @@ mod tests {
             0x7F04, 0x000B, 0x0009,
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_leaf_sp_disp_store_like_0x8c09b970() {
+        let data = image(&[
+            0xFB92, 0x8C0B, // literal pool word 0x8c0bfb92
+            0x7FF8, 0x1F41, // add #-8,r15; mov.l r4,@(4,r15)
+            0x2F52, 0x7F08, 0x000B, 0x0009,
+            0x7FF8, 0x1F41, // immediately after rts; nop (like 0x8c09b97c)
+            0x2F52, 0x7F08, 0x000B, 0x0009,
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 16]);
     }
 }
