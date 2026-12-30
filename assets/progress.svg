@@ -4,7 +4,7 @@
   <rect x="1" y="1" width="898" height="418" rx="20" fill="#111e27" stroke="#355363" stroke-width="2"/>
   <g font-family="system-ui, Segoe UI, sans-serif">
     <text x="32" y="40" fill="#83e4e6" font-size="14" font-weight="700" letter-spacing="2">DREAMCAST PAL / NATIVE x86-64 AOT / D3D11 + AICA</text>
-    <text x="868" y="40" fill="#cad2d5" font-size="14" text-anchor="end">v0.2.1 · 2026-12-30</text>
+    <text x="868" y="40" fill="#cad2d5" font-size="14" text-anchor="end">v0.2.2 · 2026-12-30</text>
     <text x="32" y="88" fill="#fffdf8" font-size="38" font-weight="750">Curvafaro</text>
     <rect x="32" y="110" width="272" height="93" rx="10" fill="none" stroke="#355363"/>
     <text x="49" y="150" fill="#83e4e6" font-size="32" font-weight="750">8.815</text>
@@ -15,8 +15,8 @@
     <rect x="596" y="110" width="272" height="93" rx="10" fill="none" stroke="#355363"/>
     <text x="613" y="150" fill="#62d98a" font-size="32" font-weight="750">32 ch</text>
     <text x="613" y="179" fill="#e1e5e7" font-size="16">Audio AICA 44.1 kHz (137k frame)</text>
-    <text x="32" y="243" fill="#fffdf8" font-size="22" font-weight="650">Single Race giocabile con controlli e audio AICA live su Windows!</text>
-    <text x="32" y="270" fill="#e1e5e7" font-size="17">GPU hardware Direct3D 11 (1x–4K, FSR/RCAS, NIS), audio waveOut, menu F9, XInput e VMU.</text>
+    <text x="32" y="243" fill="#fffdf8" font-size="22" font-weight="650">Single Race giocabile con controlli, X11 e audio AICA live (Win + Linux)!</text>
+    <text x="32" y="270" fill="#e1e5e7" font-size="17">Windows D3D11 + waveOut/XInput · Linux X11 + pacat/aplay · F9, VMU e toolchain portatile.</text>
     <path d="M32 290H868" stroke="#83e4e6" opacity=".28"/>
     <text x="32" y="316" fill="#83e4e6" font-size="13" font-weight="700" letter-spacing="1.4">PROSSIMI TRAGUARDI</text>
     <text x="32" y="341" fill="#e1e5e7" font-size="16">v0.2.5: Anisotropico 16x, MSAA, FXAA, Lanczos3, CRT/xBRZ e YUV422 su GPU.</text>

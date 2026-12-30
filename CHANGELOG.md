@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-30
+
+**Zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and live Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback).**
+
+### Added (2026-12-30)
+- **Linux audio output (`src/audio.rs`)**: streams 44.1 kHz stereo `s16le` PCM to `pacat` (PulseAudio/PipeWire) with automatic `aplay` (ALSA) fallback, adaptive linear stretch (`1.0x–1.5x`), wall-clock pacing (`120 ms` high-water), and live `F9` Master Volume / Mute. Zero extra crate or `-dev` library dependencies.
+- **Native Linux X11 window (`src/win_stub.rs`)**: runtime `dlopen("libX11.so.6")` window with `XCreateImage`/`XPutImage` framebuffer presentation (nearest scaling on resize), `WM_DELETE_WINDOW` close handling, `_NET_WM_STATE_FULLSCREEN` toggle, and full keyboard→Maple / `F9` bindings matching Windows. Automatically returns `None` when headless (`--screenshot`, `--self-test`, CI, or unset `DISPLAY`).
+
 ## [0.2.1] - 2026-12-30
 
 **Full AICA audio unlocked (`audible=0 -> 93,096` on FMV and `key_ons=2 -> 32, audible=137,182` through 3D `5.6B`) by fixing three ARMv4T decoder bugs, plus `0x8c02318c` AOT discovery (`8,815` translated functions).**

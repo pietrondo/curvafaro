@@ -68,7 +68,7 @@ controls (Single Race start to finish) and live 44.1 kHz AICA stereo audio via W
 | Persistent VMU saves (`{data}/saves/vmu_a1.bin`) | **works** | 128 KB Dreamcast VMU on Maple Port A slot 1 (formatted 200-free-block FAT, `GET_MEDIA_INFO`/`BLOCK_READ`/`BLOCK_WRITE`/`GET_LAST_ERROR`, atomic disk persistence) |
 | Controller (Maple bus) | **works (menus & race entry)** | Active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME` → `MODE SELECT` → `SINGLE RACE` → `EASY` → `206 XS` → `DEEP ROCK ROAD` → `QUALIFY / AT / GRIP` |
 | Desktop launcher & RecompLauncher SDK | **works** | All-in-one native `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`), schema-validated `recomplauncher.json` (`start.opens = "game"`), GitHub Actions Windows x64 + Linux x86-64 releases |
-| ARM7 / AICA & host audio | **works (`v0.2.1`, Windows)** | ARMv4T `STRH`/`LDRH`/scaled-register fixes wake up Sega GT's sound driver (`key_ons=2 -> 32`, `audible=93,096` at `1.9B` FMV, `137,182` at `5.6B`); 64-ch PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`) + zero-dep Windows WinMM `waveOut` (`src/audio.rs`) wired to `F9` Master Volume & Mute |
+| ARM7 / AICA & host audio | **works (`v0.2.2`, Windows + Linux)** | ARMv4T `STRH`/`LDRH`/scaled-register fixes wake up Sega GT's sound driver (`key_ons=2 -> 32`, `audible=93,096` at `1.9B` FMV, `137,182` at `5.6B`); 64-ch PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`) + zero-dep Windows WinMM `waveOut` and Linux `pacat`/`aplay` (`src/audio.rs`) wired to `F9` Master Volume & Mute |
 | Live driving past race intro camera | **works (`v0.2.1`)** | Race started and finished manually on strict native x86-64; both `0x8c0a89ba` and `0x8c02318c` translated (`8,815` functions), scripted `MODE SELECT -> down -> A` reaches `5.6B` (`polys=3118, tris=17467, bad=0`) |
 
 Windows x64 is the primary tested platform (native D3D11 window, XInput, portable GNU Rust toolchain). Linux x86-64 builds and runs all CLI/verification workflows.
@@ -80,6 +80,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | Target | Milestone | Beads | Scope |
 | --- | --- | --- | --- |
 | **`v0.1.7`** ✅ | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Shipped: 2-byte aligned prologue discovery, `MOV #imm` switch bounds, VRAM dirty-page texture cache, on-screen AOT stop report. `0x8c0a89ba` and `0x8c02318c` resolved in `v0.2.0`–`v0.2.1`. |
+| **`v0.2.2`** ✅ | **Linux Native X11 Window & Audio** | `pietr-uuew.14` | Shipped zero-dep Linux X11 window (`dlopen("libX11.so.6")`, keyboard→Maple, `F9`, fullscreen) and Linux `pacat`/`aplay` 44.1 kHz stereo audio with pacing & `F9` volume/mute. |
 | **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
 | **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
 | **`v0.3.0`** | **Native Linux Window (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Full windowed GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
@@ -189,7 +190,7 @@ and no game file is ever copied into the project.
 them. That is a developer step, not the player step. `--setup` is the player step and
 needs nothing installed.
 
-## RecompLauncher Easy Setup (`v0.2.1`)
+## RecompLauncher Easy Setup (`v0.2.2`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Scegli una delle due immagini Dreamcast europee verificate:
@@ -304,7 +305,7 @@ flow is adapted, not assumed.
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
 - Two European PAL 1.000 copies are verified (`.nrg` and `Sega GT (Europe)[DCP].cdi`); plain `.iso` is untested; `.chd`/`.gdi` are unsupported.
-- Host audio output (`waveOut`) and interactive GPU windowing are Windows-only today; Linux x86-64 runs CLI/verification workflows (native Linux window + audio planned for `v0.3.0`). Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
+- Windows uses Direct3D 11 + WinMM `waveOut` + XInput; Linux x86-64 uses the zero-dep runtime X11 window (`dlopen("libX11.so.6")`, CPU software present) and `pacat`/`aplay` audio (`v0.2.2`). Vulkan/wgpu GPU acceleration and gamepad polling on Linux remain planned for `v0.3.0`. Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
 - Clean-PC RecompLauncher QA across both Windows and Linux remains open on the release checklist above.
 
 ## Pubblicazione

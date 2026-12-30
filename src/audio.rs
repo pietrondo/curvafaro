@@ -262,18 +262,141 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    /// Silent stand-in until the Linux window exists.
-    pub struct Output;
+    use super::*;
+    use std::io::Write;
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// Bytes per second for 44.1 kHz stereo signed 16-bit PCM.
+    const BYTES_PER_SEC: f64 = (SAMPLE_RATE * 4) as f64;
+
+    /// Milliseconds ahead of wall-clock elapsed time for `bytes_written`.
+    pub(super) fn queued_ms_for(bytes_written: u64, elapsed: Duration) -> u32 {
+        let played = elapsed.as_secs_f64() * BYTES_PER_SEC;
+        let queued = (bytes_written as f64 - played).max(0.0);
+        (queued * 1000.0 / BYTES_PER_SEC) as u32
+    }
+
+    /// Zero-dependency Linux audio backend: pipes 44.1 kHz stereo `s16le` PCM
+    /// to `pacat` (PulseAudio/PipeWire) or falls back to `aplay` (ALSA).
+    pub struct Output {
+        child: Child,
+        stdin: ChildStdin,
+        bytes_written: u64,
+        started: Instant,
+        scratch: Vec<i16>,
+        raw_bytes: Vec<u8>,
+        stretch: f32,
+        broken: bool,
+    }
 
     impl Output {
         pub fn open() -> Option<Output> {
+            let candidates: [(&str, &[&str]); 2] = [
+                (
+                    "pacat",
+                    &[
+                        "--raw",
+                        "--format=s16le",
+                        "--rate=44100",
+                        "--channels=2",
+                        "--latency-msec=70",
+                    ],
+                ),
+                (
+                    "aplay",
+                    &[
+                        "-q",
+                        "-f",
+                        "S16_LE",
+                        "-r",
+                        "44100",
+                        "-c",
+                        "2",
+                        "-t",
+                        "raw",
+                        "--buffer-time=100000",
+                    ],
+                ),
+            ];
+            for (bin, args) in candidates {
+                if let Ok(mut child) = Command::new(bin)
+                    .args(args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    if let Some(stdin) = child.stdin.take() {
+                        eprintln!("audio: streaming 44.1 kHz stereo via {bin}");
+                        return Some(Output {
+                            child,
+                            stdin,
+                            bytes_written: 0,
+                            started: Instant::now(),
+                            scratch: Vec::with_capacity(8192),
+                            raw_bytes: Vec::with_capacity(16384),
+                            stretch: 1.0,
+                            broken: false,
+                        });
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
             None
         }
+
         pub fn queued_ms(&mut self) -> u32 {
-            0
+            queued_ms_for(self.bytes_written, self.started.elapsed())
         }
-        pub fn push(&mut self, _samples: &[i16], _gain: f32) {}
-        pub fn pace(&mut self, _max_ms: u64) {}
+
+        pub fn push(&mut self, samples: &[i16], gain: f32) {
+            if self.broken || samples.len() < 2 {
+                return;
+            }
+            let queued = self.queued_ms();
+            // Reset wall-clock anchor if we fell behind by more than 0.5s so
+            // silence/stalls don't cause a burst of catch-up audio.
+            if queued == 0 && self.started.elapsed().as_secs_f64() * BYTES_PER_SEC > self.bytes_written as f64 + BYTES_PER_SEC * 0.5 {
+                self.bytes_written = 0;
+                self.started = Instant::now();
+            }
+            let target = stretch_for(queued);
+            self.stretch += (target - self.stretch) * 0.2;
+            let mut scratch = std::mem::take(&mut self.scratch);
+            scratch.clear();
+            render_chunk(samples, self.stretch, gain, &mut scratch);
+            self.raw_bytes.clear();
+            self.raw_bytes.reserve(scratch.len() * 2);
+            for &s in &scratch {
+                self.raw_bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            if self.stdin.write_all(&self.raw_bytes).is_ok() {
+                self.bytes_written += self.raw_bytes.len() as u64;
+            } else {
+                self.broken = true;
+            }
+            self.scratch = scratch;
+        }
+
+        pub fn pace(&mut self, max_ms: u64) {
+            if self.broken {
+                return;
+            }
+            let start = Instant::now();
+            while self.queued_ms() > HIGH_WATER_MS && start.elapsed().as_millis() < max_ms as u128 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    impl Drop for Output {
+        fn drop(&mut self) {
+            let _ = self.stdin.flush();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
