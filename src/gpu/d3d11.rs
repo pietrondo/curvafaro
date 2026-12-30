@@ -329,7 +329,7 @@ struct UpscaleCb {
     mode: u32,
     sharpness: f32,
     flags: u32,
-    pad1: f32,
+    uv_scale_y: f32,
 }
 
 #[link(name = "kernel32")]
@@ -409,8 +409,13 @@ fn probe_dlss_runtime(is_nvidia: bool) -> DlssStatus {
     }
     let dll = wide("sl.interposer.dll");
     let handle = unsafe { LoadLibraryW(dll.as_ptr()) };
-    if !handle.is_null() {
-        unsafe { FreeLibrary(handle) };
+    if handle.is_null() {
+        return DlssStatus::UnavailableNoRuntime;
+    }
+    let has_init = unsafe { !GetProcAddress(handle, c"slInit".as_ptr()).is_null() };
+    let has_support = unsafe { !GetProcAddress(handle, c"slIsFeatureSupported".as_ptr()).is_null() };
+    unsafe { FreeLibrary(handle) };
+    if has_init && has_support {
         DlssStatus::Available
     } else {
         DlssStatus::UnavailableNoRuntime
@@ -589,7 +594,7 @@ cbuffer UpscaleCB : register(b0) {
     uint mode;
     float sharpness;
     uint flags;
-    float pad1;
+    float uv_scale_y;
 };
 
 struct FSOut {
@@ -782,26 +787,27 @@ float3 apply_fxaa(float2 uv, float3 c) {
 }
 
 float4 ps_upscale(FSOut i) : SV_Target {
+    float2 uv = float2(i.uv.x, (i.uv.y - 0.5) * uv_scale_y + 0.5);
     float4 out_c;
     if (mode == 0u || mode == 5u) {
-        out_c = sample_fsr_rcas(i.uv, sharpness);
+        out_c = sample_fsr_rcas(uv, sharpness);
     } else if (mode == 1u) {
-        out_c = sample_nis(i.uv, sharpness);
+        out_c = sample_nis(uv, sharpness);
     } else if (mode == 2u) {
-        out_c = sample_bicubic(i.uv);
+        out_c = sample_bicubic(uv);
     } else if (mode == 4u) {
-        out_c = float4(src_tex.Sample(pt_samp, i.uv).rgb, 1.0);
+        out_c = float4(src_tex.Sample(pt_samp, uv).rgb, 1.0);
     } else if (mode == 6u) {
-        out_c = sample_lanczos3(i.uv);
+        out_c = sample_lanczos3(uv);
     } else if (mode == 7u) {
-        out_c = sample_crt(i.uv, sharpness);
+        out_c = sample_crt(uv, sharpness);
     } else if (mode == 8u) {
-        out_c = sample_xbrz(i.uv);
+        out_c = sample_xbrz(uv);
     } else {
-        out_c = float4(src_tex.Sample(lin_samp, i.uv).rgb, 1.0);
+        out_c = float4(src_tex.Sample(lin_samp, uv).rgb, 1.0);
     }
     if ((flags & 1u) != 0u) {
-        out_c.rgb = apply_fxaa(i.uv, out_c.rgb);
+        out_c.rgb = apply_fxaa(uv, out_c.rgb);
     }
     return float4(saturate(out_c.rgb), 1.0);
 }
@@ -925,12 +931,17 @@ pub struct GpuRenderer {
     backbuffer_w: u32,
     backbuffer_h: u32,
 
-    // Offscreen internal-resolution 3D render target + D32 depth buffer
+    // Offscreen internal-resolution 3D render target + optional MSAA + D32 depth buffer
     scene_tex: ComPtr,
     scene_rtv: ComPtr,
     scene_srv: ComPtr,
+    scene_msaa_tex: ComPtr,
+    scene_msaa_rtv: ComPtr,
     depth_tex: ComPtr,
     depth_dsv: ComPtr,
+    depth_msaa_tex: ComPtr,
+    depth_msaa_dsv: ComPtr,
+    msaa_samples: u32,
     internal_w: u32,
     internal_h: u32,
 
@@ -1009,6 +1020,10 @@ impl Drop for GpuRenderer {
             com_release(self.ov_tex);
             com_release(self.fb_srv);
             com_release(self.fb_tex);
+            com_release(self.depth_msaa_dsv);
+            com_release(self.depth_msaa_tex);
+            com_release(self.scene_msaa_rtv);
+            com_release(self.scene_msaa_tex);
             com_release(self.depth_dsv);
             com_release(self.depth_tex);
             com_release(self.scene_srv);
@@ -1358,8 +1373,13 @@ impl GpuRenderer {
             scene_tex: null_mut(),
             scene_rtv: null_mut(),
             scene_srv: null_mut(),
+            scene_msaa_tex: null_mut(),
+            scene_msaa_rtv: null_mut(),
             depth_tex: null_mut(),
             depth_dsv: null_mut(),
+            depth_msaa_tex: null_mut(),
+            depth_msaa_dsv: null_mut(),
+            msaa_samples: 1,
             internal_w: 0,
             internal_h: 0,
             fb_tex: null_mut(),
@@ -1397,7 +1417,7 @@ impl GpuRenderer {
         if !renderer.swapchain.is_null() {
             renderer.rebuild_backbuffer_rtv()?;
         }
-        renderer.ensure_internal_targets(1280, 960)?;
+        renderer.ensure_internal_targets(1280, 960, 1)?;
         Ok(renderer)
     }
 
@@ -1599,23 +1619,71 @@ impl GpuRenderer {
         self.rebuild_backbuffer_rtv()
     }
 
-    fn ensure_internal_targets(&mut self, w: u32, h: u32) -> Result<(), String> {
+    unsafe fn query_msaa_quality(device: ComPtr, format: u32, count: u32) -> u32 {
+        if count <= 1 {
+            return 1;
+        }
+        // ID3D11Device::CheckMultisampleQualityLevels = vtable slot 30 (SDK d3d11.h).
+        let check_msaa: unsafe extern "system" fn(ComPtr, u32, u32, *mut u32) -> HResult =
+            std::mem::transmute(vtbl(device, 30));
+        let mut levels = 0u32;
+        if check_msaa(device, format, count, &mut levels) >= 0 {
+            levels
+        } else {
+            0
+        }
+    }
+
+    fn pick_supported_msaa(&self, requested: u32) -> u32 {
+        let req = match requested {
+            4.. => 4,
+            2 | 3 => 2,
+            _ => 1,
+        };
+        for &c in &[4u32, 2, 1] {
+            if c > req {
+                continue;
+            }
+            if c == 1 {
+                return 1;
+            }
+            unsafe {
+                let cq = Self::query_msaa_quality(self.device, DXGI_FORMAT_R8G8B8A8_UNORM, c);
+                let dq = Self::query_msaa_quality(self.device, DXGI_FORMAT_D32_FLOAT, c);
+                if cq > 0 && dq > 0 {
+                    return c;
+                }
+            }
+        }
+        1
+    }
+
+    fn ensure_internal_targets(&mut self, w: u32, h: u32, requested_msaa: u32) -> Result<(), String> {
         let w = w.clamp(320, 3840);
         let h = h.clamp(240, 2160);
-        if self.internal_w == w && self.internal_h == h && !self.scene_rtv.is_null() {
+        let msaa = self.pick_supported_msaa(requested_msaa);
+        if self.internal_w == w && self.internal_h == h && self.msaa_samples == msaa && !self.scene_rtv.is_null() {
             return Ok(());
         }
         unsafe {
             com_release(self.scene_srv);
             com_release(self.scene_rtv);
             com_release(self.scene_tex);
+            com_release(self.scene_msaa_rtv);
+            com_release(self.scene_msaa_tex);
             com_release(self.depth_dsv);
             com_release(self.depth_tex);
+            com_release(self.depth_msaa_dsv);
+            com_release(self.depth_msaa_tex);
             self.scene_srv = null_mut();
             self.scene_rtv = null_mut();
             self.scene_tex = null_mut();
+            self.scene_msaa_rtv = null_mut();
+            self.scene_msaa_tex = null_mut();
             self.depth_dsv = null_mut();
             self.depth_tex = null_mut();
+            self.depth_msaa_dsv = null_mut();
+            self.depth_msaa_tex = null_mut();
 
             let create_tex: unsafe extern "system" fn(
                 ComPtr,
@@ -1672,7 +1740,48 @@ impl GpuRenderer {
             if create_dsv(self.device, self.depth_tex, null(), &mut self.depth_dsv) < 0 {
                 return Err("CreateDepthStencilView(depth) failed".to_owned());
             }
+
+            if msaa > 1 {
+                let msaa_color_desc = D3D11Texture2dDesc {
+                    sample_desc: DxgiSampleDesc { count: msaa, quality: 0 },
+                    bind_flags: D3D11_BIND_RENDER_TARGET,
+                    ..color_desc
+                };
+                if create_tex(self.device, &msaa_color_desc, null(), &mut self.scene_msaa_tex) < 0
+                    || create_rtv(self.device, self.scene_msaa_tex, null(), &mut self.scene_msaa_rtv) < 0
+                {
+                    com_release(self.scene_msaa_rtv);
+                    com_release(self.scene_msaa_tex);
+                    self.scene_msaa_rtv = null_mut();
+                    self.scene_msaa_tex = null_mut();
+                    self.msaa_samples = 1;
+                    self.internal_w = w;
+                    self.internal_h = h;
+                    return Ok(());
+                }
+                let msaa_depth_desc = D3D11Texture2dDesc {
+                    sample_desc: DxgiSampleDesc { count: msaa, quality: 0 },
+                    ..depth_desc
+                };
+                if create_tex(self.device, &msaa_depth_desc, null(), &mut self.depth_msaa_tex) < 0
+                    || create_dsv(self.device, self.depth_msaa_tex, null(), &mut self.depth_msaa_dsv) < 0
+                {
+                    com_release(self.scene_msaa_rtv);
+                    com_release(self.scene_msaa_tex);
+                    com_release(self.depth_msaa_dsv);
+                    com_release(self.depth_msaa_tex);
+                    self.scene_msaa_rtv = null_mut();
+                    self.scene_msaa_tex = null_mut();
+                    self.depth_msaa_dsv = null_mut();
+                    self.depth_msaa_tex = null_mut();
+                    self.msaa_samples = 1;
+                    self.internal_w = w;
+                    self.internal_h = h;
+                    return Ok(());
+                }
+            }
         }
+        self.msaa_samples = msaa;
         self.internal_w = w;
         self.internal_h = h;
         Ok(())
@@ -2027,12 +2136,27 @@ impl GpuRenderer {
             let null_srv: ComPtr = null_mut();
             ps_set_srv(self.ctx, 0, 1, &null_srv);
 
-            om_set_rt(self.ctx, 1, &self.scene_rtv, self.depth_dsv);
-            clear_rtv(self.ctx, self.scene_rtv, scene.bg_color.as_ptr());
+            let target_rtv = if self.msaa_samples > 1 && !self.scene_msaa_rtv.is_null() {
+                self.scene_msaa_rtv
+            } else {
+                self.scene_rtv
+            };
+            let target_dsv = if self.msaa_samples > 1 && !self.depth_msaa_dsv.is_null() {
+                self.depth_msaa_dsv
+            } else {
+                self.depth_dsv
+            };
+            om_set_rt(self.ctx, 1, &target_rtv, target_dsv);
+            clear_rtv(self.ctx, target_rtv, scene.bg_color.as_ptr());
             let clear_z = (scene.bg_depth.max(0.0) / (1.0 + scene.bg_depth.max(0.0))).clamp(0.0, 1.0);
-            clear_dsv(self.ctx, self.depth_dsv, D3D11_CLEAR_DEPTH, clear_z, 0);
+            clear_dsv(self.ctx, target_dsv, D3D11_CLEAR_DEPTH, clear_z, 0);
 
             if scene.vertices.is_empty() || scene.batches.is_empty() {
+                if self.msaa_samples > 1 && !self.scene_msaa_tex.is_null() {
+                    let resolve: unsafe extern "system" fn(ComPtr, ComPtr, u32, ComPtr, u32, u32) =
+                        std::mem::transmute(vtbl(self.ctx, 57));
+                    resolve(self.ctx, self.scene_tex, 0, self.scene_msaa_tex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+                }
                 return Ok(());
             }
 
@@ -2144,6 +2268,12 @@ impl GpuRenderer {
                 self.write_cb(self.cb_batch, &cb);
                 draw(self.ctx, batch.count, batch.start);
             }
+            if self.msaa_samples > 1 && !self.scene_msaa_tex.is_null() {
+                // ID3D11DeviceContext::ResolveSubresource = vtable slot 57 (SDK d3d11.h).
+                let resolve: unsafe extern "system" fn(ComPtr, ComPtr, u32, ComPtr, u32, u32) =
+                    std::mem::transmute(vtbl(self.ctx, 57));
+                resolve(self.ctx, self.scene_tex, 0, self.scene_msaa_tex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+            }
         }
         Ok(())
     }
@@ -2222,6 +2352,17 @@ impl GpuRenderer {
             vs_set(self.ctx, self.vs_fs, null(), 0);
             ps_set(self.ctx, self.ps_upscale, null(), 0);
 
+            let uv_scale_y = if cfg.aspect == crate::gpu::AspectMode::Ratio16x9 {
+                let src_ratio = src_w.max(1) as f32 / src_h.max(1) as f32;
+                let dst_ratio = vw.max(1.0) / vh.max(1.0);
+                if dst_ratio > src_ratio {
+                    (src_ratio / dst_ratio).clamp(0.1, 1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
             let cb = UpscaleCb {
                 tex_w: src_w.max(1) as f32,
                 tex_h: src_h.max(1) as f32,
@@ -2230,7 +2371,7 @@ impl GpuRenderer {
                 mode: cfg.upscaler as u32,
                 sharpness: cfg.sharpness.clamp(0.0, 1.0),
                 flags: u32::from(cfg.fxaa),
-                pad1: 0.0,
+                uv_scale_y,
             };
             self.write_cb(self.cb_upscale, &cb);
             ps_set_cb(self.ctx, 0, 1, &self.cb_upscale);
@@ -2311,9 +2452,10 @@ impl GpuBackend for GpuRenderer {
         self.sync_window_size()?;
         let iw = cfg.internal_w.max(scene.width);
         let ih = cfg.internal_h.max(scene.height);
+        let prev_msaa = self.msaa_samples;
         let resized = iw != self.internal_w || ih != self.internal_h;
-        self.ensure_internal_targets(iw, ih)?;
-        if scene.scene_id != self.last_scene_id || resized {
+        self.ensure_internal_targets(iw, ih, cfg.msaa_samples)?;
+        if scene.scene_id != self.last_scene_id || resized || self.msaa_samples != prev_msaa {
             self.render_3d_scene_to_internal(scene, cfg.aniso_16x)?;
             self.last_scene_id = scene.scene_id;
         }
@@ -2403,7 +2545,7 @@ mod tests {
             textures: HashMap::new(),
             stats: RenderStats { polys: 1, tris: 1, ..Default::default() },
         };
-        gpu.ensure_internal_targets(1280, 960).unwrap();
+        gpu.ensure_internal_targets(1280, 960, 1).unwrap();
         gpu.render_3d_scene_to_internal(&scene, true).unwrap();
 
         // Create an offscreen output texture + RTV + staging texture to read back FSR/RCAS output.
@@ -2455,17 +2597,20 @@ mod tests {
                 vsync: false,
                 aniso_16x: true,
                 fxaa: false,
+                msaa_samples: 4,
             };
+            gpu.ensure_internal_targets(1280, 960, cfg.msaa_samples).unwrap();
+            gpu.render_3d_scene_to_internal(&scene, cfg.aniso_16x).unwrap();
             gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &cfg, None)
                 .unwrap();
-            // Smoke-test the v0.2.7 upscalers and FXAA pass on the real D3D11 device.
-            for (upscaler, fxaa) in [
-                (UpscalerMode::Lanczos3, false),
-                (UpscalerMode::CrtScanline, false),
-                (UpscalerMode::Xbrz, false),
-                (UpscalerMode::FsrRcas, true),
+            // Smoke-test the v0.2.7/v0.2.8 upscalers, FXAA, and zero-stretch 16:9 crop on the real D3D11 device.
+            for (upscaler, fxaa, aspect) in [
+                (UpscalerMode::Lanczos3, false, AspectMode::Ratio4x3),
+                (UpscalerMode::CrtScanline, false, AspectMode::Ratio4x3),
+                (UpscalerMode::Xbrz, false, AspectMode::Ratio4x3),
+                (UpscalerMode::FsrRcas, true, AspectMode::Ratio16x9),
             ] {
-                let test_cfg = PresentConfig { upscaler, fxaa, ..cfg };
+                let test_cfg = PresentConfig { upscaler, fxaa, aspect, ..cfg };
                 gpu.run_upscale_and_overlay(out_rtv, 640, 480, gpu.scene_srv, 1280, 960, &test_cfg, None)
                     .unwrap();
             }
@@ -2503,7 +2648,7 @@ mod tests {
         use crate::dc::pvr2_ta::GpuTexture;
 
         let mut gpu = GpuRenderer::init_offscreen_for_test().expect("D3D11 init failed");
-        gpu.ensure_internal_targets(640, 480).unwrap();
+        gpu.ensure_internal_targets(640, 480, 1).unwrap();
 
         let make_scene = |scene_id: u64, rgba_pixel: [u8; 4]| -> TaScene {
             let mut rgba = Vec::with_capacity(8 * 8 * 4);

@@ -190,7 +190,7 @@ fn step_upscaler(mode: UpscalerMode, delta: isize) -> UpscalerMode {
 pub fn aspect_label(mode: AspectMode) -> &'static str {
     match mode {
         AspectMode::Ratio4x3 => "4:3 (ORIGINAL)",
-        AspectMode::Ratio16x9 => "16:9",
+        AspectMode::Ratio16x9 => "16:9 (NO STRETCH)",
         AspectMode::Stretch => "STRETCH",
     }
 }
@@ -229,6 +229,7 @@ pub struct GameSettings {
     pub fullscreen: bool,
     pub aniso_16x: bool,
     pub fxaa: bool,
+    pub msaa_samples: u32,
     pub master_volume: u8,
     pub mute: bool,
     pub gamepad_enabled: bool,
@@ -253,6 +254,7 @@ impl Default for GameSettings {
             fullscreen: false,
             aniso_16x: true,
             fxaa: false,
+            msaa_samples: 1,
             master_volume: 80,
             mute: false,
             gamepad_enabled: true,
@@ -295,6 +297,15 @@ impl GameSettings {
         if let Ok(v) = std::env::var("SEGAGT_FXAA") {
             self.fxaa = v == "1" || v.eq_ignore_ascii_case("true");
         }
+        if let Ok(v) = std::env::var("SEGAGT_MSAA") {
+            if let Ok(n) = v.trim().parse::<u32>() {
+                self.msaa_samples = match n {
+                    4.. => 4,
+                    2 | 3 => 2,
+                    _ => 1,
+                };
+            }
+        }
     }
 
     pub fn present_config(&self) -> PresentConfig {
@@ -308,6 +319,7 @@ impl GameSettings {
             vsync: self.vsync,
             aniso_16x: self.aniso_16x,
             fxaa: self.fxaa,
+            msaa_samples: self.msaa_samples,
         }
     }
 
@@ -360,6 +372,15 @@ impl GameSettings {
                 "fullscreen" => s.fullscreen = v.eq_ignore_ascii_case("true"),
                 "aniso_16x" => s.aniso_16x = v.eq_ignore_ascii_case("true"),
                 "fxaa" => s.fxaa = v.eq_ignore_ascii_case("true"),
+                "msaa_samples" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        s.msaa_samples = match n {
+                            4.. => 4,
+                            2 | 3 => 2,
+                            _ => 1,
+                        };
+                    }
+                }
                 "master_volume" => {
                     if let Ok(n) = v.parse::<u8>() {
                         s.master_volume = (n / 10 * 10).min(100);
@@ -393,6 +414,7 @@ impl GameSettings {
              fullscreen = {}\n\
              aniso_16x = {}\n\
              fxaa = {}\n\
+             msaa_samples = {}\n\
              master_volume = {}\n\
              mute = {}\n\
              gamepad_enabled = {}\n\
@@ -408,6 +430,7 @@ impl GameSettings {
             self.fullscreen,
             self.aniso_16x,
             self.fxaa,
+            self.msaa_samples,
             self.master_volume,
             self.mute,
             self.gamepad_enabled,
@@ -481,7 +504,7 @@ impl SettingsOverlay {
     fn row_count(&self) -> usize {
         // Row 0 = section switcher, 1..=N = page items, N+1 = RESUME GAME
         match self.page {
-            0 => 1 + 11 + 1, // GRAPHICS: 9 editable + 2 status
+            0 => 1 + 12 + 1, // GRAPHICS: 10 editable + 2 status
             1 => 1 + 3 + 1,  // AUDIO: 2 editable + 1 status
             2 => 1 + 6 + 1,  // CONTROLS: 2 editable + 4 legend
             _ => 1 + 4 + 1,  // GENERAL: 2 editable + 1 VMU status + 1 reset
@@ -614,6 +637,17 @@ impl SettingsOverlay {
                 self.config.fxaa = !self.config.fxaa;
                 true
             }
+            (0, 9) => {
+                self.config.msaa_samples = match (self.config.msaa_samples, delta >= 0) {
+                    (1, true) => 2,
+                    (2, true) => 4,
+                    (4, true) => 1,
+                    (1, false) => 4,
+                    (2, false) => 1,
+                    _ => 2,
+                };
+                true
+            }
             // AUDIO
             (1, 0) => {
                 let next = (self.config.master_volume as isize + delta * 10).clamp(0, 100) as u8;
@@ -699,6 +733,14 @@ impl SettingsOverlay {
                     format!(
                         "FXAA:         < {} >",
                         if self.config.fxaa { "ON" } else { "OFF" }
+                    ),
+                    format!(
+                        "MSAA:         < {} >",
+                        match self.config.msaa_samples {
+                            4 => "4X",
+                            2 => "2X",
+                            _ => "OFF",
+                        }
                     ),
                     format!("GPU ADAPTER:  {}", adapter.to_ascii_uppercase()),
                     format!("DLSS RUNTIME: {dlss}"),
@@ -1021,6 +1063,7 @@ mod tests {
             fullscreen: true,
             aniso_16x: false,
             fxaa: true,
+            msaa_samples: 4,
             master_volume: 50,
             mute: true,
             gamepad_enabled: false,

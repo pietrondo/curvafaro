@@ -70,6 +70,7 @@ pub struct PresentConfig {
     pub vsync: bool,
     pub aniso_16x: bool,
     pub fxaa: bool,
+    pub msaa_samples: u32,
 }
 
 impl Default for PresentConfig {
@@ -83,6 +84,7 @@ impl Default for PresentConfig {
             vsync: true,
             aniso_16x: true,
             fxaa: false,
+            msaa_samples: 1,
         }
     }
 }
