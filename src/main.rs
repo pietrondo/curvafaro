@@ -1401,6 +1401,11 @@ fn run_app(
     let mut last_title_mark = std::time::Instant::now();
     let mut last_title_frame = u64::MAX;
     let mut stop_logged = false;
+    let probe_camera = std::env::var("SEGAGT_PROBE_CAMERA")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let mut probe_camera_tracker = gpu::motion::CameraMotionTracker::new();
+    let mut probe_camera_last_scene = 0u64;
     let black_frame = vec![0xFF00_0000u32; (WIDTH * HEIGHT) as usize];
 
     for _frame in 0..total_frames {
@@ -1535,6 +1540,27 @@ fn run_app(
                                 Ok(())
                             }
                         } else if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                            if probe_camera && scene.scene_id != probe_camera_last_scene {
+                                probe_camera_last_scene = scene.scene_id;
+                                if scene.scene_id % 30 == 0 || scene.stats.tris > 500 {
+                                    if let Some(m) = gpu::motion::extract_sh4_xmtrx(&g.cpu.fr, &g.cpu.xf, g.cpu.fpscr) {
+                                        let has_reproj = probe_camera_tracker.update(m).is_some();
+                                        let fr = (g.cpu.fpscr & (1 << 21)) != 0;
+                                        println!(
+                                            "[cam-probe] scene={} tris={} pc=0x{:08x} fr={} reproj={} m=[{:.3},{:.3},{:.3},{:.3} | {:.3},{:.3},{:.3},{:.3} | {:.3},{:.3},{:.3},{:.3} | {:.3},{:.3},{:.3},{:.3}]",
+                                            scene.scene_id,
+                                            scene.stats.tris,
+                                            g.cpu.pc,
+                                            u8::from(fr),
+                                            u8::from(has_reproj),
+                                            m[0], m[1], m[2], m[3],
+                                            m[4], m[5], m[6], m[7],
+                                            m[8], m[9], m[10], m[11],
+                                            m[12], m[13], m[14], m[15],
+                                        );
+                                    }
+                                }
+                            }
                             gpu::GpuBackend::present_scene(renderer, scene, &cfg, ov_layer)
                         } else if let Some(f) = &g.frame {
                             gpu::GpuBackend::present_framebuffer(renderer, &f.pixels, f.width, f.height, &cfg, ov_layer)
