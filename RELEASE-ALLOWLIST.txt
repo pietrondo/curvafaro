@@ -62,6 +62,7 @@ src/game.rs
 src/gen.rs
 src/gpu/d3d11.rs
 src/gpu/mod.rs
+src/gpu/motion.rs
 src/gpu/stub.rs
 src/launcher.rs
 src/main.rs

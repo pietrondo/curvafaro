@@ -2910,4 +2910,23 @@ mod tests {
         assert!((48..=64).contains(&rgba_out[1]), "expected G~56 from YUV422 GPU decode, got {rgba_out:?}");
         assert!((44..=60).contains(&rgba_out[2]), "expected B~52 from YUV422 GPU decode, got {rgba_out:?}");
     }
+
+    #[test]
+    fn d3d11_motion_reprojection_shader_compiles() {
+        let compiler = unsafe { LoadLibraryW(wide("d3dcompiler_47.dll").as_ptr()) };
+        assert!(!compiler.is_null(), "d3dcompiler_47.dll missing");
+        let compile_fn: FnD3DCompile = unsafe {
+            let p = GetProcAddress(compiler, c"D3DCompile".as_ptr());
+            assert!(!p.is_null(), "D3DCompile missing");
+            std::mem::transmute(p)
+        };
+        let blob = compile_shader(
+            compile_fn,
+            crate::gpu::motion::HLSL_MOTION_REPROJECTION,
+            c"ps_motion",
+            c"ps_5_0",
+        )
+        .expect("HLSL_MOTION_REPROJECTION must compile cleanly");
+        unsafe { com_release(blob) };
+    }
 }

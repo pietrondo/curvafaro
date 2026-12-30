@@ -9,6 +9,7 @@
 
 #[cfg(windows)]
 mod d3d11;
+pub mod motion;
 #[cfg(not(windows))]
 mod stub;
 
