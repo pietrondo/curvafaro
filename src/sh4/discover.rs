@@ -546,10 +546,12 @@ pub fn scan_seeds(image: &[u8], base: u32, limit: usize) -> Vec<u32> {
             && word(off - 2).is_some_and(|p| p == 0x4F22 || is_callee_push(p));
         if !prev_is_prologue {
             if let Some(next) = word(off + 2) {
+                let is_mova = (next & 0xFF00) == 0xC700;
                 // SH-4 instructions are 16-bit aligned, so functions start at
                 // both 4-byte (`...0/4/8/c`) and 2-byte (`...2/6/a/e`) offsets
-                // (e.g. `0x8c0ad866`: `sts.l pr,@-r15; add #-8,r15`).
-                if (w == 0x4F22 && (is_sp_alloc(next) || is_callee_push(next)))
+                // (e.g. `0x8c0ad866`: `sts.l pr,@-r15; add #-8,r15`, or
+                // `0x8c02318c`: `sts.l pr,@-r15; mova @(disp,pc),r0`).
+                if (w == 0x4F22 && (is_sp_alloc(next) || is_callee_push(next) || is_mova))
                     || (is_callee_push(w) && (next == 0x4F22 || is_callee_push(next)))
                 {
                     seeds.insert(addr);
@@ -1333,5 +1335,15 @@ mod tests {
             0x7FF8, 0x6233, // add #-8,r15 mid-function without mov from r15 -> rejected
         ]);
         assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4, BASE + 14, BASE + 36]);
+    }
+
+    #[test]
+    fn scan_seeds_discovers_sts_pr_followed_by_mova() {
+        let data = image(&[
+            0x000B, 0x0009, // rts; nop
+            0x4F22, 0xC723, // sts.l pr,@-r15; mova @(disp,pc),r0 (like 0x8c02318c)
+            0x000B, 0x0009,
+        ]);
+        assert_eq!(scan_seeds(&data, BASE, 10), [BASE + 4]);
     }
 }

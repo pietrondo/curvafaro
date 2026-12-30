@@ -4,6 +4,7 @@ Live issue tracking is maintained in **Beads** (`bd`) under epic **`pietr-uuew`*
 This file summarizes the current state and remaining milestones.
 
 ## Done
+- [x] **ARMv4T `STRH`/`LDRH`/scaled-register fixes + `0x8c02318c` discovery (`0.2.1`, 2026-12-30)**: fixed positive-offset halfword transfers routed to `multiply_long`, fixed `I` bit & 8-bit immediate offset in `halfword_transfer`, applied barrel shift in `load_store`, and added `sts.l pr,@-r15; mova` prologue discovery (`8,815` functions). Verified on strict native x86-64: `1.9B` FMV `audible=93,096`, `5.6B` `key_ons=32, audible=137,182, polys=3118, tris=17467, bad=0`.
 - [x] **Host AICA audio mixer + Windows `waveOut` + `0x8c0a89ba` discovery (`0.2.0`, 2026-12-30)**: 64-channel PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`, Flycast-verified `DIPAN`), zero-dep WinMM `waveOut` streaming with adaptive stretch/pacing (`src/audio.rs`) wired to `F9` Master Volume & Mute, VBlank-only frame pacing (`src/game.rs`), and leaf SP-alloc prologue discovery (`0x8c0a89ba`).
 - [x] **Championship / Single Race AOT completeness + 3D texture cache (`0.1.7`, 2026-12-30)**: 2-byte aligned prologue discovery (`0x8c0ad866`), `MOV #imm` switch bounds (`0x8c054e70`), attract-mode prologue `0x8c070804` (`8,721` functions), VRAM dirty-page GPU texture cache, and on-screen + `logs/last-stop.txt` AOT stop report.
 - [x] **Default to `NATIVE x86-64` on direct launch (`0.1.6`, 2026-12-30)**: launching a compiled `segagt.exe` directly without `--native-window` now defaults to native x86-64 AOT (`37.8 FPS` measured over 6.59B instructions / 1,651 frames in D3D11 window) instead of falling back to the interpreter, with an explicit `NATIVE x86-64` title-bar indicator.
@@ -35,12 +36,12 @@ This file summarizes the current state and remaining milestones.
 - [x] Attract-mode / Championship targets `0x8c070804`, `0x8c054e70`, `0x8c0ad866` translated via general discovery fixes.
 - [x] Manual race start and finish verified by the user on strict native x86-64 `segagt` (`0.1.7`).
 - [x] Scripted Championship target `0x8c0a89ba` discovered via leaf SP-alloc prologue scan (`0.2.0`).
-- [ ] Scripted `MODE SELECT -> down -> A` path stops at untranslated `0x8c02318c` (`sts.l pr,@-r15; mova`).
+- [x] Scripted `MODE SELECT -> down -> A` target `0x8c02318c` discovered via `sts.l pr,@-r15; mova` (`0.2.1`, `8,815` functions, zero stops through `5.6B`).
 
-### `v0.2.0` — Host AICA Audio Output (`pietr-uuew.12`)
+### `v0.2.0`–`v0.2.1` — Host AICA Audio Output (`pietr-uuew.12`)
 - [x] Mix AICA 64-channel PCM/ADPCM wave memory at 44.1 kHz stereo and stream to Windows `waveOut` with adaptive stretch/pacing (`src/dc/aica.rs`, `src/audio.rs`).
 - [x] Wire live `F9` Master Volume and Mute controls to the host audio mixer.
-- [ ] Trace why Sega GT's ARM7 driver leaves `DISDL=0` / `IMXL=0` on active Sofdec channels `56`/`57` during boot (`audible=0`), then verify audible BGM, engine, and race SFX end-to-end.
+- [x] Fixed ARMv4T `STRH`/`LDRH`/scaled-register bugs so Sega GT's ARM7 driver outputs live audible audio (`audible=93,096` at `1.9B` FMV, `key_ons=32, audible=137,182` at `5.6B`).
 - [ ] Add Linux audio backend alongside native Linux window (`v0.3.0`).
 
 ### `v0.2.5` — Advanced GPU Video Filters & D3D11 Pipeline Optimizations (`pietr-uuew.13`)

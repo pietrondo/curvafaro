@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+**Full AICA audio unlocked (`audible=0 -> 93,096` on FMV and `key_ons=2 -> 32, audible=137,182` through 3D `5.6B`) by fixing three ARMv4T decoder bugs, plus `0x8c02318c` AOT discovery (`8,815` translated functions).**
+
+### Fixed (2026-12-30)
+- **ARM7 `STRH`/`LDRH` with positive offset (`src/dc/arm7.rs`)**: `zero_branch` previously routed any halfword transfer with `U=1` (bit 23 set) to `multiply_long` instead of `halfword_transfer`, dropping every `STRH Rd, [Rn, #0x24]` / `#0x28` write from Sega GT's ARM7 sound driver (including `DISDL` and `IMXL`). Now routes `0b1011 | 0b1101 | 0b1111` to `halfword_transfer` regardless of `U`, and reserves `multiply_long` for `0b1001` with bit 23 set.
+- **ARM7 `halfword_transfer` immediate decoding (`src/dc/arm7.rs`)**: fixed inverted/wrong bit check (`bit 22` `I` selects immediate vs register, not `bit 21` `W`) and corrected the 8-bit immediate offset formula to `((insn >> 4) & 0xF0) | (insn & 0x0F)` (ARMv4T A5.3).
+- **ARM7 `load_store` scaled register offsets (`src/dc/arm7.rs`)**: applied barrel-shift (`shift_kind`, `shift_imm`) when `I=1` (`bit 25`), fixing indexed byte/word channel writes (e.g. `STRB r3, [r0, r4, lsl #7]`).
+- **`sts.l pr,@-r15; mova` AOT prologue discovery (`src/sh4/discover.rs`)**: discovers `0x8c02318c` and similar prologues automatically (`8,721 -> 8,815` translated functions), clearing the scripted `MODE SELECT -> down -> A` run past `5.6B` (`polys=3118, tris=17467, textures=123, bad=0`).
+
 ## [0.2.0] - 2026-12-30
 
 **AICA 44.1 kHz stereo mixer, zero-dependency Windows `waveOut` audio output wired to `F9` Master Volume/Mute, and leaf-prologue AOT discovery (`0x8c0a89ba`).**

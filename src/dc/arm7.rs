@@ -354,16 +354,18 @@ impl Arm7 {
             return;
         }
         match (insn >> 4) & 0xF {
-            0b1001 => self.multiply(insn),
-            0b1011 => {
-                // Bit 23 alto: moltiplicazione a 64 bit; altrimenti load/store
-                // a mezze parole o byte con segno.
+            0b1001 => {
+                // Bit 23 distinguishes 64-bit long multiply (`UMULL`/`SMULL`/etc.)
+                // from 32-bit `MUL`/`MLA` (ARMv4T).
                 if insn & 0x0080_0000 != 0 {
                     self.multiply_long(insn);
                 } else {
-                    self.halfword_transfer(insn, mem);
+                    self.multiply(insn);
                 }
             }
+            // Halfword / signed-byte / signed-halfword transfers (`LDRH`/`STRH`,
+            // `LDRSB`, `LDRSH`) regardless of the `U` (bit 23) sign bit.
+            0b1011 | 0b1101 | 0b1111 => self.halfword_transfer(insn, mem),
             _ => self.data_processing(insn, false),
         }
     }
@@ -504,7 +506,15 @@ impl Arm7 {
         let writeback = insn & 0x0020_0000 != 0;
         let load = insn & 0x0010_0000 != 0;
         let offset = if insn & 0x0200_0000 != 0 {
-            self.r[(insn & 0xF) as usize]
+            let rm = (insn & 0xF) as usize;
+            let kind = (insn >> 5) & 3;
+            let amount = (insn >> 7) & 0x1F;
+            let amount = if amount == 0 && (kind == 1 || kind == 2) {
+                32
+            } else {
+                amount
+            };
+            self.shift(self.r[rm], amount, kind, self.c()).0
         } else {
             insn & 0xFFF
         };
@@ -550,13 +560,13 @@ impl Arm7 {
         // I bit 7-4 dicono la grandezza: 1011 mezza parola, 1101 byte con
         // segno, 1111 mezza parola con segno.
         let kind = (insn >> 4) & 0xF;
-        let register_form = insn & 0x0020_0000 != 0;
-        let offset = if register_form {
-            self.r[(insn & 0xF) as usize]
+        // Bit 22 (`I`) selects 8-bit immediate offset (hi nibble in 11:8,
+        // lo nibble in 3:0) vs register offset (`Rm` in 3:0) — ARMv4T A5.3.
+        let immediate_form = insn & 0x0040_0000 != 0;
+        let offset = if immediate_form {
+            ((insn >> 4) & 0xF0) | (insn & 0x0F)
         } else {
-            let imm4 = (insn >> 5) & 0xF;
-            let half = (insn >> 10) & 1;
-            imm4 * 4 + half * 2
+            self.r[(insn & 0xF) as usize]
         };
         let base = self.r[rn];
         let addr = if up {
@@ -965,6 +975,31 @@ mod tests {
         mem.arm7_write32(FIQ_VECTOR, 0xE85D_8000);
         arm7.step(&mut mem);
         assert_eq!(arm7.pc, 0x0000_1234);
+    }
+
+    #[test]
+    fn strh_ldrh_positive_immediate_offset_and_scaled_strb() {
+        let mut mem = Memory::new();
+        let mut arm7 = Arm7::new();
+        arm7.reset();
+        // STRH r1, [r0, #0x24] (U=1, P=1, I=1, W=0, L=0, imm=0x24 -> 0xE1C0_12B4)
+        arm7.r[0] = 0x0000_0200;
+        arm7.r[1] = 0x0F1F;
+        mem.arm7_write32(0x0000_0000, 0xE1C0_12B4);
+        arm7.step(&mut mem);
+        assert_eq!(mem.arm7_read16(0x0000_0224), 0x0F1F);
+
+        // LDRH r2, [r0, #0x24] (U=1, P=1, I=1, W=0, L=1 -> 0xE1D0_22B4)
+        mem.arm7_write32(0x0000_0004, 0xE1D0_22B4);
+        arm7.step(&mut mem);
+        assert_eq!(arm7.r[2], 0x0F1F);
+
+        // STRB r3, [r0, r4, lsl #7] (0xE780_3384): 0x200 + (2 << 7) = 0x300
+        arm7.r[3] = 0x5A;
+        arm7.r[4] = 2;
+        mem.arm7_write32(0x0000_0008, 0xE7C0_3384);
+        arm7.step(&mut mem);
+        assert_eq!(mem.arm7_read8(0x0000_0300), 0x5A);
     }
 
     /// Il FIQ dell'AICA deve portare l'ARM7 al vettore 0x1C.

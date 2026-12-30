@@ -25,12 +25,13 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT plays Single Race start to finish, AICA 44.1 kHz mixer & WinMM audio wired (`v0.2.0`)
+## Status: Strict Native x86-64 AOT plays Single Race with live AICA 44.1 kHz audio (`v0.2.1`)
 
-`v0.1.7` translates **8,721** SH-4 functions (2-byte aligned prologues, `MOV #imm` switch
-bounds), caches decoded PVR2 textures by VRAM dirty page so 3D scenes no longer re-decode
-every texture each frame, and shows any AOT stop on screen (plus `{data}/logs/last-stop.txt`)
-instead of closing the window.
+`v0.2.1` translates **8,815** SH-4 functions (`sts.l pr,@-r15; mova` prologues included),
+fixes ARMv4T `STRH`/`LDRH`/scaled-register decoding so Sega GT's ARM7 sound driver drives
+all 32 active channels (`key_ons=32`, **`audible=93,096`** stereo frames during intro FMV,
+**`audible=137,182`** through 3D `5.6B` with `tris=17,467, bad=0`), and streams live
+44.1 kHz stereo audio to Windows `waveOut` wired to the `F9` Master Volume / Mute controls.
 
 ![Playability roadmap](assets/playable-preview-status.svg)
 
@@ -67,8 +68,8 @@ milestones.
 | Persistent VMU saves (`{data}/saves/vmu_a1.bin`) | **works** | 128 KB Dreamcast VMU on Maple Port A slot 1 (formatted 200-free-block FAT, `GET_MEDIA_INFO`/`BLOCK_READ`/`BLOCK_WRITE`/`GET_LAST_ERROR`, atomic disk persistence) |
 | Controller (Maple bus) | **works (menus & race entry)** | Active-low controller reply verified in Shinobi `PDS_PERIPHERAL[0]` and Sega GT `GetPad(0)`; navigates FMV skip → `PRESS START BUTTON` → `NEW GAME` → `MODE SELECT` → `SINGLE RACE` → `EASY` → `206 XS` → `DEEP ROCK ROAD` → `QUALIFY / AT / GRIP` |
 | Desktop launcher & RecompLauncher SDK | **works** | All-in-one native `crates/curvafaro-launcher` (`eframe` GUI + CLI `prepare`/`play`/`verify`), schema-validated `recomplauncher.json` (`start.opens = "game"`), GitHub Actions Windows x64 + Linux x86-64 releases |
-| ARM7 / AICA & host audio | **wired (`v0.2.0`, FMV `DISDL` pending)** | 64-channel PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`) + zero-dep Windows WinMM `waveOut` output (`src/audio.rs`) wired to `F9` Master Volume & Mute with adaptive resampling/pacing; tracing why Sega GT's ARM7 driver leaves `DISDL=0` on Sofdec channels `56`/`57` during boot (`audible=0`) is next |
-| Live driving past race intro camera | **works (manual, `v0.1.7`)** | Race started and finished manually on strict native x86-64; `0x8c0a89ba` translated in `v0.2.0`, scripted `MODE SELECT -> down -> A` hits `0x8c02318c` next |
+| ARM7 / AICA & host audio | **works (`v0.2.1`, Windows)** | ARMv4T `STRH`/`LDRH`/scaled-register fixes wake up Sega GT's sound driver (`key_ons=2 -> 32`, `audible=93,096` at `1.9B` FMV, `137,182` at `5.6B`); 64-ch PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`) + zero-dep Windows WinMM `waveOut` (`src/audio.rs`) wired to `F9` Master Volume & Mute |
+| Live driving past race intro camera | **works (`v0.2.1`)** | Race started and finished manually on strict native x86-64; both `0x8c0a89ba` and `0x8c02318c` translated (`8,815` functions), scripted `MODE SELECT -> down -> A` reaches `5.6B` (`polys=3118, tris=17467, bad=0`) |
 
 Windows x64 is the primary tested platform (native D3D11 window, XInput, portable GNU Rust toolchain). Linux x86-64 builds and runs all CLI/verification workflows.
 
@@ -79,7 +80,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | Target | Milestone | Beads | Scope |
 | --- | --- | --- | --- |
 | **`v0.1.7`** ✅ | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Shipped: 2-byte aligned prologue discovery, `MOV #imm` switch bounds, VRAM dirty-page texture cache, on-screen AOT stop report. Remaining: scripted Championship stop `0x8c0a89ba` (`v0.1.8`). |
-| **`v0.2.0`** ✅ | **Host AICA Audio Output & `0x8c0a89ba` fix** | `pietr-uuew.12` | Shipped: 64-ch PCM16/PCM8/ADPCM mixer, zero-dep Windows `waveOut` output with adaptive stretch/pacing wired to `F9` volume/mute, leaf prologue discovery (`0x8c0a89ba`). Next: trace Sofdec `DISDL=0` (`audible=0` during boot) & `0x8c02318c`. |
+| **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
 | **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
 | **`v0.3.0`** | **Native Linux Window (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Full windowed GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
 | **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
