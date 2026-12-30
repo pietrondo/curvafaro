@@ -1540,10 +1540,13 @@ fn run_app(
                                 Ok(())
                             }
                         } else if let Some(scene) = g.cpu.mem.last_ta_scene.as_ref().filter(|s| !s.batches.is_empty()) {
+                            let cam_m = gpu::motion::extract_sh4_xmtrx(&g.cpu.fr, &g.cpu.xf, g.cpu.fpscr);
+                            #[cfg(windows)]
+                            renderer.update_camera_matrix(cam_m);
                             if probe_camera && scene.scene_id != probe_camera_last_scene {
                                 probe_camera_last_scene = scene.scene_id;
                                 if scene.scene_id % 30 == 0 || scene.stats.tris > 500 {
-                                    if let Some(m) = gpu::motion::extract_sh4_xmtrx(&g.cpu.fr, &g.cpu.xf, g.cpu.fpscr) {
+                                    if let Some(m) = cam_m {
                                         let has_reproj = probe_camera_tracker.update(m).is_some();
                                         let fr = (g.cpu.fpscr & (1 << 21)) != 0;
                                         println!(

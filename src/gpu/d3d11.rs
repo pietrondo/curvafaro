@@ -29,8 +29,14 @@ const DXGI_FORMAT_R32G32B32A32_FLOAT: u32 = 2;
 const DXGI_FORMAT_R32G32B32_FLOAT: u32 = 6;
 const DXGI_FORMAT_R32G32_FLOAT: u32 = 16;
 const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
+const DXGI_FORMAT_R16G16_FLOAT: u32 = 34;
+const DXGI_FORMAT_R32_TYPELESS: u32 = 39;
 const DXGI_FORMAT_D32_FLOAT: u32 = 40;
+const DXGI_FORMAT_R32_FLOAT: u32 = 41;
 const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
+
+const D3D11_DSV_DIMENSION_TEXTURE2D: u32 = 3;
+const D3D11_SRV_DIMENSION_TEXTURE2D: u32 = 4;
 
 // D3D_DRIVER_TYPE / FEATURE_LEVEL
 const D3D_DRIVER_TYPE_UNKNOWN: u32 = 0;
@@ -317,6 +323,33 @@ struct Pvr2BatchCb {
     screen_h: f32,
     alpha_ref: f32,
     flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct D3D11DepthStencilViewDesc {
+    format: u32,
+    view_dimension: u32,
+    flags: u32,
+    mip_slice: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct D3D11ShaderResourceViewDesc {
+    format: u32,
+    view_dimension: u32,
+    most_detailed_mip: u32,
+    mip_levels: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MotionCb {
+    reproj: [f32; 16],
+    screen_size: [f32; 2],
+    valid_history: f32,
+    pad0: f32,
 }
 
 #[repr(C)]
@@ -973,8 +1006,12 @@ pub struct GpuRenderer {
     scene_msaa_rtv: ComPtr,
     depth_tex: ComPtr,
     depth_dsv: ComPtr,
+    depth_srv: ComPtr,
     depth_msaa_tex: ComPtr,
     depth_msaa_dsv: ComPtr,
+    motion_tex: ComPtr,
+    motion_rtv: ComPtr,
+    motion_srv: ComPtr,
     msaa_samples: u32,
     internal_w: u32,
     internal_h: u32,
@@ -999,10 +1036,14 @@ pub struct GpuRenderer {
     vs_fs: ComPtr,
     ps_upscale: ComPtr,
     ps_overlay: ComPtr,
+    ps_motion: ComPtr,
 
     // Constant & dynamic vertex buffers
     cb_batch: ComPtr,
     cb_upscale: ComPtr,
+    cb_motion: ComPtr,
+    camera_tracker: crate::gpu::motion::CameraMotionTracker,
+    last_reproj: Option<crate::gpu::motion::Mat4>,
     vb: ComPtr,
     vb_capacity_verts: usize,
 
@@ -1042,8 +1083,10 @@ impl Drop for GpuRenderer {
             com_release(self.samp_linear);
             com_release(self.rs_state);
             com_release(self.vb);
+            com_release(self.cb_motion);
             com_release(self.cb_upscale);
             com_release(self.cb_batch);
+            com_release(self.ps_motion);
             com_release(self.ps_overlay);
             com_release(self.ps_upscale);
             com_release(self.vs_fs);
@@ -1054,10 +1097,14 @@ impl Drop for GpuRenderer {
             com_release(self.ov_tex);
             com_release(self.fb_srv);
             com_release(self.fb_tex);
+            com_release(self.motion_srv);
+            com_release(self.motion_rtv);
+            com_release(self.motion_tex);
             com_release(self.depth_msaa_dsv);
             com_release(self.depth_msaa_tex);
             com_release(self.scene_msaa_rtv);
             com_release(self.scene_msaa_tex);
+            com_release(self.depth_srv);
             com_release(self.depth_dsv);
             com_release(self.depth_tex);
             com_release(self.scene_srv);
@@ -1250,6 +1297,12 @@ impl GpuRenderer {
         let vs_fs_blob = compile_shader(compile_fn, HLSL_UPSCALE, c"vs_fullscreen", c"vs_5_0")?;
         let ps_up_blob = compile_shader(compile_fn, HLSL_UPSCALE, c"ps_upscale", c"ps_5_0")?;
         let ps_ov_blob = compile_shader(compile_fn, HLSL_UPSCALE, c"ps_overlay", c"ps_5_0")?;
+        let ps_motion_blob = compile_shader(
+            compile_fn,
+            crate::gpu::motion::HLSL_MOTION_REPROJECTION,
+            c"ps_motion",
+            c"ps_5_0",
+        )?;
 
         let create_vs: unsafe extern "system" fn(
             ComPtr,
@@ -1280,6 +1333,7 @@ impl GpuRenderer {
         let mut vs_fs = null_mut();
         let mut ps_upscale = null_mut();
         let mut ps_overlay = null_mut();
+        let mut ps_motion = null_mut();
 
         unsafe {
             let (p, n) = blob_bytes(vs_pvr2_blob);
@@ -1365,6 +1419,13 @@ impl GpuRenderer {
             if hr < 0 {
                 return Err(format!("CreatePixelShader(overlay) failed: 0x{:08x}", hr as u32));
             }
+
+            let (p, n) = blob_bytes(ps_motion_blob);
+            let hr = create_ps(device, p, n, null_mut(), &mut ps_motion);
+            com_release(ps_motion_blob);
+            if hr < 0 {
+                return Err(format!("CreatePixelShader(motion) failed: 0x{:08x}", hr as u32));
+            }
         }
 
         let cb_batch = Self::create_buffer(
@@ -1377,6 +1438,13 @@ impl GpuRenderer {
         let cb_upscale = Self::create_buffer(
             device,
             std::mem::size_of::<UpscaleCb>() as u32,
+            D3D11_USAGE_DYNAMIC,
+            D3D11_BIND_CONSTANT_BUFFER,
+            D3D11_CPU_ACCESS_WRITE,
+        )?;
+        let cb_motion = Self::create_buffer(
+            device,
+            std::mem::size_of::<MotionCb>() as u32,
             D3D11_USAGE_DYNAMIC,
             D3D11_BIND_CONSTANT_BUFFER,
             D3D11_CPU_ACCESS_WRITE,
@@ -1411,8 +1479,12 @@ impl GpuRenderer {
             scene_msaa_rtv: null_mut(),
             depth_tex: null_mut(),
             depth_dsv: null_mut(),
+            depth_srv: null_mut(),
             depth_msaa_tex: null_mut(),
             depth_msaa_dsv: null_mut(),
+            motion_tex: null_mut(),
+            motion_rtv: null_mut(),
+            motion_srv: null_mut(),
             msaa_samples: 1,
             internal_w: 0,
             internal_h: 0,
@@ -1431,8 +1503,12 @@ impl GpuRenderer {
             vs_fs,
             ps_upscale,
             ps_overlay,
+            ps_motion,
             cb_batch,
             cb_upscale,
+            cb_motion,
+            camera_tracker: crate::gpu::motion::CameraMotionTracker::new(),
+            last_reproj: None,
             vb: null_mut(),
             vb_capacity_verts: 0,
             rs_state,
@@ -1705,6 +1781,10 @@ impl GpuRenderer {
             com_release(self.scene_tex);
             com_release(self.scene_msaa_rtv);
             com_release(self.scene_msaa_tex);
+            com_release(self.motion_srv);
+            com_release(self.motion_rtv);
+            com_release(self.motion_tex);
+            com_release(self.depth_srv);
             com_release(self.depth_dsv);
             com_release(self.depth_tex);
             com_release(self.depth_msaa_dsv);
@@ -1714,6 +1794,10 @@ impl GpuRenderer {
             self.scene_tex = null_mut();
             self.scene_msaa_rtv = null_mut();
             self.scene_msaa_tex = null_mut();
+            self.motion_srv = null_mut();
+            self.motion_rtv = null_mut();
+            self.motion_tex = null_mut();
+            self.depth_srv = null_mut();
             self.depth_dsv = null_mut();
             self.depth_tex = null_mut();
             self.depth_msaa_dsv = null_mut();
@@ -1760,10 +1844,10 @@ impl GpuRenderer {
                 height: h,
                 mip_levels: 1,
                 array_size: 1,
-                format: DXGI_FORMAT_D32_FLOAT,
+                format: DXGI_FORMAT_R32_TYPELESS,
                 sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
                 usage: D3D11_USAGE_DEFAULT,
-                bind_flags: D3D11_BIND_DEPTH_STENCIL,
+                bind_flags: D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE,
                 cpu_access_flags: 0,
                 misc_flags: 0,
             };
@@ -1771,8 +1855,40 @@ impl GpuRenderer {
             if hr < 0 {
                 return Err(format!("CreateTexture2D(depth) failed: 0x{:08x}", hr as u32));
             }
-            if create_dsv(self.device, self.depth_tex, null(), &mut self.depth_dsv) < 0 {
+            let dsv_desc = D3D11DepthStencilViewDesc {
+                format: DXGI_FORMAT_D32_FLOAT,
+                view_dimension: D3D11_DSV_DIMENSION_TEXTURE2D,
+                flags: 0,
+                mip_slice: 0,
+            };
+            if create_dsv(self.device, self.depth_tex, &dsv_desc as *const _ as *const c_void, &mut self.depth_dsv) < 0 {
                 return Err("CreateDepthStencilView(depth) failed".to_owned());
+            }
+            let depth_srv_desc = D3D11ShaderResourceViewDesc {
+                format: DXGI_FORMAT_R32_FLOAT,
+                view_dimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+                most_detailed_mip: 0,
+                mip_levels: 1,
+            };
+            if create_srv(self.device, self.depth_tex, &depth_srv_desc as *const _ as *const c_void, &mut self.depth_srv) < 0 {
+                return Err("CreateShaderResourceView(depth) failed".to_owned());
+            }
+
+            let motion_desc = D3D11Texture2dDesc {
+                width: w,
+                height: h,
+                mip_levels: 1,
+                array_size: 1,
+                format: DXGI_FORMAT_R16G16_FLOAT,
+                sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
+                usage: D3D11_USAGE_DEFAULT,
+                bind_flags: D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                cpu_access_flags: 0,
+                misc_flags: 0,
+            };
+            if create_tex(self.device, &motion_desc, null(), &mut self.motion_tex) >= 0 {
+                let _ = create_rtv(self.device, self.motion_tex, null(), &mut self.motion_rtv);
+                let _ = create_srv(self.device, self.motion_tex, null(), &mut self.motion_srv);
             }
 
             if msaa > 1 {
@@ -1794,6 +1910,8 @@ impl GpuRenderer {
                     return Ok(());
                 }
                 let msaa_depth_desc = D3D11Texture2dDesc {
+                    format: DXGI_FORMAT_D32_FLOAT,
+                    bind_flags: D3D11_BIND_DEPTH_STENCIL,
                     sample_desc: DxgiSampleDesc { count: msaa, quality: 0 },
                     ..depth_desc
                 };
@@ -2343,6 +2461,99 @@ impl GpuRenderer {
         Ok(())
     }
 
+    /// Updates the live SH-4 camera matrix used for `R16G16_FLOAT` motion-vector reprojection.
+    pub fn update_camera_matrix(&mut self, view: Option<crate::gpu::motion::Mat4>) {
+        self.last_reproj = match view {
+            Some(m) => self.camera_tracker.update(m),
+            None => {
+                self.camera_tracker.reset();
+                None
+            }
+        };
+    }
+
+    /// Runs the fullscreen `ps_motion` pass writing per-pixel UV motion vectors to `motion_tex` (`RG16F`).
+    /// Skipped gracefully when MSAA is active (single-sample `depth_srv` is not populated).
+    fn run_motion_pass(&mut self) {
+        if self.msaa_samples > 1
+            || self.motion_rtv.is_null()
+            || self.depth_srv.is_null()
+            || self.ps_motion.is_null()
+        {
+            return;
+        }
+        let (reproj, valid) = match self.last_reproj {
+            Some(m) => (m, 1.0f32),
+            None => (crate::gpu::motion::IDENTITY, 0.0f32),
+        };
+        let cb = MotionCb {
+            reproj,
+            screen_size: [self.internal_w.max(1) as f32, self.internal_h.max(1) as f32],
+            valid_history: valid,
+            pad0: 0.0,
+        };
+        self.write_cb(self.cb_motion, &cb);
+        unsafe {
+            let om_set_rt: unsafe extern "system" fn(ComPtr, u32, *const ComPtr, ComPtr) =
+                std::mem::transmute(vtbl(self.ctx, 33));
+            let rs_set_vp: unsafe extern "system" fn(ComPtr, u32, *const D3D11Viewport) =
+                std::mem::transmute(vtbl(self.ctx, 44));
+            let rs_set_scissor: unsafe extern "system" fn(ComPtr, u32, *const D3D11Rect) =
+                std::mem::transmute(vtbl(self.ctx, 45));
+            let ia_set_il: unsafe extern "system" fn(ComPtr, ComPtr) =
+                std::mem::transmute(vtbl(self.ctx, 17));
+            let ia_set_topo: unsafe extern "system" fn(ComPtr, u32) =
+                std::mem::transmute(vtbl(self.ctx, 24));
+            let vs_set: unsafe extern "system" fn(ComPtr, ComPtr, *const ComPtr, u32) =
+                std::mem::transmute(vtbl(self.ctx, 11));
+            let ps_set: unsafe extern "system" fn(ComPtr, ComPtr, *const ComPtr, u32) =
+                std::mem::transmute(vtbl(self.ctx, 9));
+            let ps_set_cb: unsafe extern "system" fn(ComPtr, u32, u32, *const ComPtr) =
+                std::mem::transmute(vtbl(self.ctx, 16));
+            let ps_set_srv: unsafe extern "system" fn(ComPtr, u32, u32, *const ComPtr) =
+                std::mem::transmute(vtbl(self.ctx, 8));
+            let ps_set_samp: unsafe extern "system" fn(ComPtr, u32, u32, *const ComPtr) =
+                std::mem::transmute(vtbl(self.ctx, 10));
+            let om_set_blend: unsafe extern "system" fn(ComPtr, ComPtr, *const f32, u32) =
+                std::mem::transmute(vtbl(self.ctx, 35));
+            let om_set_depth: unsafe extern "system" fn(ComPtr, ComPtr, u32) =
+                std::mem::transmute(vtbl(self.ctx, 36));
+            let draw: unsafe extern "system" fn(ComPtr, u32, u32) =
+                std::mem::transmute(vtbl(self.ctx, 13));
+
+            let vp = D3D11Viewport {
+                top_left_x: 0.0,
+                top_left_y: 0.0,
+                width: self.internal_w as f32,
+                height: self.internal_h as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            let sc = D3D11Rect {
+                left: 0,
+                top: 0,
+                right: self.internal_w as i32,
+                bottom: self.internal_h as i32,
+            };
+            let bf = [1.0f32; 4];
+            om_set_rt(self.ctx, 1, &self.motion_rtv, null_mut());
+            rs_set_vp(self.ctx, 1, &vp);
+            rs_set_scissor(self.ctx, 1, &sc);
+            om_set_depth(self.ctx, self.depth_off, 0);
+            om_set_blend(self.ctx, self.blend_opaque, bf.as_ptr(), 0xFFFF_FFFF);
+            ia_set_il(self.ctx, null_mut());
+            ia_set_topo(self.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            vs_set(self.ctx, self.vs_fs, null(), 0);
+            ps_set(self.ctx, self.ps_motion, null(), 0);
+            ps_set_cb(self.ctx, 0, 1, &self.cb_motion);
+            ps_set_srv(self.ctx, 0, 1, &self.depth_srv);
+            ps_set_samp(self.ctx, 0, 1, &self.samp_point);
+            draw(self.ctx, 3, 0);
+            let null_srv: ComPtr = null_mut();
+            ps_set_srv(self.ctx, 0, 1, &null_srv);
+        }
+    }
+
     fn run_upscale_and_overlay(
         &mut self,
         target_rtv: ComPtr,
@@ -2522,6 +2733,7 @@ impl GpuBackend for GpuRenderer {
         self.ensure_internal_targets(iw, ih, cfg.msaa_samples)?;
         if scene.scene_id != self.last_scene_id || resized || self.msaa_samples != prev_msaa {
             self.render_3d_scene_to_internal(scene, cfg.aniso_16x)?;
+            self.run_motion_pass();
             self.last_scene_id = scene.scene_id;
         }
         self.run_upscale_and_overlay(
@@ -2928,5 +3140,82 @@ mod tests {
         )
         .expect("HLSL_MOTION_REPROJECTION must compile cleanly");
         unsafe { com_release(blob) };
+    }
+
+    #[test]
+    fn d3d11_motion_vector_rt_produces_exact_uv_shift() {
+        let mut gpu = GpuRenderer::init_offscreen_for_test().expect("D3D11 init failed");
+        gpu.ensure_internal_targets(640, 480, 1).unwrap();
+        assert!(!gpu.motion_tex.is_null(), "R16G16_FLOAT motion_tex must be allocated");
+        assert!(!gpu.motion_rtv.is_null(), "motion_rtv must be allocated");
+        assert!(!gpu.depth_srv.is_null(), "R32_FLOAT depth_srv must be allocated");
+
+        // Frame 1 at origin, Frame 2 shifted +0.2 in NDC (+0.1 in UV).
+        let mut m2 = crate::gpu::motion::IDENTITY;
+        m2[12] = 0.2;
+        gpu.update_camera_matrix(Some(crate::gpu::motion::IDENTITY));
+        gpu.update_camera_matrix(Some(m2));
+        gpu.run_motion_pass();
+
+        let (du, dv) = unsafe {
+            let create_tex: unsafe extern "system" fn(
+                ComPtr,
+                *const D3D11Texture2dDesc,
+                *const D3D11SubresourceData,
+                *mut ComPtr,
+            ) -> HResult = std::mem::transmute(vtbl(gpu.device, 5));
+            let copy_res: unsafe extern "system" fn(ComPtr, ComPtr, ComPtr) =
+                std::mem::transmute(vtbl(gpu.ctx, 47));
+            let map: unsafe extern "system" fn(
+                ComPtr,
+                ComPtr,
+                u32,
+                u32,
+                u32,
+                *mut D3D11MappedSubresource,
+            ) -> HResult = std::mem::transmute(vtbl(gpu.ctx, 14));
+            let unmap: unsafe extern "system" fn(ComPtr, ComPtr, u32) =
+                std::mem::transmute(vtbl(gpu.ctx, 15));
+            let stage_desc = D3D11Texture2dDesc {
+                width: 640,
+                height: 480,
+                mip_levels: 1,
+                array_size: 1,
+                format: DXGI_FORMAT_R16G16_FLOAT,
+                sample_desc: DxgiSampleDesc { count: 1, quality: 0 },
+                usage: D3D11_USAGE_STAGING,
+                bind_flags: 0,
+                cpu_access_flags: D3D11_CPU_ACCESS_READ,
+                misc_flags: 0,
+            };
+            let mut stage = null_mut();
+            assert!(create_tex(gpu.device, &stage_desc, null(), &mut stage) >= 0);
+            copy_res(gpu.ctx, stage, gpu.motion_tex);
+            let mut mapped = D3D11MappedSubresource { data: null_mut(), row_pitch: 0, depth_pitch: 0 };
+            assert!(map(gpu.ctx, stage, 0, D3D11_MAP_READ, 0, &mut mapped) >= 0);
+            let p = (mapped.data as *const u8).add(240 * mapped.row_pitch as usize + 320 * 4) as *const u16;
+            let raw_u = *p;
+            let raw_v = *p.add(1);
+            unmap(gpu.ctx, stage, 0);
+            com_release(stage);
+            (f16_to_f32(raw_u), f16_to_f32(raw_v))
+        };
+        assert!((du - (-0.1)).abs() < 0.01, "expected RG16F du~-0.1, got ({du}, {dv})");
+        assert!(dv.abs() < 0.01, "expected RG16F dv~0.0, got ({du}, {dv})");
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = ((h >> 15) & 1) as u32;
+        let exp = ((h >> 10) & 0x1F) as i32;
+        let mant = (h & 0x3FF) as u32;
+        if exp == 0 {
+            if mant == 0 {
+                return f32::from_bits(sign << 31);
+            }
+            let val = (mant as f32) * (1.0 / 16_777_216.0);
+            return if sign != 0 { -val } else { val };
+        }
+        let bits = (sign << 31) | (((exp - 15 + 127) as u32) << 23) | (mant << 13);
+        f32::from_bits(bits)
     }
 }
