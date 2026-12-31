@@ -8,6 +8,7 @@
 # Immagini e risultati dei controlli locali.
 /shots
 /dist/
+/recompdata/
 
 # Mai dischi, dump, BIOS o asset del gioco.
 *.nrg

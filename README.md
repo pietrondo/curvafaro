@@ -25,7 +25,7 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.4`)
+## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.11`)
 
 `v0.2.2` adds a zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and
 Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback) on top
@@ -82,7 +82,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | **`v0.1.7`** ✅ | **Live 3D Driving & Attract-Mode AOT Completeness** | `pietr-uuew.11` | Shipped: 2-byte aligned prologue discovery, `MOV #imm` switch bounds, VRAM dirty-page texture cache, on-screen AOT stop report. `0x8c0a89ba` and `0x8c02318c` resolved in `v0.2.0`–`v0.2.1`. |
 | **`v0.2.2`** ✅ | **Linux Native X11 Window & Audio** | `pietr-uuew.14` | Shipped zero-dep Linux X11 window (`dlopen("libX11.so.6")`, keyboard→Maple, `F9`, fullscreen) and Linux `pacat`/`aplay` 44.1 kHz stereo audio with pacing & `F9` volume/mute. |
 | **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
-| **`v0.2.5`** | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Add 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines & xBRZ shaders in `F9`; move CRI Sofdec YUV422→RGBA decode to a GPU pixel shader; add VRAM dirty-page tracking, `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present, and true 16:9 widescreen FOV without stretch. |
+| **`v0.2.5`** ✅ | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Shipped: 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines, xBRZ, GPU YUV422 shader decode, VRAM dirty-page texture cache and 16:9 zoom/crop without stretch. Remaining: `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present and true 16:9 widescreen FOV. |
 | **`v0.3.0`** | **Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Add hardware GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
 | **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
 

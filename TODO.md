@@ -4,6 +4,8 @@ Live issue tracking is maintained in **Beads** (`bd`) under epic **`pietr-uuew`*
 This file summarizes the current state and remaining milestones.
 
 ## Done
+- [x] **Repository audit fixes & release `0.2.11` (2026-12-31)**: boot size/known-copy checks, `--verify-disc` exit status, checksum-verified portable Rust installer, protected/atomic VMU saves, reusable software overlay, disc geometry cache, bulk GD-ROM/DMA reads, bounded interpreter PC histogram, dead code removal and module splits (all source files <=600 lines); Windows GNU verbatim-path linker fix for issue #1.
+- [x] **Advanced GPU filters & D3D11 pipeline (`0.2.5`–`0.2.9`, shipped)**: 16x anisotropic filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/scanlines, xBRZ, GPU YUV422 shader decode, VRAM dirty-page texture cache, camera motion vectors (`XMTRX` -> `R16G16_FLOAT`), 16:9 zoom/crop without stretch, and D3D11 state deduplication.
 - [x] **Linux native X11 window & audio backend (`0.2.2`, 2026-12-30)**: zero-dep runtime `dlopen("libX11.so.6")` X11 window (`src/win_stub.rs`) with `WM_DELETE_WINDOW`, `_NET_WM_STATE_FULLSCREEN`, scaling, and keyboard→Maple/`F9` mapping, plus Linux `pacat`/`aplay` 44.1 kHz stereo audio (`src/audio.rs`) with adaptive stretch and wall-clock pacing.
 - [x] **ARMv4T `STRH`/`LDRH`/scaled-register fixes + `0x8c02318c` discovery (`0.2.1`, 2026-12-30)**: fixed positive-offset halfword transfers routed to `multiply_long`, fixed `I` bit & 8-bit immediate offset in `halfword_transfer`, applied barrel shift in `load_store`, and added `sts.l pr,@-r15; mova` prologue discovery (`8,815` functions). Verified on strict native x86-64: `1.9B` FMV `audible=93,096`, `5.6B` `key_ons=32, audible=137,182, polys=3118, tris=17467, bad=0`.
 - [x] **Host AICA audio mixer + Windows `waveOut` + `0x8c0a89ba` discovery (`0.2.0`, 2026-12-30)**: 64-channel PCM16/PCM8/ADPCM mixer (`src/dc/aica.rs`, Flycast-verified `DIPAN`), zero-dep WinMM `waveOut` streaming with adaptive stretch/pacing (`src/audio.rs`) wired to `F9` Master Volume & Mute, VBlank-only frame pacing (`src/game.rs`), and leaf SP-alloc prologue discovery (`0x8c0a89ba`).
@@ -45,10 +47,11 @@ This file summarizes the current state and remaining milestones.
 - [x] Fixed ARMv4T `STRH`/`LDRH`/scaled-register bugs so Sega GT's ARM7 driver outputs live audible audio (`audible=93,096` at `1.9B` FMV, `key_ons=32, audible=137,182` at `5.6B`).
 - [x] Added zero-dep Linux audio backend (`pacat`/`aplay`) alongside native X11 window (`0.2.2`).
 
-### `v0.2.5` — Advanced GPU Video Filters & D3D11 Pipeline Optimizations (`pietr-uuew.13`)
-- [ ] Add 16x Anisotropic Filtering and 2x/4x MSAA to the Direct3D 11 3D PVR2 pass.
-- [ ] Add new GPU post-process filters to `F9` & launcher: **FXAA**, **Lanczos3**, **CRT / Scanlines**, and **xBRZ** alongside FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, and DLSS Auto.
-- [ ] Move CRI Sofdec YUV422→RGBA conversion to a GPU pixel shader, add VRAM dirty-page tracking (skip CPU hashing of static textures), switch swapchain to `DXGI_SWAP_EFFECT_FLIP_DISCARD` with tearing support, and add true 16:9 widescreen FOV without stretch.
+### `v0.2.5` - Advanced GPU Video Filters & D3D11 Pipeline Optimizations (`pietr-uuew.13`)
+- [x] Add 16x Anisotropic Filtering and 2x/4x MSAA to the Direct3D 11 3D PVR2 pass.
+- [x] Add new GPU post-process filters to `F9` & launcher: **FXAA**, **Lanczos3**, **CRT / Scanlines**, and **xBRZ** alongside FSR/RCAS, NIS, Bicubic, Bilinear, Nearest, and DLSS Auto.
+- [x] Move CRI Sofdec YUV422→RGBA conversion to a GPU pixel shader, add VRAM dirty-page tracking (skip CPU hashing of static textures), and add 16:9 crop without stretch.
+- [ ] Optional remaining polish: swapchain `DXGI_SWAP_EFFECT_FLIP_DISCARD` with tearing and true 16:9 widescreen FOV.
 
 ### `v0.3.0` — Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA (`pietr-uuew.14`)
 - [x] Zero-dep Linux X11 window (`dlopen("libX11.so.6")`) and `pacat`/`aplay` audio (`0.2.2`).

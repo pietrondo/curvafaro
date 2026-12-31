@@ -58,6 +58,13 @@ pub fn t(lang: &str, key: &str) -> &'static str {
         "prepare" => {
             if it { "Traduci e compila" } else { "Translate & build" }
         }
+        "install_rust" => {
+            if it {
+                "Installa la toolchain Rust portatile se manca"
+            } else {
+                "Install portable Rust toolchain if missing"
+            }
+        }
         "open_saves" => {
             if it { "Cartella salvataggi" } else { "Open Saves" }
         }

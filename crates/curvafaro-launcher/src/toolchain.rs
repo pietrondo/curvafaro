@@ -118,11 +118,10 @@ fn install_portable(data_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<Pa
 
     if cfg!(windows) {
         let installer = temp_dir.join("rustup-init.exe");
-        let sha = temp_dir.join("rustup-init.exe.sha256");
         let url =
-            "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe";
+            "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe";
         on_line("progress 0 0/5 Downloading portable Rust toolchain (~250 MB, no admin rights)");
-        download_verified(url, &installer, &sha)?;
+        download_verified(url, &installer, RUSTUP_WINDOWS_SHA256)?;
         on_line("progress 0 0/5 Installing portable Rust toolchain (x86_64-pc-windows-gnu)");
         let status = Command::new(&installer)
             .args([
@@ -147,11 +146,9 @@ fn install_portable(data_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<Pa
         }
     } else {
         let installer = temp_dir.join("rustup-init");
-        let sha = temp_dir.join("rustup-init.sha256");
-        let url =
-            "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init";
+        let url = "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init";
         on_line("progress 0 0/5 Downloading portable Rust toolchain (~250 MB, no admin rights)");
-        download_verified(url, &installer, &sha)?;
+        download_verified(url, &installer, RUSTUP_LINUX_SHA256)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -187,6 +184,11 @@ fn install_portable(data_dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<Pa
         )
     })
 }
+
+const RUSTUP_WINDOWS_SHA256: &str =
+    "0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b";
+const RUSTUP_LINUX_SHA256: &str =
+    "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13";
 
 fn parse_sha256(text: &str) -> Option<String> {
     let token = text.split_whitespace().next()?;
@@ -235,23 +237,10 @@ fn file_sha256(path: &Path) -> Result<String, String> {
     }
 }
 
-fn download_verified(url: &str, dest: &Path, sha_dest: &Path) -> Result<(), String> {
+fn download_verified(url: &str, dest: &Path, expected: &str) -> Result<(), String> {
     download_to_file(url, dest)?;
-    let sha_url = format!("{url}.sha256");
-    if let Err(error) = download_to_file(&sha_url, sha_dest) {
-        let _ = std::fs::remove_file(dest);
-        return Err(format!("Cannot download installer checksum {sha_url}: {error}"));
-    }
-    let expected = std::fs::read_to_string(sha_dest)
-        .ok()
-        .and_then(|text| parse_sha256(&text));
-    let _ = std::fs::remove_file(sha_dest);
-    let Some(expected) = expected else {
-        let _ = std::fs::remove_file(dest);
-        return Err(format!("Invalid Rust toolchain checksum from {sha_url}."));
-    };
     let actual = file_sha256(dest)?;
-    if !checksum_matches(&expected, &actual) {
+    if !checksum_matches(expected, &actual) {
         let _ = std::fs::remove_file(dest);
         return Err(format!(
             "Downloaded Rust toolchain failed SHA-256 verification (expected {expected}, got {actual})."
@@ -313,6 +302,8 @@ mod tests {
         assert!(parse_sha256("not-a-hash").is_none());
         assert!(checksum_matches("ABC", "abc"));
         assert!(!checksum_matches("abc", "abd"));
+        assert!(checksum_matches(RUSTUP_WINDOWS_SHA256, RUSTUP_WINDOWS_SHA256));
+        assert!(checksum_matches(RUSTUP_LINUX_SHA256, RUSTUP_LINUX_SHA256));
     }
 
     #[test]
