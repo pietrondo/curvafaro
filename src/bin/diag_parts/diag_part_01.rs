@@ -14,40 +14,40 @@ mod gen {
 }
 
 #[cfg(windows)]
-#[path = "../canvas.rs"]
+#[path = "../../canvas.rs"]
 mod canvas;
 #[cfg(not(windows))]
-#[path = "../canvas_sw.rs"]
+#[path = "../../canvas_sw.rs"]
 mod canvas;
-#[path = "../dc/mod.rs"]
+#[path = "../../dc/mod.rs"]
 mod dc;
-#[path = "../disc.rs"]
+#[path = "../../disc.rs"]
 mod disc;
-#[path = "../font.rs"]
+#[path = "../../font.rs"]
 mod font;
-#[path = "../game.rs"]
+#[path = "../../game.rs"]
 mod game;
-#[path = "../gpu/mod.rs"]
+#[path = "../../gpu/mod.rs"]
 mod gpu;
-#[path = "../settings.rs"]
+#[path = "../../settings.rs"]
 mod settings;
-#[path = "../sh4/mod.rs"]
+#[path = "../../sh4/mod.rs"]
 mod sh4;
-#[path = "../sha256.rs"]
+#[path = "../../sha256.rs"]
 mod sha256;
-#[path = "../verify.rs"]
+#[path = "../../verify.rs"]
 mod verify;
-#[path = "../audio.rs"]
+#[path = "../../audio.rs"]
 mod audio;
-#[path = "../boot.rs"]
+#[path = "../../boot.rs"]
 mod boot;
-#[path = "../png.rs"]
+#[path = "../../png.rs"]
 mod png;
 #[cfg(windows)]
-#[path = "../win.rs"]
+#[path = "../../win.rs"]
 mod win;
 #[cfg(not(windows))]
-#[path = "../win_stub.rs"]
+#[path = "../../win_stub.rs"]
 mod win;
 
 
@@ -114,7 +114,7 @@ fn print_ta_packet_tail(label: &str, packets: &[[u8; 32]], count: usize) {
     }
 }
 
-const EXTRA_FUNCTIONS: &str = include_str!("../../functions.extra");
+const EXTRA_FUNCTIONS: &str = include_str!("../../../functions.extra");
 const PAL_VECTOR_TEMPLATE: u32 = 0x8C19_3E38;
 const PAL_VECTOR_RUNTIME: u32 = 0x8C00_0600;
 const PAL_VECTOR_RELOCATED_LITERAL: u32 = 0x8C19_402C;
