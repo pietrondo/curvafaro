@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-31
+
+### Fixed
+- **Windows GNU build path (`src/launcher.rs`)**: strip the `\\?\` verbatim prefix from the canonicalized build root before running Cargo, fixing MinGW `ld: cannot open output file \\...\build_script_build.exe: No such file or directory` during `curvafaro-launcher prepare` (issue #1).
+
 ## [0.2.10] - 2026-12-31
 
 **Repository audit fixes: safer disc loading and verification, verified Rust installer downloads, protected VMU saves, faster I/O and software overlay, and dead-code cleanup.**

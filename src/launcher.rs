@@ -232,6 +232,26 @@ fn workspace() -> PathBuf {
     crate::data_dir().join("cache").join("native-build")
 }
 
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_owned());
+        }
+    }
+    path
+}
+
+fn normalize_build_root(root: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(root)
+        .map(strip_verbatim_prefix)
+        .map_err(|e| e.to_string())
+}
+
 fn binary(root: &Path) -> PathBuf {
     let exe = if cfg!(windows) { "segagt.exe" } else { "segagt" };
     root.join("target").join("release").join(exe)
@@ -418,7 +438,7 @@ pub fn prepare(disc: &str) -> Result<(), String> {
         fs::write(&manifest_path, workspace_toml).map_err(|e| e.to_string())?;
     }
 
-    let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let root = normalize_build_root(&root)?;
     let status = run_cargo(&root, lang)?;
     if !status.success() {
         let reason = lang.text(
@@ -546,6 +566,20 @@ mod tests {
             ("src/main.rs", b"fn seeds_v2() {}".to_vec()),
         ];
         assert_ne!(first, translation_identity(&program, &changed));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_build_root_drops_verbatim_prefix_for_mingw_ld() {
+        let path = PathBuf::from(
+            r"\\?\C:\Users\Alice\AppData\Roaming\curvafaro\cache\native-build",
+        );
+        assert_eq!(
+            strip_verbatim_prefix(path),
+            PathBuf::from(r"C:\Users\Alice\AppData\Roaming\curvafaro\cache\native-build")
+        );
+        let unc = PathBuf::from(r"\\?\UNC\server\share\curvafaro");
+        assert_eq!(strip_verbatim_prefix(unc), PathBuf::from(r"\\server\share\curvafaro"));
     }
 
     #[test]
