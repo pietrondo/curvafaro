@@ -60,6 +60,20 @@ impl eframe::App for LauncherApp {
                 });
             });
 
+        egui::TopBottomPanel::bottom("footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(NAVY_PANEL)
+                    .inner_margin(egui::Margin::symmetric(16, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Curvafaro v{}", env!("CARGO_PKG_VERSION")))
+                        .color(INK_MUTED)
+                        .size(11.0),
+                );
+            });
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -231,6 +245,9 @@ impl eframe::App for LauncherApp {
                         let up_label = match self.settings.upscaler.as_str() {
                             "nis" => "NIS Sharpen",
                             "bicubic" => "Bicubic",
+                            "lanczos3" => "Lanczos3",
+                            "xbrz" => "xBRZ Smooth",
+                            "crt" => "CRT Scanline",
                             "bilinear" => "Bilinear",
                             "nearest" => "Nearest",
                             "dlss" => "DLSS (Auto -> FSR)",
@@ -243,6 +260,9 @@ impl eframe::App for LauncherApp {
                                     ("fsr", "FSR / RCAS"),
                                     ("nis", "NIS Sharpen"),
                                     ("bicubic", "Bicubic"),
+                                    ("lanczos3", "Lanczos3"),
+                                    ("xbrz", "xBRZ Smooth"),
+                                    ("crt", "CRT Scanline"),
                                     ("bilinear", "Bilinear"),
                                     ("nearest", "Nearest"),
                                     ("dlss", "DLSS (Auto -> FSR)"),
@@ -261,7 +281,7 @@ impl eframe::App for LauncherApp {
 
                 ui.add_space(12.0);
 
-                ui.checkbox(&mut self.install_rust, t(&lang, "install_rust"));
+                self.install_rust_checkbox(ui);
                 ui.add_space(8.0);
 
                 // Main actions.
@@ -454,5 +474,42 @@ mod tests {
         let icon = eframe::icon_data::from_png_bytes(CURVAFARO_LOGO).unwrap();
         assert!(icon.width > 0 && icon.height > 0);
         assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    }
+
+    fn run_checkbox_frame(
+        ctx: &egui::Context,
+        app: &mut LauncherApp,
+        events: Vec<egui::Event>,
+    ) -> egui::Rect {
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut rect = egui::Rect::NOTHING;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                rect = app.install_rust_checkbox(ui).rect;
+            });
+        });
+        rect
+    }
+
+    #[test]
+    fn install_rust_checkbox_defaults_on_and_toggles() {
+        let dir = std::env::temp_dir().join(format!("curvafaro-gui-checkbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = egui::Context::default();
+        let mut app = LauncherApp::new_with_ctx(&ctx, Settings::default(), dir.clone());
+        assert!(app.install_rust);
+        let rect = run_checkbox_frame(&ctx, &mut app, vec![]);
+        let pos = egui::pos2(rect.left() + rect.height() * 0.5, rect.center().y);
+        run_checkbox_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        run_checkbox_frame(&ctx, &mut app, vec![button(true)]);
+        run_checkbox_frame(&ctx, &mut app, vec![button(false)]);
+        assert!(!app.install_rust);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

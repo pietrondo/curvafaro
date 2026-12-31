@@ -45,7 +45,11 @@ pub struct LauncherApp {
 }
 
 impl LauncherApp {
-    fn new(cc: &eframe::CreationContext<'_>, mut settings: Settings, data_dir: PathBuf) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, settings: Settings, data_dir: PathBuf) -> Self {
+        Self::new_with_ctx(&cc.egui_ctx, settings, data_dir)
+    }
+
+    fn new_with_ctx(ctx: &egui::Context, mut settings: Settings, data_dir: PathBuf) -> Self {
         if settings.disc_path.trim().is_empty() {
             if let Some(found) = runner::detect_default_disc() {
                 settings.disc_path = found.display().to_string();
@@ -55,7 +59,7 @@ impl LauncherApp {
         let _ = settings.save(&settings_path);
         let status = t(&settings.ui_language, "status_ready").to_owned();
         let (tx, rx) = mpsc::channel();
-        let logo = load_logo(&cc.egui_ctx);
+        let logo = load_logo(ctx);
         Self {
             settings,
             data_dir,
@@ -74,6 +78,11 @@ impl LauncherApp {
 
     fn save_settings(&self) {
         let _ = self.settings.save(&self.settings_path);
+    }
+
+    fn install_rust_checkbox(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        let lang = self.settings.ui_language.clone();
+        ui.checkbox(&mut self.install_rust, t(&lang, "install_rust"))
     }
 
     fn push_log(&mut self, line: &str) {

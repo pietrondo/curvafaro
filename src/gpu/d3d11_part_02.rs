@@ -354,18 +354,38 @@ float4 sample_xbrz(float2 uv) {
     return float4(saturate(lerp(lin, edge_mix, 0.65)), 1.0);
 }
 
-// Soft CRT scanline + subtle shadow-mask triad + gentle vignette.
+// Curved CRT: barrel distortion, phosphor grille, sharpness-driven scanlines,
+// soft halation and vignette. Outside the tube mask returns black.
 float4 sample_crt(float2 uv, float sharp) {
-    float3 c = sample_fsr_rcas(uv, sharp).rgb;
-    float scan = sin(uv.y * tex_h * 3.14159265 * 2.0);
-    float scan_mul = lerp(1.0, 0.84 + 0.16 * (0.5 + 0.5 * scan), 0.75);
-    float triad = fmod(floor(uv.x * tex_w * 3.0), 3.0);
-    float3 mask = (triad < 1.0) ? float3(1.04, 0.96, 0.96)
-                : (triad < 2.0) ? float3(0.96, 1.04, 0.96)
-                                : float3(0.96, 0.96, 1.04);
     float2 centered = uv * 2.0 - 1.0;
-    float vig = 1.0 - dot(centered, centered) * 0.08;
-    return float4(saturate(c * scan_mul * mask * vig), 1.0);
+    float r2 = dot(centered, centered);
+    float2 curved = centered * (1.0 + 0.045 * r2);
+    float2 suv = curved * 0.5 + 0.5;
+    float2 edge = min(suv, 1.0 - suv);
+    float tube = saturate(min(edge.x, edge.y) * tex_h * 0.09);
+    if (tube <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    float3 c = sample_fsr_rcas(saturate(suv), sharp).rgb;
+    float scan = 0.5 + 0.5 * sin(suv.y * tex_h * 3.14159265 * 2.0);
+    float scan_depth = lerp(0.30, 0.75, saturate(sharp));
+    float scan_mul = lerp(1.0, 0.72 + 0.28 * scan, scan_depth);
+    float triad_pos = suv.x * tex_w * 3.0;
+    float3 mask = float3(
+        0.92 + 0.16 * saturate(cos(triad_pos * 2.0943951)),
+        0.92 + 0.16 * saturate(cos((triad_pos - 1.0) * 2.0943951)),
+        0.92 + 0.16 * saturate(cos((triad_pos - 2.0) * 2.0943951))
+    );
+    float3 gn = src_tex.Sample(lin_samp, saturate(suv + float2(0.0, -2.0 * inv_h))).rgb;
+    float3 gs = src_tex.Sample(lin_samp, saturate(suv + float2(0.0,  2.0 * inv_h))).rgb;
+    float3 gw = src_tex.Sample(lin_samp, saturate(suv + float2(-2.0 * inv_w, 0.0))).rgb;
+    float3 ge = src_tex.Sample(lin_samp, saturate(suv + float2( 2.0 * inv_w, 0.0))).rgb;
+    float3 glow = max(gn - 0.6, 0.0) + max(gs - 0.6, 0.0)
+                + max(gw - 0.6, 0.0) + max(ge - 0.6, 0.0);
+    c += glow * 0.12;
+    float vig = saturate(1.0 - r2 * 0.16);
+    float3 shaded = c * scan_mul * mask * (0.72 + 0.28 * vig) * tube;
+    return float4(saturate(shaded * 1.12), 1.0);
 }
 
 // Compact single-pass FXAA luma-gradient edge antialiasing.
@@ -418,7 +438,14 @@ float3 sample_bloom(float2 uv) {
         float bright = saturate((lm - 0.72) / 0.28);
         acc += s * (bright * bright);
     }
-    return acc * (1.0 / 8.0);
+    // Subtle wide horizontal streak around bright highlights.
+    float2 wide = float2(inv_w * 9.0, 0.0);
+    float3 streak = src_tex.Sample(lin_samp, saturate(uv + wide)).rgb
+                  + src_tex.Sample(lin_samp, saturate(uv - wide)).rgb
+                  + src_tex.Sample(lin_samp, saturate(uv + wide * 2.0)).rgb
+                  + src_tex.Sample(lin_samp, saturate(uv - wide * 2.0)).rgb;
+    float sl = luma(streak) * 0.25;
+    return acc * (1.0 / 8.0) + streak * saturate((sl - 0.7) * 3.0) * 0.09;
 }
 
 float3 apply_cinematic_fx(float2 uv, float3 c, bool has_depth) {
@@ -438,7 +465,10 @@ float3 apply_cinematic_fx(float2 uv, float3 c, bool has_depth) {
     mapped = saturate((mapped - 0.5) * 1.06 + 0.5);
     float lm = luma(mapped);
     mapped = saturate(lerp(float3(lm, lm, lm), mapped, 1.08));
-    return mapped;
+    // 4) Gentle cinematic vignette.
+    float2 vc = uv * 2.0 - 1.0;
+    float vig = saturate(1.0 - dot(vc, vc) * 0.14);
+    return saturate(mapped * (0.86 + 0.14 * vig));
 }
 
 float4 ps_upscale(FSOut i) : SV_Target {
