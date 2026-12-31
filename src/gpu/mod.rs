@@ -9,8 +9,10 @@
 
 #[cfg(windows)]
 mod d3d11;
+#[cfg(target_os = "linux")]
+mod glx;
 pub mod motion;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub;
 
 use crate::dc::pvr2_ta::TaScene;
@@ -101,7 +103,9 @@ pub struct OverlayLayer<'a> {
 
 #[cfg(windows)]
 pub use d3d11::GpuRenderer;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use glx::GpuRenderer;
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use stub::GpuRenderer;
 
 /// Computes aspect-preserving viewport `(x, y, w, h)` inside `(win_w, win_h)`.

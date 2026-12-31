@@ -83,7 +83,7 @@ Tracked live in Beads under epic `pietr-uuew` (label `curvafaro`) and mirrored i
 | **`v0.2.2`** ✅ | **Linux Native X11 Window & Audio** | `pietr-uuew.14` | Shipped zero-dep Linux X11 window (`dlopen("libX11.so.6")`, keyboard→Maple, `F9`, fullscreen) and Linux `pacat`/`aplay` 44.1 kHz stereo audio with pacing & `F9` volume/mute. |
 | **`v0.2.1`** ✅ | **Live Audible AICA Audio & `0x8c02318c` fix** | `pietr-uuew.12` | Shipped: fixed ARMv4T `STRH`/`LDRH` (`U=1` + immediate offset) and scaled `load_store` barrel shift (`key_ons=32`, `audible=93,096` FMV / `137,182` `5.6B`), plus `sts.l pr; mova` AOT discovery (`8,815` functions, `5.6B` zero-stop). |
 | **`v0.2.5`** ✅ | **Advanced GPU Video Filters & D3D11 Optimizations** | `pietr-uuew.13` | Shipped: 16x Anisotropic Filtering, 2x/4x MSAA, FXAA, Lanczos3, CRT/Scanlines, xBRZ, GPU YUV422 shader decode, VRAM dirty-page texture cache and 16:9 zoom/crop without stretch. Remaining: `DXGI_SWAP_EFFECT_FLIP_DISCARD` low-latency present and true 16:9 widescreen FOV. |
-| **`v0.3.0`** | **Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA** | `pietr-uuew.14` | Add hardware GPU & gamepad parity on Linux x86-64 plus clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
+| **`v0.3.0`** | **Linux GPU Acceleration (OpenGL/GLX) & Multi-Platform QA** | `pietr-uuew.14` | Shipped zero-dep Linux GLX/OpenGL 3.3 hardware PVR2 + upscaler/overlay renderer. Remaining: Linux gamepad polling and clean-PC RecompLauncher Easy Setup validation on Windows and Linux. |
 | **`v0.4.0`** | **Modding Support (HD Textures, Physics & VFS)** | `pietr-uuew.10` | Data-driven GD-ROM VFS overrides from `mods/`, hash-based HD texture replacement in the GPU texture cache, car/track/camera/60fps hooks, and mod manager integration in `curvafaro-launcher`, `F9`, and RecompLauncher (`mods: true`). |
 
 ## Your copy (required files & checksums)
@@ -242,7 +242,7 @@ Linux, controlli live e menu `F9`), non una schermata diagnostica né la gara
 di pratica. Il
 Single Race, 3D Car Select e audio AICA stereo 44.1 kHz sono attivi su Windows
 (D3D11 + `waveOut`) e Linux (X11 via `dlopen` + `pacat`/`aplay`) in `v0.2.2`.
-CHD, GDI e GPU hardware Vulkan/wgpu su Linux (`v0.3.0`) restano da implementare.
+CHD e GDI restano da implementare; su Linux la GPU hardware passa da OpenGL/GLX (`dlopen` di `libGL.so.1`).
 
 Verifica il manifest con `tools/check-recomplauncher.py --schema <schema-sdk>`
 e aggiungi `--zip <archivio>` per verificare il contenuto del pacchetto.
@@ -321,7 +321,7 @@ flow is adapted, not assumed.
 - The practice race (`--play`, `--self-test`) is a declared fallback. Its car uses the
   values the original binary stores (`--mechanics`), but it is not the original code path.
 - Two European PAL 1.000 copies are verified (`.nrg` and `Sega GT (Europe)[DCP].cdi`); plain `.iso` is untested; `.chd`/`.gdi` are unsupported.
-- Windows uses Direct3D 11 + WinMM `waveOut` + XInput; Linux x86-64 uses the zero-dep runtime X11 window (`dlopen("libX11.so.6")`, CPU software present) and `pacat`/`aplay` audio (`v0.2.2`). Vulkan/wgpu GPU acceleration and gamepad polling on Linux remain planned for `v0.3.0`. Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
+- Windows uses Direct3D 11 + WinMM `waveOut` + XInput; Linux x86-64 uses the zero-dep runtime X11 window (`dlopen("libX11.so.6")`), a zero-dep OpenGL 3.3 / GLX hardware renderer (`dlopen("libGL.so.1")`, PVR2 3D, FSR/NIS/Lanczos3/CRT/xBRZ upscalers, FXAA, cinematic FX, MSAA and overlays with CPU software fallback) and `pacat`/`aplay` audio (`v0.2.2`). Linux gamepad polling and clean-PC QA remain open for `v0.3.0`. Dreamcast VMU saves persist to `{data}/saves/vmu_a1.bin`.
 - Clean-PC RecompLauncher QA across both Windows and Linux remains open on the release checklist above.
 
 ## Pubblicazione
@@ -333,7 +333,7 @@ flow is adapted, not assumed.
    sull'archivio di release.
 3. `git log --all --name-only` nel clone di release — nessun file vietato nella storia.
 
-Stato attuale (`v0.2.13`): **preview Windows + Linux X11/audio pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte l'accelerazione GPU Vulkan/wgpu su Linux (`v0.3.0`) e la QA finale su PC pulito.
+Stato attuale (`v0.2.13`): **preview Windows + Linux X11/audio/OpenGL GLX pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte la QA finale su PC pulito e il gamepad Linux per `v0.3.0`.
 
 ## Licence
 

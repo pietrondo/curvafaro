@@ -203,6 +203,24 @@
           }
         },
         {
+          "label": "Lanczos3",
+          "set": {
+            "upscaler": "\"lanczos3\""
+          }
+        },
+        {
+          "label": "xBRZ Smooth",
+          "set": {
+            "upscaler": "\"xbrz\""
+          }
+        },
+        {
+          "label": "CRT Scanline",
+          "set": {
+            "upscaler": "\"crt\""
+          }
+        },
+        {
           "label": "Bilinear",
           "set": {
             "upscaler": "\"bilinear\""
@@ -319,10 +337,11 @@
     "linux": {
       "minimum": {
         "os": "Linux x86-64 (64-bit)",
+        "gpu": "OpenGL 3.3 compatible GPU (CPU software fallback included)",
         "ram": "4 GB",
         "storage": "2 GB free space (plus your Sega GT .nrg or .cdi image)"
       }
     },
-    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and your platform C/C++ linker. Windows is the tested interactive platform; the Linux build includes the native launcher GUI, CLI/AOT runtime, and the X11 window with pacat/aplay audio (CPU software rendering). No SEGA assets or generated code are shipped."
+    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and your platform C/C++ linker. Windows is the tested interactive platform; the Linux build includes the native launcher GUI, CLI/AOT runtime, the X11 window with OpenGL/GLX hardware rendering and pacat/aplay audio. No SEGA assets or generated code are shipped."
   }
 }

@@ -54,9 +54,10 @@ This file summarizes the current state and remaining milestones.
 - [x] Move CRI Sofdec YUV422→RGBA conversion to a GPU pixel shader, add VRAM dirty-page tracking (skip CPU hashing of static textures), and add 16:9 crop without stretch.
 - [ ] Optional remaining polish: swapchain `DXGI_SWAP_EFFECT_FLIP_DISCARD` with tearing and true 16:9 widescreen FOV.
 
-### `v0.3.0` — Linux GPU Acceleration (Vulkan/wgpu) & Multi-Platform QA (`pietr-uuew.14`)
+### `v0.3.0` - Linux GPU Acceleration (OpenGL/GLX) & Multi-Platform QA (`pietr-uuew.14`)
 - [x] Zero-dep Linux X11 window (`dlopen("libX11.so.6")`) and `pacat`/`aplay` audio (`0.2.2`).
-- [ ] Add hardware GPU renderer (Vulkan/wgpu) and gamepad polling on Linux x86-64.
+- [x] Zero-dep Linux OpenGL 3.3 / GLX hardware renderer (`dlopen("libGL.so.1")`): PVR2 3D, YUV422 shader decode, texture cache, MSAA, all upscalers/FXAA/cinematic FX, overlay compositing and CPU fallback (`src/gpu/glx*.rs`, tested on Mesa llvmpipe under WSLg).
+- [ ] Add Linux gamepad polling on x86-64.
 - [ ] Complete clean-PC end-to-end RecompLauncher Easy Setup (`--install-rust`) QA on Windows and Linux.
 
 ### `v0.4.0` — Modding Architecture (`pietr-uuew.10`)

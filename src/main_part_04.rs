@@ -103,7 +103,14 @@ fn run_app(
     let mut audio_out = if !background { audio::Output::open() } else { None };
     let mut gpu = if !background {
         window.as_ref().and_then(|w| {
-            match gpu::GpuRenderer::for_hwnd(w.raw_hwnd(), win_w as u32, win_h as u32) {
+            #[cfg(target_os = "linux")]
+            let created = {
+                let (display, xid) = w.x11_window();
+                gpu::GpuRenderer::for_x11(display, xid, win_w as u32, win_h as u32)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let created = gpu::GpuRenderer::for_hwnd(w.raw_hwnd(), win_w as u32, win_h as u32);
+            match created {
                 Ok(r) => {
                     let info = gpu::GpuBackend::info(&r);
                     eprintln!(

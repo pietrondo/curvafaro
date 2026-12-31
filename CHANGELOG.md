@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Linux OpenGL/GLX GPU renderer (`src/gpu/glx*.rs`)**: zero-dep hardware PVR2 3D, GPU YUV422 decode, VRAM texture cache, MSAA, FSR/NIS/Bicubic/Lanczos3/xBRZ/CRT upscalers, FXAA, cinematic FX and overlay compositing via `dlopen("libGL.so.1")`, with CPU fallback when GLX/OpenGL 3.3 is unavailable.
+- **RecompLauncher profile (`recomplauncher.json`)**: launcher upscaler choices now include Lanczos3, xBRZ Smooth and CRT Scanline; Linux minimum lists OpenGL 3.3 with CPU fallback.
+
 ## [0.2.13] - 2026-12-31
 
 ### Added

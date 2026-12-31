@@ -219,7 +219,7 @@ jobs:
             "" \
             "### Platforms" \
             "- **Windows x64** (\`curvafaro-${VERSION}-windows-x64.zip\`): native launcher GUI + Win32 game window + local AOT build." \
-            "- **Linux x86-64** (\`curvafaro-${VERSION}-linux-x86_64.tar.gz\`): native launcher GUI + CLI/AOT runtime (interactive Linux game window is pending \`wgpu\`/\`winit\` integration)." \
+            "- **Linux x86-64** (\`curvafaro-${VERSION}-linux-x86_64.tar.gz\`): native launcher GUI + CLI/AOT runtime + native X11 window with OpenGL/GLX hardware rendering and pacat/aplay audio." \
             "" \
             "### Highlights" \
             '- Dual `.nrg` and `.cdi` support (dynamic 2048/2336/2352-byte ISO9660 geometry + DiscJuggler CDI TOC parser)' \

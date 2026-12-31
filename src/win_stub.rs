@@ -393,6 +393,10 @@ mod imp {
             std::ptr::null_mut()
         }
 
+        pub fn x11_window(&self) -> (*mut c_void, u64) {
+            (self.display, self.window as u64)
+        }
+
         pub fn set_title(&self, text: &str) {
             if let Ok(c) = CString::new(text) {
                 // SAFETY: display and window are valid until Drop.

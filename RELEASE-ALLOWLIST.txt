@@ -124,6 +124,13 @@ src/gpu/d3d11_part_05.rs
 src/gpu/d3d11_part_06.rs
 src/gpu/d3d11_part_07.rs
 src/gpu/d3d11_part_08.rs
+src/gpu/glx.rs
+src/gpu/glx_part_01.rs
+src/gpu/glx_part_02.rs
+src/gpu/glx_part_03.rs
+src/gpu/glx_part_04.rs
+src/gpu/glx_part_05.rs
+src/gpu/glx_part_06.rs
 src/launcher_part_01.rs
 src/launcher_part_02.rs
 src/main_part_01.rs
