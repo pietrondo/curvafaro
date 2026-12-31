@@ -11,6 +11,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../../src/sha256.rs"]
+mod sha256;
+
 fn exe_name(stem: &str) -> String {
     if cfg!(windows) {
         format!("{stem}.exe")
@@ -201,44 +204,12 @@ fn checksum_matches(expected: &str, actual: &str) -> bool {
 }
 
 fn file_sha256(path: &Path) -> Result<String, String> {
-    if cfg!(windows) {
-        let path_str = path
-            .to_str()
-            .ok_or_else(|| "Toolchain path is not valid UTF-8.".to_owned())?;
-        let escaped = path_str.replace('\'', "''");
-        let script = format!("(Get-FileHash -Algorithm SHA256 -LiteralPath '{escaped}').Hash");
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .output()
-            .map_err(|e| format!("Could not start PowerShell to hash Rust toolchain: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to hash {}: {}",
-                path.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_ascii_lowercase())
-    } else {
-        let output = Command::new("sha256sum")
-            .arg(path)
-            .output()
-            .map_err(|e| format!("Could not start sha256sum to hash Rust toolchain: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to hash {}: {}",
-                path.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let hex = text.split_whitespace().next().unwrap_or("");
-        parse_sha256(hex).ok_or_else(|| format!("Could not parse sha256sum for {}", path.display()))
-    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("Failed to read {} for hashing: {error}", path.display()))?;
+    Ok(sha256::sha256(&bytes))
 }
 
-fn download_verified(url: &str, dest: &Path, expected: &str) -> Result<(), String> {
-    download_to_file(url, dest)?;
+fn verify_downloaded(dest: &Path, expected: &str) -> Result<(), String> {
     let actual = file_sha256(dest)?;
     if !checksum_matches(expected, &actual) {
         let _ = std::fs::remove_file(dest);
@@ -247,6 +218,11 @@ fn download_verified(url: &str, dest: &Path, expected: &str) -> Result<(), Strin
         ));
     }
     Ok(())
+}
+
+fn download_verified(url: &str, dest: &Path, expected: &str) -> Result<(), String> {
+    download_to_file(url, dest)?;
+    verify_downloaded(dest, expected)
 }
 
 fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
@@ -304,6 +280,23 @@ mod tests {
         assert!(!checksum_matches("abc", "abd"));
         assert!(checksum_matches(RUSTUP_WINDOWS_SHA256, RUSTUP_WINDOWS_SHA256));
         assert!(checksum_matches(RUSTUP_LINUX_SHA256, RUSTUP_LINUX_SHA256));
+    }
+
+    #[test]
+    fn wrong_installer_checksum_is_rejected_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("curvafaro-toolchain-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rustup-init.exe");
+        std::fs::write(&file, b"not the official installer").unwrap();
+        let actual = file_sha256(&file).unwrap();
+        assert!(verify_downloaded(&file, &actual).is_ok());
+        assert!(file.is_file());
+        std::fs::write(&file, b"tampered").unwrap();
+        let error = verify_downloaded(&file, &actual).unwrap_err();
+        assert!(error.contains("SHA-256"));
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

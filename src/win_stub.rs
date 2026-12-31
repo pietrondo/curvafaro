@@ -14,11 +14,13 @@ mod imp {
     const RTLD_LAZY: c_int = 1;
     const KEY_PRESS: c_int = 2;
     const KEY_RELEASE: c_int = 3;
+    const FOCUS_OUT: c_int = 10;
     const CLIENT_MESSAGE: c_int = 33;
     const KEY_PRESS_MASK: c_long = 1 << 0;
     const KEY_RELEASE_MASK: c_long = 1 << 1;
     const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
     const EXPOSURE_MASK: c_long = 1 << 15;
+    const FOCUS_CHANGE_MASK: c_long = 1 << 21;
     const Z_PIXMAP: c_int = 2;
 
     /// Matches the Win32 VK codes polled by `main.rs` and `settings.rs`.
@@ -288,28 +290,13 @@ mod imp {
         }
     }
 
-    pub fn poll_pad_from_keyboard(pad: &mut crate::dc::mem::Pad) {
-        let mut buttons = 0u16;
-        if key_down(0x0D) { buttons |= 0x0008; } // Enter = START
-        if key_down(0x5A) || key_down(0x20) { buttons |= 0x0004; } // Z / Space = A
-        if key_down(0x58) || key_down(0x08) { buttons |= 0x0002; } // X / BackSpace = B
-        if key_down(0x41) { buttons |= 0x0400; } // A = X
-        if key_down(0x53) { buttons |= 0x0200; } // S = Y
-        if key_down(0x26) { buttons |= 0x0010; } // Up
-        if key_down(0x28) { buttons |= 0x0020; } // Down
-        if key_down(0x25) { buttons |= 0x0040; } // Left
-        if key_down(0x27) { buttons |= 0x0080; } // Right
-        pad.buttons = buttons;
-        pad.joy_x = if key_down(0x25) {
-            0x00
-        } else if key_down(0x27) {
-            0xFF
-        } else {
-            0x80
-        };
-        pad.right_trigger = if key_down(0x57) || key_down(0xA1) { 0xFF } else { 0 };
-        pad.left_trigger = if key_down(0x51) || key_down(0xA0) { 0xFF } else { 0 };
+    fn clear_keys() {
+        for key in KEY_STATE.iter() {
+            key.store(false, Ordering::Relaxed);
+        }
     }
+
+    include!("win_stub_pad.rs");
 
     pub fn poll_pad_from_input(pad: &mut crate::dc::mem::Pad, _gamepad_enabled: bool, _deadzone_pct: u8) {
         poll_pad_from_keyboard(pad);
@@ -372,7 +359,11 @@ mod imp {
                 (x11.select_input)(
                     display,
                     window,
-                    KEY_PRESS_MASK | KEY_RELEASE_MASK | STRUCTURE_NOTIFY_MASK | EXPOSURE_MASK,
+                    KEY_PRESS_MASK
+                        | KEY_RELEASE_MASK
+                        | STRUCTURE_NOTIFY_MASK
+                        | EXPOSURE_MASK
+                        | FOCUS_CHANGE_MASK,
                 );
                 let mut wm_delete = (x11.intern_atom)(display, b"WM_DELETE_WINDOW\0".as_ptr() as *const c_char, 0);
                 (x11.set_wm_protocols)(display, window, &mut wm_delete, 1);
@@ -457,6 +448,7 @@ mod imp {
                                 KEY_STATE[vk].store(pressed, Ordering::Relaxed);
                             }
                         }
+                        FOCUS_OUT => clear_keys(),
                         CLIENT_MESSAGE => {
                             if ev.client_message.data[0] as c_ulong == self.wm_delete {
                                 closed = true;

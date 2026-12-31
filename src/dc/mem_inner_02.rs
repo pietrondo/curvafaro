@@ -128,6 +128,10 @@
         assert_eq!(&mem.aica[0x100..0x140], &data[..]);
         mem.g2_copy(0xA080_0100, 0xA080_0200, 64);
         assert_eq!(&mem.aica[0x200..0x240], &data[..]);
+        mem.g2_copy(0xA080_0100, 0x8C04_0000, 64);
+        assert_eq!(&mem.ram[0x40000..0x40040], &data[..]);
+        mem.g2_copy(0xA400_0000, 0xA080_0300, 64);
+        assert_eq!(&mem.aica[0x300..0x340], &data[..]);
     }
 
     #[test]

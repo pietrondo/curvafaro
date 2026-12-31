@@ -69,7 +69,7 @@ impl Vmu {
                 self.dirty = false;
             }
             Ok(_) => {
-                let backup = path.with_extension("bin.bak");
+                let backup = unique_backup_path(&path);
                 match fs::rename(&path, &backup) {
                     Ok(()) => {
                         eprintln!(
@@ -194,7 +194,10 @@ impl Vmu {
                 match function {
                     MFID_1_STORAGE => {
                         let xo = args.get(1).copied().unwrap_or(0);
-                        let block = (xo.swap_bytes() & 0xFFFF) as usize & (VMU_BLOCKS - 1);
+                        let block = (xo.swap_bytes() & 0xFFFF) as usize;
+                        if block >= VMU_BLOCKS {
+                            return (MDRE_FILE_ERROR, Vec::new());
+                        }
                         let start = block * VMU_BLOCK_SIZE;
                         let mut p = Vec::with_capacity(8 + VMU_BLOCK_SIZE);
                         p.extend_from_slice(&MFID_1_STORAGE.to_le_bytes());
@@ -279,6 +282,20 @@ impl Vmu {
             _ => (MDRE_UNKNOWN_CMD, Vec::new()),
         }
     }
+}
+
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let first = path.with_extension("bin.bak");
+    if !first.exists() {
+        return first;
+    }
+    for index in 1..1000u32 {
+        let candidate = path.with_extension(format!("bin.bak.{index}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    path.with_extension(format!("bin.bak.{}", std::process::id()))
 }
 
 /// Resolves the persistent VMU save file path (`{data}/saves/vmu_a1.bin`).
@@ -438,13 +455,25 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let save_path = dir.join("vmu_a1.bin");
         fs::write(&save_path, b"truncated-save").unwrap();
+        let existing_backup = save_path.with_extension("bin.bak");
+        fs::write(&existing_backup, b"older-backup").unwrap();
 
         let mut vmu = Vmu::new();
         vmu.attach_file(save_path.clone());
 
-        let backup = save_path.with_extension("bin.bak");
+        assert_eq!(fs::read(&existing_backup).unwrap(), b"older-backup");
+        let backup = save_path.with_extension("bin.bak.1");
         assert_eq!(fs::read(&backup).unwrap(), b"truncated-save");
         assert_eq!(fs::read(&save_path).unwrap().len(), VMU_SIZE);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn out_of_range_vmu_block_read_returns_file_error() {
+        let mut vmu = Vmu::new();
+        let xo = (VMU_BLOCKS as u32).swap_bytes();
+        let (code, payload) = vmu.handle_maple(MDCF_BLOCK_READ, &[MFID_1_STORAGE, xo]);
+        assert_eq!(code, MDRE_FILE_ERROR);
+        assert!(payload.is_empty());
     }
 }

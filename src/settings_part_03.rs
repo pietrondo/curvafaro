@@ -4,6 +4,28 @@ fn blend_alpha_channel(src: u32, dst: u32, alpha: u32) -> u32 {
     (value + 1 + (value >> 8)) >> 8
 }
 
+fn overlay_bounds(buf: &[u32], w: usize, h: usize) -> (usize, usize, usize, usize) {
+    let mut x0 = w;
+    let mut y0 = h;
+    let mut x1 = 0usize;
+    let mut y1 = 0usize;
+    for y in 0..h {
+        let row = &buf[y * w..(y + 1) * w];
+        if let Some(first) = row.iter().position(|&pixel| pixel >> 24 != 0) {
+            let last = row.iter().rposition(|&pixel| pixel >> 24 != 0).unwrap_or(first);
+            x0 = x0.min(first);
+            x1 = x1.max(last + 1);
+            y0 = y0.min(y);
+            y1 = y1.max(y + 1);
+        }
+    }
+    if x0 >= x1 || y0 >= y1 {
+        (0, 0, 0, 0)
+    } else {
+        (x0, y0, x1, y1)
+    }
+}
+
 impl SettingsOverlay {
     /// CPU software fallback compositor (blends the same ARGB overlay/HUD onto a `Canvas`).
     pub fn draw_over(
@@ -18,24 +40,38 @@ impl SettingsOverlay {
             return;
         }
         canvas.blit(base, base_width, base_height, 0, 0);
-        let Some((ov, ow, oh)) = self.render_argb_overlay_cached(hud) else {
+        let Some((ov, ow, oh, (bx0, by0, bx1, by1))) = self.render_argb_overlay_cached(hud) else {
             return;
         };
+        if bx1 <= bx0 || by1 <= by0 {
+            return;
+        }
         let cw = canvas.width as usize;
         let ch = canvas.height as usize;
         let x_step = ((ow as u64) << 16) / cw.max(1) as u64;
         let y_step = ((oh as u64) << 16) / ch.max(1) as u64;
+        let dx0 = (bx0 * cw) / ow as usize;
+        let dx1 = ((bx1 * cw) + ow as usize - 1) / ow as usize;
+        let dy0 = (by0 * ch) / oh as usize;
+        let dy1 = ((by1 * ch) + oh as usize - 1) / oh as usize;
+        let ov_w = ow as usize;
         canvas.with_pixels_mut(|dst_pixels| {
-            let mut y_acc = 0u64;
-            for y in 0..ch {
+            let mut y_acc = dy0 as u64 * y_step;
+            for y in dy0..dy1.min(ch) {
                 let sy = (y_acc >> 16) as usize;
                 y_acc += y_step;
-                let row = sy.min(oh.saturating_sub(1) as usize) * ow as usize;
-                let mut x_acc = 0u64;
-                for x in 0..cw {
+                if sy < by0 || sy >= by1 {
+                    continue;
+                }
+                let row = sy * ov_w;
+                let mut x_acc = dx0 as u64 * x_step;
+                for x in dx0..dx1.min(cw) {
                     let sx = (x_acc >> 16) as usize;
                     x_acc += x_step;
-                    let src = ov[row + sx.min(ow.saturating_sub(1) as usize)];
+                    if sx < bx0 || sx >= bx1 {
+                        continue;
+                    }
+                    let src = ov[row + sx];
                     let a = (src >> 24) & 0xFF;
                     if a == 0 {
                         continue;
@@ -97,6 +133,15 @@ fn argb_text(buf: &mut [u32], bw: usize, bh: usize, x: i32, y: i32, text: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_bounds_finds_only_non_transparent_pixels() {
+        let mut buf = vec![0u32; 10 * 8];
+        buf[3 * 10 + 2] = 0xFF00_0000;
+        buf[5 * 10 + 6] = 0x80FF_FFFF;
+        assert_eq!(overlay_bounds(&buf, 10, 8), (2, 3, 7, 6));
+        assert_eq!(overlay_bounds(&vec![0u32; 8], 4, 2), (0, 0, 0, 0));
+    }
 
     #[test]
     fn blend_alpha_channel_matches_division_by_255() {

@@ -55,6 +55,15 @@ fn zlib_stored(raw: &[u8]) -> Vec<u8> {
 
 /// Salva un framebuffer 0x00RRGGBB come PNG RGBA.
 pub fn save(path: &str, width: u32, height: u32, pixels: &[u32]) -> std::io::Result<()> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "PNG dimensions overflow"))?;
+    if pixels.len() < expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "pixel buffer is smaller than width * height",
+        ));
+    }
     let mut raw = Vec::with_capacity((width as usize * height as usize * 4) + height as usize);
     for y in 0..height as usize {
         raw.push(0); // filtro "none"
@@ -77,4 +86,18 @@ pub fn save(path: &str, width: u32, height: u32, pixels: &[u32]) -> std::io::Res
     chunk(&mut out, b"IDAT", &zlib_stored(&raw))?;
     chunk(&mut out, b"IEND", &[])?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save;
+
+    #[test]
+    fn short_pixel_buffer_is_rejected_without_creating_a_file() {
+        let path = std::env::temp_dir().join(format!("curvafaro-png-short-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = save(path.to_str().unwrap(), 2, 2, &[0u32; 3]);
+        assert!(result.is_err());
+        assert!(!path.exists());
+    }
 }

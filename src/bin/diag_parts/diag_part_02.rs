@@ -286,7 +286,7 @@ fn main() {
                 if let Some(renderer) = gpu.as_mut() {
                     let cfg = settings_overlay.config.present_config();
                     let ov_buf = settings_overlay.render_argb_overlay_cached(&hud);
-                    let ov_layer = ov_buf.as_ref().map(|(pixels, ow, oh)| gpu::OverlayLayer {
+                    let ov_layer = ov_buf.as_ref().map(|(pixels, ow, oh, _)| gpu::OverlayLayer {
                         pixels,
                         width: *ow,
                         height: *oh,

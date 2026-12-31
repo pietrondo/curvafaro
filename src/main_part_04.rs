@@ -281,7 +281,7 @@ fn run_app(
                     if let Some(renderer) = gpu.as_mut() {
                         let cfg = settings_overlay.config.present_config();
                         let ov_buf = settings_overlay.render_argb_overlay_cached(&hud);
-                        let ov_layer = ov_buf.map(|(pixels, ow, oh)| gpu::OverlayLayer {
+                        let ov_layer = ov_buf.map(|(pixels, ow, oh, _)| gpu::OverlayLayer {
                             pixels,
                             width: ow,
                             height: oh,
@@ -507,7 +507,9 @@ fn run_app(
 
     let pixels = canvas.as_ref().map(|c| c.pixels()).unwrap_or_default();
     if let Some(path) = &shot {
-        if let Err(e) = png::save(path, WIDTH as u32, HEIGHT as u32, &pixels) {
+        if pixels.is_empty() {
+            eprintln!("screenshot non salvato: nessuna superficie di disegno");
+        } else if let Err(e) = png::save(path, WIDTH as u32, HEIGHT as u32, &pixels) {
             eprintln!("screenshot non salvato: {e}");
         } else {
             println!("screenshot salvato in {path}");

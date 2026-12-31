@@ -112,8 +112,9 @@ impl LauncherApp {
         self.log.clear();
         let tx = self.tx.clone();
         let data_dir = self.data_dir.clone();
+        let install_rust = self.install_rust;
         thread::spawn(move || {
-            let result = runner::verify_disc(&disc, &data_dir, false, |line| {
+            let result = runner::verify_disc(&disc, &data_dir, install_rust, |line| {
                 let _ = tx.send(WorkerEvent::Log(line.to_owned()));
             });
             match result {

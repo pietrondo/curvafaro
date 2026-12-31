@@ -339,35 +339,43 @@ impl Memory {
     /// WriteMemBlock_nommu_dma): sorgente e destinazione possono essere RAM
     /// di sistema, VRAM o wave memory dell'AICA.
     fn g2_copy(&mut self, src: u32, dst: u32, len: u32) {
+        let region = |a: u32| -> Option<(u8, usize, usize)> {
+            if let Some(o) = Self::ram_offset(a) {
+                return Some((0, o, RAM_SIZE));
+            }
+            if let Some(o) = Self::aica_offset(a) {
+                return Some((1, o, AICA_SIZE));
+            }
+            match a {
+                0xA400_0000..=0xA47F_FFFF | 0x0400_0000..=0x047F_FFFF => {
+                    Some((2, (a & 0x007F_FFFF) as usize, VRAM_SIZE))
+                }
+                _ => None,
+            }
+        };
         let mut done = 0u32;
         while done < len {
             let s = src.wrapping_add(done);
             let d = dst.wrapping_add(done);
             let remaining = (len - done) as usize;
-            if let (Some(so), Some(doff)) = (Self::ram_offset(s), Self::ram_offset(d)) {
-                let chunk = remaining.min(RAM_SIZE - so).min(RAM_SIZE - doff);
-                self.ram.copy_within(so..so + chunk, doff);
-                done += chunk as u32;
-                continue;
-            }
-            if let (Some(so), Some(doff)) = (Self::aica_offset(s), Self::aica_offset(d)) {
-                let chunk = remaining.min(AICA_SIZE - so).min(AICA_SIZE - doff);
-                self.aica.copy_within(so..so + chunk, doff);
-                done += chunk as u32;
-                continue;
-            }
-            let linear_vram = |a: u32| -> Option<usize> {
-                match a {
-                    0xA400_0000..=0xA47F_FFFF | 0x0400_0000..=0x047F_FFFF => {
-                        Some((a & 0x007F_FFFF) as usize)
-                    }
-                    _ => None,
+            if let (Some((sr, so, ssz)), Some((dr, doff, dsz))) = (region(s), region(d)) {
+                let chunk = remaining.min(ssz - so).min(dsz - doff);
+                let Self { ram, aica, vram, .. } = self;
+                match (sr, dr) {
+                    (0, 0) => ram.copy_within(so..so + chunk, doff),
+                    (1, 1) => aica.copy_within(so..so + chunk, doff),
+                    (2, 2) => vram.copy_within(so..so + chunk, doff),
+                    (0, 1) => aica[doff..doff + chunk].copy_from_slice(&ram[so..so + chunk]),
+                    (1, 0) => ram[doff..doff + chunk].copy_from_slice(&aica[so..so + chunk]),
+                    (0, 2) => vram[doff..doff + chunk].copy_from_slice(&ram[so..so + chunk]),
+                    (2, 0) => ram[doff..doff + chunk].copy_from_slice(&vram[so..so + chunk]),
+                    (1, 2) => vram[doff..doff + chunk].copy_from_slice(&aica[so..so + chunk]),
+                    (2, 1) => aica[doff..doff + chunk].copy_from_slice(&vram[so..so + chunk]),
+                    _ => unreachable!(),
                 }
-            };
-            if let (Some(so), Some(doff)) = (linear_vram(s), linear_vram(d)) {
-                let chunk = remaining.min(VRAM_SIZE - so).min(VRAM_SIZE - doff);
-                self.vram.copy_within(so..so + chunk, doff);
-                self.mark_vram_range_dirty(doff, chunk);
+                if sr == 2 || dr == 2 {
+                    self.mark_vram_range_dirty(if dr == 2 { doff } else { so }, chunk);
+                }
                 done += chunk as u32;
                 continue;
             }

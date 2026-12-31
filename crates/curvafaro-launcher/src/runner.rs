@@ -171,18 +171,14 @@ pub fn ensure_bootstrap_segagt(
         );
     };
     let expected_stamp = source_fingerprint(&src)?;
+    if let Some(built) = cached_bootstrap(data_dir, &expected_stamp) {
+        return Ok((built, Some(src), toolchain::find_cargo(data_dir)));
+    }
     let bootstrap_dir = data_dir.join("cache").join("bootstrap");
     let bootstrap_target = bootstrap_dir.join("target");
     let stamp_path = bootstrap_dir.join("bootstrap.stamp");
     let built = bootstrap_target.join("release").join(exe_name("segagt"));
     let cargo = toolchain::ensure_cargo(data_dir, allow_install_rust, &mut on_line)?;
-    if built.is_file()
-        && fs::read_to_string(&stamp_path)
-            .ok()
-            .is_some_and(|s| s.trim() == expected_stamp)
-    {
-        return Ok((built, Some(src), Some(cargo)));
-    }
     fs::create_dir_all(&bootstrap_target).map_err(|e| e.to_string())?;
     on_line("progress 0 0/5 Compiling local bootstrap translator from current Rust sources");
     let mut cmd = Command::new(&cargo);
@@ -204,6 +200,20 @@ pub fn ensure_bootstrap_segagt(
     }
     let _ = fs::write(&stamp_path, &expected_stamp);
     Ok((built, Some(src), Some(cargo)))
+}
+
+fn cached_bootstrap(data_dir: &Path, expected_stamp: &str) -> Option<PathBuf> {
+    let bootstrap_dir = data_dir.join("cache").join("bootstrap");
+    let built = bootstrap_dir
+        .join("target")
+        .join("release")
+        .join(exe_name("segagt"));
+    let stamp_path = bootstrap_dir.join("bootstrap.stamp");
+    (built.is_file()
+        && fs::read_to_string(&stamp_path)
+            .ok()
+            .is_some_and(|stamp| stamp.trim() == expected_stamp))
+        .then_some(built)
 }
 
 /// Finds only the dedicated bootstrap cache or a sibling bootstrap executable.
@@ -236,11 +246,7 @@ pub fn validate_disc_path(disc: &Path) -> Result<(), String> {
     let ok_ext = disc
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("nrg")
-                || ext.eq_ignore_ascii_case("cdi")
-                || ext.eq_ignore_ascii_case("iso")
-        });
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("nrg") || ext.eq_ignore_ascii_case("cdi"));
     if !ok_ext {
         return Err("Unsupported disc format. Choose a verified European Sega GT .nrg or .cdi image.".to_owned());
     }
@@ -467,6 +473,22 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_bootstrap_requires_matching_stamp_and_binary() {
+        let data = std::env::temp_dir().join(format!("curvafaro-bootstrap-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let bootstrap = data.join("cache").join("bootstrap");
+        let built = bootstrap.join("target").join("release").join(exe_name("segagt"));
+        fs::create_dir_all(built.parent().unwrap()).unwrap();
+        fs::write(&built, b"stub").unwrap();
+        fs::write(bootstrap.join("bootstrap.stamp"), "source-hash\n").unwrap();
+        assert_eq!(cached_bootstrap(&data, "source-hash"), Some(built.clone()));
+        assert_eq!(cached_bootstrap(&data, "other-hash"), None);
+        let _ = fs::remove_file(&built);
+        assert_eq!(cached_bootstrap(&data, "source-hash"), None);
+        let _ = fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn source_fingerprint_changes_when_runtime_source_changes() {

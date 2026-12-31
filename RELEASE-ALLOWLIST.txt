@@ -80,6 +80,7 @@ src/verify.rs
 src/view.rs
 src/win.rs
 src/win_stub.rs
+src/win_stub_pad.rs
 src/bin/diag_parts/diag_args.rs
 src/bin/diag_parts/diag_part_01.rs
 src/bin/diag_parts/diag_part_02.rs

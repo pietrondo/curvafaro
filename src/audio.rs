@@ -290,6 +290,45 @@ mod imp {
         broken: bool,
     }
 
+    pub(super) fn spawn_output(bin: &str, args: &[&str]) -> Option<Output> {
+        let mut child = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let _ = child.wait();
+                return None;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => {}
+        }
+        eprintln!("audio: streaming 44.1 kHz stereo via {bin}");
+        Some(Output {
+            child,
+            stdin,
+            bytes_written: 0,
+            started: Instant::now(),
+            scratch: Vec::with_capacity(8192),
+            raw_bytes: Vec::with_capacity(16384),
+            stretch: 1.0,
+            broken: false,
+        })
+    }
+
     impl Output {
         pub fn open() -> Option<Output> {
             let candidates: [(&str, &[&str]); 2] = [
@@ -320,28 +359,8 @@ mod imp {
                 ),
             ];
             for (bin, args) in candidates {
-                if let Ok(mut child) = Command::new(bin)
-                    .args(args)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
-                    if let Some(stdin) = child.stdin.take() {
-                        eprintln!("audio: streaming 44.1 kHz stereo via {bin}");
-                        return Some(Output {
-                            child,
-                            stdin,
-                            bytes_written: 0,
-                            started: Instant::now(),
-                            scratch: Vec::with_capacity(8192),
-                            raw_bytes: Vec::with_capacity(16384),
-                            stretch: 1.0,
-                            broken: false,
-                        });
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
+                if let Some(output) = spawn_output(bin, args) {
+                    return Some(output);
                 }
             }
             None
@@ -457,6 +476,13 @@ mod tests {
         assert_eq!(out.len(), 8);
         assert_eq!(&out[..2], &[100, -100]);
         assert_eq!(out.len() % 2, 0);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_audio_probe_rejects_immediate_exit_and_accepts_live_process() {
+        assert!(imp::spawn_output("sh", &["-c", "exit 1"]).is_none());
+        assert!(imp::spawn_output("cat", &[]).is_some());
     }
 
     #[test]

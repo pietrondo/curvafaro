@@ -465,7 +465,7 @@ pub struct SettingsOverlay {
     previous_keys: [bool; 7],
     settings_path: PathBuf,
     save_error: bool,
-    overlay_cache: Option<(u64, Vec<u32>)>,
+    overlay_cache: Option<(u64, Vec<u32>, (usize, usize, usize, usize))>,
     pub config: GameSettings,
 }
 

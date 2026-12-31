@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Launcher bootstrap cache (`crates/curvafaro-launcher/src/runner.rs`)**: cached bootstrap binary is reused before checking for Cargo; GUI Verify now honors the Rust-install checkbox.
+- **Linux window focus (`src/win_stub.rs`, `src/win_stub_pad.rs`)**: clears held key state on FocusOut so controls cannot stick after Alt-Tab.
+- **Linux audio fallback (`src/audio.rs`)**: probes spawned `pacat`/`aplay` briefly and tries the next backend when the process exits immediately.
+- **VMU saves (`src/dc/vmu.rs`)**: keeps unique `.bak.N` backups when an earlier backup exists; rejects out-of-range block reads instead of wrapping to block 0.
+- **Overlay & DMA (`src/settings_part_03.rs`, `src/dc/mem_part_03.rs`)**: blends only the cached non-transparent overlay rectangle; G2 DMA copies across RAM/VRAM/AICA regions in chunks.
+- **Installer checksum (`crates/curvafaro-launcher/src/toolchain.rs`)**: pure-Rust SHA-256 verification without PowerShell/sha256sum dependency, with mismatch test.
+- **CLI/UI polish (`src/png.rs`, `src/main_part_04.rs`, launcher picker)**: reject short PNG buffers, skip screenshot panic without canvas, restrict disc picker/validator to `.nrg`/`.cdi`, align README versions.
+- **Emulation cleanup (`src/game_part_02.rs`, `src/game_part_03.rs`)**: shared IRQ selection/delivery and PAL workaround helpers between interpreter and AOT loops.
+
 ## [0.2.12] - 2026-12-31
 
 ### Fixed

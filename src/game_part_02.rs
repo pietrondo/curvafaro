@@ -211,50 +211,10 @@ impl Game {
             }
             // Holly IRL is delivered through the architectural SH-4 exception
             // path; the software table at VBR+0x200 is not an interrupt vector.
-            let holly_irq = match self.cpu.mem.irq_level {
-                6 => Some((6, 0x320, self.cpu.mem.irq_bit)),
-                4 => Some((4, 0x360, self.cpu.mem.irq_bit)),
-                2 => Some((2, 0x3A0, self.cpu.mem.irq_bit)),
-                _ => None,
-            };
-            let tmu_irq = self.cpu.mem.tmu_interrupt();
-            let selected_irq = match (holly_irq, tmu_irq) {
-                (Some(holly), Some(tmu)) if tmu.1 > holly.0 => {
-                    Some((tmu.1, tmu.0, None, Some((tmu.0 - 0x400) / 0x20)))
-                }
-                (Some((level, event, bit)), _) => Some((level, event, Some(bit), None)),
-                (None, Some((event, level))) => {
-                    Some((level, event, None, Some((event - 0x400) / 0x20)))
-                }
-                (None, None) => None,
-            };
-            if let Some((lvl, event, holly_bit, tmu_channel)) = selected_irq {
+            if let Some((lvl, event, holly_bit, tmu_channel)) = self.select_pending_irq() {
                 let interrupted_pc = self.cpu.pc;
                 LAST_STAGE.store(2, std::sync::atomic::Ordering::Relaxed);
-                if self.cpu.enter_interrupt_event(lvl, event) {
-                    self.cpu.mem.irq_active = holly_bit;
-                    self.cpu.mem.irq_count += 1;
-                    let detail = if let Some(channel) = tmu_channel {
-                        format!(
-                            "TMU channel {channel} level {lvl} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
-                            self.cpu.intevt(), self.cpu.pc
-                        )
-                    } else {
-                        format!(
-                            "IRQ level {lvl} bit {} INTEVT 0x{:03x} -> 0x{:08x} from PC 0x{interrupted_pc:08x}",
-                            holly_bit.unwrap_or_default(), self.cpu.intevt(), self.cpu.pc
-                        )
-                    };
-                    if self.cpu.mem.irq_log.len() < 60 {
-                        self.cpu.mem.irq_log.push(detail.clone());
-                    }
-                    if self.events.len() < 512 {
-                        self.events.push(BootEvent {
-                            instruction: self.cpu.steps,
-                            kind: "irq",
-                            detail,
-                        });
-                    }
+                if self.deliver_interrupt(lvl, event, holly_bit, tmu_channel, interrupted_pc) {
                     if let Some(audit) = self.aot_audit.as_mut() {
                         audit.need_block_lookup = true;
                         audit.last_ctrl_pc = interrupted_pc;
@@ -332,22 +292,8 @@ impl Game {
             }
             let before = self.watch.map(|a| self.cpu.mem.read32(a));
             let steps_before = self.cpu.steps;
-            // WORKAROUND (Sega GT PAL EU 1.000): `0x8c042c7c` registers
-            // `*0x8c5533b8 = 0x8c80ed60` at boot, then the splash teardown
-            // (`0x8c0432dc`) frees `0x8c80ed60` via `syFree` without clearing
-            // `*0x8c5533b8`. CRI Sofdec subsequently allocates that region for
-            // the intro FMV Y-plane (`0x10..0x59` bytes). Return `0` directly
-            // without mutating guest RAM when the table count is clearly bogus.
-            if pc == 0x8c09_9184 {
-                let base = self.cpu.mem.read32(0x8c55_33b8);
-                if matches!(base, 0x0C00_0000..=0x0CFF_FFFF | 0x8C00_0000..=0x8CFF_FFFF)
-                    && self.cpu.mem.read32(base.wrapping_add(4)) > 0x1_0000
-                {
-                    self.cpu.r[0] = 0;
-                    self.cpu.pc = self.cpu.pr;
-                    self.cpu.mem.pc = self.cpu.pr;
-                    continue;
-                }
+            if self.apply_pal_ytable_workaround(pc) {
+                continue;
             }
             self.recent.push(pc);
             match if native { self.cpu.aot_block(pc) } else { None } {

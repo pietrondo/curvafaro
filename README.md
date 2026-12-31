@@ -25,7 +25,7 @@ produces is distributed.
 > "Sega GT" and "Dreamcast" are trademarks of SEGA Corporation. This project is not
 > affiliated with or endorsed by SEGA. See `NOTICE`.
 
-## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.11`)
+## Status: Strict Native x86-64 AOT plays Single Race with live AICA audio on Windows & Linux (`v0.2.12`)
 
 `v0.2.2` adds a zero-dependency native Linux X11 window (`dlopen("libX11.so.6")`) and
 Linux 44.1 kHz stereo audio (`pacat` PulseAudio/PipeWire with `aplay` ALSA fallback) on top
@@ -208,7 +208,7 @@ them. That is a developer step. The player step is Easy Setup through `curvafaro
 (`prepare` / `play`), which verifies the copy and builds the native game locally, installing
 the portable Rust toolchain first if it is missing.
 
-## RecompLauncher Easy Setup (`v0.2.4`)
+## RecompLauncher Easy Setup (`v0.2.12`)
 
 Il profilo segue il [RecompLauncher SDK](https://recomplauncher.com/sdk) (`recomplauncher.json`, schema validato).
 Scegli una delle due immagini Dreamcast europee verificate:
@@ -333,7 +333,7 @@ flow is adapted, not assumed.
    sull'archivio di release.
 3. `git log --all --name-only` nel clone di release — nessun file vietato nella storia.
 
-Stato attuale (`v0.2.2`): **preview Windows + Linux X11/audio pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte l'accelerazione GPU Vulkan/wgpu su Linux (`v0.3.0`) e la QA finale su PC pulito.
+Stato attuale (`v0.2.12`): **preview Windows + Linux X11/audio pronta** (Single Race giocabile con controlli e audio AICA 44.1 kHz live). Restano aperte l'accelerazione GPU Vulkan/wgpu su Linux (`v0.3.0`) e la QA finale su PC pulito.
 
 ## Licence
 

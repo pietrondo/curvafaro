@@ -354,17 +354,24 @@ impl SettingsOverlay {
 
     /// Cached version of [`Self::render_argb_overlay`] that avoids reallocating
     /// and redrawing the 640x480 ARGB buffer on every host frame.
-    pub fn render_argb_overlay_cached(&mut self, hud: &RuntimeHudInfo) -> Option<(&[u32], u32, u32)> {
+    /// Also returns the opaque bounding box `(x0, y0, x1, y1)` exclusive.
+    pub fn render_argb_overlay_cached(
+        &mut self,
+        hud: &RuntimeHudInfo,
+    ) -> Option<(&[u32], u32, u32, (usize, usize, usize, usize))> {
         if !self.open && !self.config.show_fps {
             return None;
         }
         let key = self.overlay_cache_key(hud);
-        let needs_redraw = self.overlay_cache.as_ref().is_none_or(|(k, _)| *k != key);
+        let needs_redraw = self.overlay_cache.as_ref().is_none_or(|(k, _, _)| *k != key);
         if needs_redraw {
-            let (buf, _, _) = self.render_argb_overlay(hud)?;
-            self.overlay_cache = Some((key, buf));
+            let (buf, w, h) = self.render_argb_overlay(hud)?;
+            let bounds = overlay_bounds(&buf, w as usize, h as usize);
+            self.overlay_cache = Some((key, buf, bounds));
         }
-        self.overlay_cache.as_ref().map(|(_, buf)| (buf.as_slice(), 640, 480))
+        self.overlay_cache
+            .as_ref()
+            .map(|(_, buf, bounds)| (buf.as_slice(), 640, 480, *bounds))
     }
 
     /// Renders either the full F9 overlay or the compact FPS/GPU HUD into an ARGB (`0xAARRGGBB`) buffer

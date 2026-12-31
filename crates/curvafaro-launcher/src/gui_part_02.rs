@@ -97,7 +97,7 @@ impl eframe::App for LauncherApp {
                                 .unwrap_or_else(|| PathBuf::from("."));
                             if let Some(path) = rfd::FileDialog::new()
                                 .set_title(t(&lang, "picker_title"))
-                                .add_filter("Dreamcast disc images (.nrg, .cdi, .iso)", &["nrg", "cdi", "iso"])
+                                .add_filter("Dreamcast disc images (.nrg, .cdi)", &["nrg", "cdi"])
                                 .set_directory(initial_dir)
                                 .set_parent(frame)
                                 .pick_file()
@@ -108,13 +108,12 @@ impl eframe::App for LauncherApp {
                                     .is_some_and(|extension| {
                                         extension.eq_ignore_ascii_case("nrg")
                                             || extension.eq_ignore_ascii_case("cdi")
-                                            || extension.eq_ignore_ascii_case("iso")
                                     });
                                 if supported {
                                     self.settings.disc_path = path.display().to_string();
                                     self.save_settings();
                                 } else {
-                                    self.status = "Choose an .nrg, .cdi, or .iso disc image.".to_owned();
+                                    self.status = "Choose an .nrg or .cdi disc image.".to_owned();
                                 }
                             }
                         }
