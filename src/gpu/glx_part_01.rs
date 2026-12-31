@@ -121,6 +121,22 @@ unsafe fn sym<T: Copy>(handle: *mut c_void, name: &[u8]) -> Option<T> {
 
 struct X11 {
     lib: *mut c_void,
+    open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+    close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
+    root_window: unsafe extern "C" fn(*mut c_void, c_int) -> c_ulong,
+    create_simple_window: unsafe extern "C" fn(
+        *mut c_void,
+        c_ulong,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        c_uint,
+        c_ulong,
+        c_ulong,
+    ) -> c_ulong,
+    map_window: unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int,
+    destroy_window: unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int,
     default_screen: unsafe extern "C" fn(*mut c_void) -> c_int,
     default_visual: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
     visual_id: unsafe extern "C" fn(*mut c_void) -> c_ulong,
@@ -144,6 +160,12 @@ impl X11 {
         let loaded = (|| {
             Some(Self {
                 lib,
+                open_display: sym(lib, b"XOpenDisplay\0")?,
+                close_display: sym(lib, b"XCloseDisplay\0")?,
+                root_window: sym(lib, b"XRootWindow\0")?,
+                create_simple_window: sym(lib, b"XCreateSimpleWindow\0")?,
+                map_window: sym(lib, b"XMapWindow\0")?,
+                destroy_window: sym(lib, b"XDestroyWindow\0")?,
                 default_screen: sym(lib, b"XDefaultScreen\0")?,
                 default_visual: sym(lib, b"XDefaultVisual\0")?,
                 visual_id: sym(lib, b"XVisualIDFromVisual\0")?,

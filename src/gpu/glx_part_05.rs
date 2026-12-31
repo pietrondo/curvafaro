@@ -5,13 +5,35 @@ mod tests {
 
     #[test]
     fn glx_renderer_draws_framebuffer_and_scene_when_x11_is_available() {
-        let Some(window) = crate::win_stub::Window::open("curvafaro-glx-test", 160, 120, false) else {
+        let Some(x11) = (unsafe { X11::load() }) else {
             return;
         };
-        let (display, xid) = window.x11_window();
-        let Some(mut gpu) = GpuRenderer::for_x11(display, xid, 160, 120).ok() else {
-            return;
-        };
+        unsafe {
+            let display = (x11.open_display)(std::ptr::null());
+            if display.is_null() {
+                return;
+            }
+            let screen = (x11.default_screen)(display);
+            let root = (x11.root_window)(display, screen);
+            let xid = (x11.create_simple_window)(display, root, 0, 0, 160, 120, 0, 0, 0);
+            if xid == 0 {
+                (x11.close_display)(display);
+                return;
+            }
+            (x11.map_window)(display, xid);
+            let Some(mut gpu) = GpuRenderer::for_x11(display, xid as u64, 160, 120).ok() else {
+                (x11.destroy_window)(display, xid);
+                (x11.close_display)(display);
+                return;
+            };
+            run_glx_render_test(&mut gpu);
+            drop(gpu);
+            (x11.destroy_window)(display, xid);
+            (x11.close_display)(display);
+        }
+    }
+
+    fn run_glx_render_test(gpu: &mut GpuRenderer) {
         let cfg = PresentConfig {
             internal_w: 640,
             internal_h: 480,
