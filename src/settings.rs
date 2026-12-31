@@ -707,7 +707,14 @@ impl SettingsOverlay {
             }
         }
         let body = self.config.to_toml(self.page);
-        if let Err(error) = std::fs::write(&self.settings_path, body) {
+        let tmp = self.settings_path.with_extension("toml.tmp");
+        let result = std::fs::write(&tmp, body).and_then(|()| {
+            std::fs::rename(&tmp, &self.settings_path).map_err(|error| {
+                let _ = std::fs::remove_file(&tmp);
+                error
+            })
+        });
+        if let Err(error) = result {
             eprintln!("could not save in-game settings: {error}");
             self.save_error = true;
         } else {
@@ -985,8 +992,8 @@ impl SettingsOverlay {
 
     /// CPU software fallback compositor (blends the same ARGB overlay/HUD onto a `Canvas`).
     pub fn draw_over(
-        &self,
-        canvas: &Canvas,
+        &mut self,
+        canvas: &mut Canvas,
         base: &[u32],
         base_width: i32,
         base_height: i32,
@@ -996,34 +1003,34 @@ impl SettingsOverlay {
             return;
         }
         canvas.blit(base, base_width, base_height, 0, 0);
-        let Some((ov, ow, oh)) = self.render_argb_overlay(hud) else {
+        let Some((ov, ow, oh)) = self.render_argb_overlay_cached(hud) else {
             return;
         };
-        let mut blended = canvas.pixels();
         let cw = canvas.width as usize;
         let ch = canvas.height as usize;
-        for y in 0..ch {
-            let sy = y * oh as usize / ch.max(1);
-            for x in 0..cw {
-                let sx = x * ow as usize / cw.max(1);
-                let src = ov[sy * ow as usize + sx];
-                let a = (src >> 24) & 0xFF;
-                if a == 0 {
-                    continue;
-                }
-                let dst = blended[y * cw + x];
-                if a == 255 {
-                    blended[y * cw + x] = src & 0x00FF_FFFF;
-                } else {
-                    let ia = 255 - a;
-                    let r = (((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * ia) / 255;
-                    let g = (((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * ia) / 255;
-                    let b = ((src & 0xFF) * a + (dst & 0xFF) * ia) / 255;
-                    blended[y * cw + x] = (r << 16) | (g << 8) | b;
+        canvas.with_pixels_mut(|dst_pixels| {
+            for y in 0..ch {
+                let sy = y * oh as usize / ch.max(1);
+                for x in 0..cw {
+                    let sx = x * ow as usize / cw.max(1);
+                    let src = ov[sy * ow as usize + sx];
+                    let a = (src >> 24) & 0xFF;
+                    if a == 0 {
+                        continue;
+                    }
+                    let dst = dst_pixels[y * cw + x];
+                    if a == 255 {
+                        dst_pixels[y * cw + x] = src & 0x00FF_FFFF;
+                    } else {
+                        let ia = 255 - a;
+                        let r = (((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * ia) / 255;
+                        let g = (((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * ia) / 255;
+                        let b = ((src & 0xFF) * a + (dst & 0xFF) * ia) / 255;
+                        dst_pixels[y * cw + x] = (r << 16) | (g << 8) | b;
+                    }
                 }
             }
-        }
-        canvas.blit(&blended, canvas.width, canvas.height, 0, 0);
+        });
     }
 }
 
@@ -1148,6 +1155,7 @@ mod tests {
         // Reload from disk and verify persistence
         let reloaded = SettingsOverlay::load(&dir);
         assert_eq!(reloaded.config.internal_scale, ov.config.internal_scale);
+        assert!(!dir.join("game-settings.toml.tmp").exists());
 
         // Render ARGB overlay buffer and verify non-transparent pixels exist
         let hud = RuntimeHudInfo { fps: 60.0, tris: 7023, gpu_active: true, ..Default::default() };

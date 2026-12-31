@@ -113,7 +113,7 @@ impl LauncherApp {
         let tx = self.tx.clone();
         let data_dir = self.data_dir.clone();
         thread::spawn(move || {
-            let result = runner::verify_disc(&disc, &data_dir, true, |line| {
+            let result = runner::verify_disc(&disc, &data_dir, false, |line| {
                 let _ = tx.send(WorkerEvent::Log(line.to_owned()));
             });
             match result {

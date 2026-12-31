@@ -52,6 +52,14 @@ impl Program {
     }
 }
 
+/// Known revision id for a verified `1ST_READ.BIN` SHA-256, if supported.
+pub fn known_revision(sha256: &str) -> Option<&'static str> {
+    KNOWN
+        .iter()
+        .find(|(sha, _, _)| *sha == sha256)
+        .map(|(_, rev, _)| *rev)
+}
+
 /// Estrae 1ST_READ.BIN dal disco e lo identifica.
 pub fn load(disc_path: &str) -> Result<Program, String> {
     let mut disc = Disc::open(disc_path).map_err(|e| format!("disco non aperto: {e}"))?;
@@ -70,16 +78,13 @@ pub fn load(disc_path: &str) -> Result<Program, String> {
         .read_at(main.lba, main.size as usize)
         .map_err(|e| format!("estrazione fallita: {e}"))?;
     let hash = sha256(&data);
-    let revision = KNOWN
-        .iter()
-        .find(|(sha, _, _)| *sha == hash)
-        .map(|(_, rev, _)| *rev)
-        .unwrap_or("sconosciuta");
+    let revision = known_revision(&hash).unwrap_or("sconosciuta");
     Ok(Program { data, sha256: hash, layout_sha256, revision: revision.to_string() })
 }
 
 /// Stampa l'identità del disco e se il traduttore la riconosce.
-pub fn report(disc_path: &str) {
+/// Returns true only for a readable, verified copy.
+pub fn report(disc_path: &str) -> bool {
     match load(disc_path) {
         Ok(p) => {
             println!("programma: 1ST_READ.BIN, {} byte", p.data.len());
@@ -87,11 +92,16 @@ pub fn report(disc_path: &str) {
             println!("revisione: {}", p.revision);
             if p.is_known() {
                 println!("stato:     copia riconosciuta, il traduttore può generare il modulo");
+                true
             } else {
                 println!("stato:     copia non riconosciuta, nessuna traccia di riferimento valida");
+                false
             }
         }
-        Err(e) => eprintln!("{e}"),
+        Err(e) => {
+            eprintln!("{e}");
+            false
+        }
     }
 }
 
@@ -337,7 +347,15 @@ pub fn compare(expected: &[String], actual: &[String]) -> Result<usize, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{compare, successful_gdrom_sectors, validate_native_stamp};
+    use super::{compare, known_revision, report, successful_gdrom_sectors, validate_native_stamp};
+
+    #[test]
+    fn report_fails_for_missing_or_unknown_copies() {
+        let missing = std::env::temp_dir().join(format!("segagt-missing-{}.nrg", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        assert!(!report(missing.to_str().unwrap()));
+        assert!(known_revision("not-a-known-sha").is_none());
+    }
 
     #[test]
     fn native_trace_requires_compiled_module_with_matching_disc_stamp() {

@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-31
+
+**Repository audit fixes: safer disc loading and verification, verified Rust installer downloads, protected VMU saves, faster I/O and software overlay, and dead-code cleanup.**
+
+### Fixed
+- **Disc boot safety (`src/game.rs`, `src/verify.rs`)**: `Game::boot` now refuses unknown `1ST_READ.BIN` hashes and oversized images that do not fit guest RAM instead of panicking.
+- **`--verify-disc` exit code (`src/main.rs`, `src/verify.rs`)**: unreadable or unrecognised copies now return exit code 1 so launcher verification fails correctly.
+- **Rust toolchain download (`crates/curvafaro-launcher/src/toolchain.rs`)**: installers are verified against their official SHA-256 checksum before execution; `play` and `verify` honor `--install-rust` instead of forcing installation.
+- **VMU saves (`src/dc/vmu.rs`)**: unreadable saves are preserved as `.bak` before formatting, writes are atomic, and disk flushes happen once per completed 512-byte block (plus on last error/drop). Save path now matches `recompdata` when no data env is set.
+- **Atomic settings writes (`src/settings.rs`, `crates/curvafaro-launcher/src/config.rs`)**: temp file + rename prevents truncated settings after a crash.
+- **Translation cache (`src/launcher.rs`)**: includes `src/main.rs` in translation identity so seed changes invalidate cached crates.
+- **Stale docs/packaging (`README.md`, `recomplauncher.json`, `tools/package-release.*`)**: docs and manifest describe the launcher Easy Setup flow; legacy scripts delegate to the launcher packaging scripts.
+
+### Performance
+- **Software overlay (`src/main.rs`, `src/settings.rs`, `src/canvas*.rs`)**: reuses one scratch canvas and the cached ARGB overlay, blending in place instead of allocating/copying per frame.
+- **Disc geometry cache and reads (`src/disc.rs`)**: caches detected sector layout (`cache/disc-geometry.tsv`) and reads sectors with one seek/reused buffer.
+- **GD-ROM, G2 DMA and AICA DMA (`src/dc/bios.rs`, `src/dc/mem.rs`)**: bulk sector reads into RAM and region copies instead of per-byte loops; zero-fill AICA DMA in one slice.
+- **Interpreter histogram (`src/dc/cpu.rs`)**: bounded at 4096 entries.
+- **Cleanup**: removed dead launcher backend code, `runtime_backend` setting, `--setup`/`--launcher-start` paths, and merged duplicate translator discovery; moved `write_wav` behind tests.
+
 ## [0.2.9] - 2026-12-30
 
 **F9 overlay layout fix (no more overlap with `RESUME GAME`), smoother AICA audio buffering, GPU YUV422 shader decode, SH-4 `XMTRX` camera motion vectors (`R16G16_FLOAT`), optional `StreamlineBridge`, and verified disc checksums.**

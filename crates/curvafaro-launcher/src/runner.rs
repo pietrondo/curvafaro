@@ -8,12 +8,6 @@ use std::process::{Command, Stdio};
 use crate::config::Settings;
 use crate::toolchain;
 
-#[derive(Clone, Debug)]
-pub struct ResolvedBackend {
-    pub program: PathBuf,
-    pub is_diag: bool,
-}
-
 /// Ensures standard data subdirectories (`saves`, `logs`, `cache`) exist.
 pub fn ensure_data_dirs(data_dir: &Path) {
     for sub in ["saves", "logs", "cache"] {
@@ -81,51 +75,6 @@ fn exe_name(stem: &str) -> String {
     } else {
         stem.to_owned()
     }
-}
-
-/// Candidate directories where `segagt` and `diag` executables may live.
-fn search_roots(data_dir: &Path) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    roots.push(
-        data_dir
-            .join("cache")
-            .join("native-build")
-            .join("target")
-            .join("release"),
-    );
-    roots.push(
-        data_dir
-            .join("cache")
-            .join("bootstrap")
-            .join("target")
-            .join("release"),
-    );
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            // Dev tree: crates/curvafaro-launcher/target/{debug,release}/curvafaro-launcher.exe
-            for ancestor in dir.ancestors().take(5) {
-                roots.push(ancestor.join("target").join("release"));
-                roots.push(ancestor.join("target").join("boot-test"));
-                roots.push(ancestor.join("target").join("debug"));
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.clone());
-        roots.push(cwd.join("target").join("release"));
-        roots.push(cwd.join("target").join("boot-test"));
-        roots.push(cwd.join("target").join("debug"));
-    }
-    roots
-}
-
-pub fn find_binary(stem: &str, data_dir: &Path) -> Option<PathBuf> {
-    let name = exe_name(stem);
-    search_roots(data_dir)
-        .into_iter()
-        .map(|root| root.join(&name))
-        .find(|path| path.is_file())
 }
 
 /// Finds the Curvafaro package root, not the nested launcher crate.
@@ -278,61 +227,6 @@ pub fn find_bootstrap_segagt(data_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Resolves which runtime binary to launch according to the user's selected backend.
-pub fn resolve_play_backend(settings: &Settings, data_dir: &Path) -> Option<ResolvedBackend> {
-    let native_built = data_dir
-        .join("cache")
-        .join("native-build")
-        .join("target")
-        .join("release")
-        .join(exe_name("segagt"));
-    let native_any = if native_built.is_file() {
-        Some(native_built)
-    } else {
-        find_binary("segagt", data_dir)
-    };
-    let diag = find_binary("diag", data_dir);
-
-    match settings.runtime_backend.as_str() {
-        "native" => native_any.map(|program| ResolvedBackend {
-            program,
-            is_diag: false,
-        }),
-        "interpreter" => diag.map(|program| ResolvedBackend {
-            program,
-            is_diag: true,
-        }),
-        _ => {
-            // In auto mode prefer a prepared native AOT build; otherwise fall back
-            // to diag --window so the user can test the live Sega GT boot immediately.
-            let prepared = data_dir
-                .join("cache")
-                .join("native-build")
-                .join("prepare.done")
-                .is_file();
-            if !prepared {
-                if let Some(program) = diag {
-                    return Some(ResolvedBackend {
-                        program,
-                        is_diag: true,
-                    });
-                }
-            }
-            if let Some(program) = native_any {
-                Some(ResolvedBackend {
-                    program,
-                    is_diag: false,
-                })
-            } else {
-                diag.map(|program| ResolvedBackend {
-                    program,
-                    is_diag: true,
-                })
-            }
-        }
-    }
 }
 
 pub fn validate_disc_path(disc: &Path) -> Result<(), String> {
@@ -544,23 +438,6 @@ fn spawn_resolved(
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", program.display()))?;
     Ok((program.to_path_buf(), child))
-}
-
-/// Launches the interactive game window (used by tests or direct fallback).
-#[allow(dead_code)]
-pub fn spawn_game(
-    disc: &Path,
-    settings: &Settings,
-    data_dir: &Path,
-) -> Result<(PathBuf, std::process::Child), String> {
-    validate_disc_path(disc)?;
-    let Some(backend) = resolve_play_backend(settings, data_dir) else {
-        return Err(
-            "No runnable game binary found (expected `diag` or `segagt`). Run Translate & Build."
-                .to_owned(),
-        );
-    };
-    spawn_resolved(&backend.program, backend.is_diag, disc, settings, data_dir)
 }
 
 /// Opens a folder in the OS file manager.

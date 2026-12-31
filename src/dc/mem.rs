@@ -1255,9 +1255,60 @@ impl Memory {
     /// WriteMemBlock_nommu_dma): sorgente e destinazione possono essere RAM
     /// di sistema, VRAM o wave memory dell'AICA.
     fn g2_copy(&mut self, src: u32, dst: u32, len: u32) {
-        for index in 0..len {
-            let byte = self.g2_read_byte(src.wrapping_add(index));
-            self.g2_write_byte(dst.wrapping_add(index), byte);
+        let mut done = 0u32;
+        while done < len {
+            let s = src.wrapping_add(done);
+            let d = dst.wrapping_add(done);
+            let remaining = (len - done) as usize;
+            if let (Some(so), Some(doff)) = (Self::ram_offset(s), Self::ram_offset(d)) {
+                let chunk = remaining.min(RAM_SIZE - so).min(RAM_SIZE - doff);
+                self.ram.copy_within(so..so + chunk, doff);
+                done += chunk as u32;
+                continue;
+            }
+            if let (Some(so), Some(doff)) = (Self::aica_offset(s), Self::aica_offset(d)) {
+                let chunk = remaining.min(AICA_SIZE - so).min(AICA_SIZE - doff);
+                self.aica.copy_within(so..so + chunk, doff);
+                done += chunk as u32;
+                continue;
+            }
+            let linear_vram = |a: u32| -> Option<usize> {
+                match a {
+                    0xA400_0000..=0xA47F_FFFF | 0x0400_0000..=0x047F_FFFF => {
+                        Some((a & 0x007F_FFFF) as usize)
+                    }
+                    _ => None,
+                }
+            };
+            if let (Some(so), Some(doff)) = (linear_vram(s), linear_vram(d)) {
+                let chunk = remaining.min(VRAM_SIZE - so).min(VRAM_SIZE - doff);
+                self.vram.copy_within(so..so + chunk, doff);
+                self.mark_vram_range_dirty(doff, chunk);
+                done += chunk as u32;
+                continue;
+            }
+            let byte = self.g2_read_byte(s);
+            self.g2_write_byte(d, byte);
+            done += 1;
+        }
+    }
+
+    /// Copies a byte block from the disc/BIOS path into guest RAM, with a
+    /// per-byte fallback for other memory-mapped destinations.
+    pub fn write_ram_block(&mut self, addr: u32, data: &[u8]) {
+        let mut done = 0usize;
+        while done < data.len() {
+            let a = addr.wrapping_add(done as u32);
+            if let Some(offset) = Self::ram_offset(a) {
+                let chunk = (data.len() - done).min(RAM_SIZE - offset);
+                self.ram[offset..offset + chunk].copy_from_slice(&data[done..done + chunk]);
+                done += chunk;
+                continue;
+            }
+            for (index, &byte) in data[done..].iter().enumerate() {
+                self.write8(a.wrapping_add(index as u32), byte);
+            }
+            break;
         }
     }
 
@@ -1354,10 +1405,7 @@ impl Memory {
         }
         if dgate {
             if ddir {
-                for index in 0..len {
-                    let at = waddr + index * 4;
-                    self.aica[at..at + 4].fill(0);
-                }
+                self.aica[waddr..waddr + len * 4].fill(0);
             } else {
                 for index in 0..len {
                     self.aica_regs.write((drga + index * 4) as u32, 4, 0);
@@ -3129,6 +3177,27 @@ mod tests {
             [0; 8], // EOL
         ]);
         assert_eq!(mem.read32(istnrm) & (1 << 7), 1 << 7);
+    }
+
+    #[test]
+    fn ram_block_and_g2_copy_preserve_ram_vram_and_aica_regions() {
+        let mut mem = Memory::new();
+        let data: Vec<u8> = (0..64).map(|i| i as u8).collect();
+        mem.write_ram_block(0x8C02_0000, &data);
+        assert_eq!(&mem.ram[0x20000..0x20040], &data[..]);
+
+        mem.g2_copy(0x8C02_0000, 0x8C03_0000, 64);
+        assert_eq!(&mem.ram[0x30000..0x30040], &data[..]);
+
+        mem.g2_copy(0x8C02_0000, 0xA400_0000, 64);
+        assert_eq!(&mem.vram[..64], &data[..]);
+        mem.g2_copy(0xA400_0000, 0xA401_0000, 64);
+        assert_eq!(&mem.vram[0x10000..0x10040], &data[..]);
+
+        mem.g2_copy(0x8C02_0000, 0xA080_0100, 64);
+        assert_eq!(&mem.aica[0x100..0x140], &data[..]);
+        mem.g2_copy(0xA080_0100, 0xA080_0200, 64);
+        assert_eq!(&mem.aica[0x200..0x240], &data[..]);
     }
 
     #[test]

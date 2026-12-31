@@ -771,17 +771,19 @@ fn build_generated_dispatch_source_with_mode(
     gen
 }
 
-fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option<&str>) {
-    let program = match verify::load(disc_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            return;
-        }
-    };
+struct Translation {
+    program: verify::Program,
+    functions: Vec<sh4::discover::Function>,
+}
+
+fn discover_translation(
+    disc_path: &str,
+    max_functions: usize,
+    seeds: Option<&str>,
+) -> Result<Translation, String> {
+    let program = verify::load(disc_path)?;
     if !program.is_known() {
-        eprintln!("copia non riconosciuta: nessun modulo generato");
-        return;
+        return Err("copia non riconosciuta: nessun modulo generato".to_owned());
     }
     let data = &program.data;
     let base = 0x8C01_0000u32;
@@ -806,6 +808,17 @@ fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option
     if let Some(rte_vector) = rte_vector_function {
         functions.push(rte_vector);
     }
+    Ok(Translation { program, functions })
+}
+
+fn translate(disc_path: &str, src_dir: &str, max_functions: usize, seeds: Option<&str>) {
+    let Translation { program, functions } = match discover_translation(disc_path, max_functions, seeds) {
+        Ok(translation) => translation,
+        Err(error) => {
+            eprintln!("{error}");
+            return;
+        }
+    };
     let dir = std::path::Path::new(src_dir).join("gen");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("cartella non creata: {e}");
@@ -893,33 +906,7 @@ pub(crate) fn translate_crates(
     max_functions: usize,
     seeds: Option<&str>,
 ) -> Result<usize, String> {
-    let program = verify::load(disc_path)?;
-    if !program.is_known() {
-        return Err("copia non riconosciuta: nessun modulo generato".to_owned());
-    }
-    let data = &program.data;
-    let base = 0x8C01_0000u32;
-    let p1_seeds = translation_seeds(seeds, base, data, &program.sha256);
-    let p1_functions = sh4::discover::discover_from(data, base, &p1_seeds, max_functions);
-    let p2_functions = p2_seed_functions(data, max_functions, &program.sha256);
-    let vector_function = runtime_vector_function(data);
-    let rte_vector_function = runtime_rte_vector_function(data);
-    println!(
-        "pass indirizzi: P1 {} funzioni, P2 {} funzioni, vettori runtime {}+{} (max_functions={} applicato separatamente per spazio indirizzi)",
-        p1_functions.len(),
-        p2_functions.len(),
-        if vector_function.is_some() { 1 } else { 0 },
-        if rte_vector_function.is_some() { 1 } else { 0 },
-        max_functions
-    );
-    let mut functions = p1_functions;
-    functions.extend(p2_functions);
-    if let Some(vector) = vector_function {
-        functions.push(vector);
-    }
-    if let Some(rte_vector) = rte_vector_function {
-        functions.push(rte_vector);
-    }
+    let Translation { program, functions } = discover_translation(disc_path, max_functions, seeds)?;
 
     const TARGET_CRATES: usize = 32;
     let num_crates = TARGET_CRATES.min(functions.len().max(1));
@@ -986,48 +973,6 @@ pub(crate) fn translate_crates(
         program.revision
     );
     Ok(num_crates)
-}
-
-/// Passo di preparazione senza finestra, come lo esegue RecompLauncher:
-/// verifica la copia, la registra sotto `RECOMPLAUNCHER_DATA` e non compila
-/// nulla (il programma distribuito legge il disco all'avvio). La seconda
-/// apertura riusa il risultato. Stampa righe `progress`, che il launcher legge.
-fn setup(disc_path: &str) {
-    println!("progress 0.1 Checking your copy");
-    let program = match verify::load(disc_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{e}");
-            println!("wrong-input game That file could not be read as a Dreamcast disc image. Pick your own .nrg or .iso copy.");
-            std::process::exit(1);
-        }
-    };
-    if !program.is_known() {
-        println!(
-            "wrong-input game Not a verified copy: 1ST_READ.BIN sha256 is {}.",
-            program.sha256
-        );
-        std::process::exit(1);
-    }
-    println!("progress 0.6 {} ({} bytes)", program.revision, program.data.len());
-
-    let cache = data_dir().join("cache");
-    if let Err(e) = std::fs::create_dir_all(&cache) {
-        println!("Cannot write the cache folder: {e}");
-        std::process::exit(1);
-    }
-    let stamp = cache.join("disc.txt");
-    let line = format!("{}\t{}\t{}\n", program.revision, program.sha256, program.data.len());
-    let same = std::fs::read_to_string(&stamp).map(|t| t == line).unwrap_or(false);
-    if same {
-        println!("progress 1.0 Already prepared for this copy");
-        return;
-    }
-    if let Err(e) = std::fs::write(&stamp, &line) {
-        println!("Cannot write the cache: {e}");
-        std::process::exit(1);
-    }
-    println!("progress 1.0 Ready");
 }
 
 /// Genera il modulo del gioco dalla copia verificata e lo compila in nativo.
@@ -1259,6 +1204,19 @@ fn run_play(_disc_path: &str) {
     }
 }
 
+/// Reuses one scratch Canvas for the software overlay path, resizing only when needed.
+fn scratch_canvas<'a>(
+    slot: &'a mut Option<(i32, i32, canvas::Canvas)>,
+    width: i32,
+    height: i32,
+) -> Option<&'a mut canvas::Canvas> {
+    let same_size = matches!(slot, Some((w, h, _)) if *w == width && *h == height);
+    if !same_size {
+        *slot = canvas::Canvas::new(width, height).map(|c| (width, height, c));
+    }
+    slot.as_mut().map(|(_, _, c)| c)
+}
+
 /// Esegue il binario originale: stato vivo a schermo, screenshot e self-test.
 /// La vecchia gara ricostruita è stata rimossa: non è avvio, self-test,
 /// screenshot né output di release.
@@ -1333,7 +1291,7 @@ fn run_app(
         win_h,
         background,
     );
-    let canvas = canvas::Canvas::new(WIDTH, HEIGHT);
+    let mut canvas = canvas::Canvas::new(WIDTH, HEIGHT);
 
     let mut g = match game::Game::boot(disc_path) {
         Ok(g) => g,
@@ -1422,6 +1380,7 @@ fn run_app(
     let mut probe_camera_tracker = gpu::motion::CameraMotionTracker::new();
     let mut probe_camera_last_scene = 0u64;
     let black_frame = vec![0xFF00_0000u32; (WIDTH * HEIGHT) as usize];
+    let mut overlay_scratch: Option<(i32, i32, canvas::Canvas)> = None;
 
     for _frame in 0..total_frames {
         let frame_start = std::time::Instant::now();
@@ -1645,7 +1604,7 @@ fn run_app(
                 if !presented_gpu {
                     let needs_overlay = settings_overlay.is_open() || settings_overlay.config.show_fps;
                     if g.stopped.is_some() {
-                        if let Some(c) = &canvas {
+                        if let Some(c) = canvas.as_mut() {
                             view::draw(c, &g, disc_path);
                             if needs_overlay {
                                 let base = c.pixels();
@@ -1655,9 +1614,11 @@ fn run_app(
                         }
                     } else if let Some(f) = &g.frame {
                         if needs_overlay {
-                            if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
+                            if let Some(overlay_canvas) =
+                                scratch_canvas(&mut overlay_scratch, f.width as i32, f.height as i32)
+                            {
                                 settings_overlay.draw_over(
-                                    &overlay_canvas,
+                                    overlay_canvas,
                                     &f.pixels,
                                     f.width as i32,
                                     f.height as i32,
@@ -1672,8 +1633,10 @@ fn run_app(
                         }
                     } else if !fixed_shot && g.stopped.is_none() {
                         if needs_overlay {
-                            if let Some(overlay_canvas) = canvas::Canvas::new(WIDTH, HEIGHT) {
-                                settings_overlay.draw_over(&overlay_canvas, &black_frame, WIDTH, HEIGHT, &hud);
+                            if let Some(overlay_canvas) =
+                                scratch_canvas(&mut overlay_scratch, WIDTH, HEIGHT)
+                            {
+                                settings_overlay.draw_over(overlay_canvas, &black_frame, WIDTH, HEIGHT, &hud);
                                 w.present(&overlay_canvas.pixels(), WIDTH, HEIGHT);
                             } else {
                                 w.present(&black_frame, WIDTH, HEIGHT);
@@ -1681,7 +1644,7 @@ fn run_app(
                         } else {
                             w.present(&black_frame, WIDTH, HEIGHT);
                         }
-                    } else if let Some(c) = &canvas {
+                    } else if let Some(c) = canvas.as_mut() {
                         view::draw(c, &g, disc_path);
                         if needs_overlay {
                             let base = c.pixels();
@@ -1927,10 +1890,9 @@ fn main() {
     let disc = arg_value(&args, "--disc").unwrap_or_else(default_disc);
     let started = Instant::now();
 
-    if let Some(action) = args.get(1).map(String::as_str).filter(|a| matches!(*a, "--launcher-prepare" | "--launcher-start")) {
+    if args.get(1).map(String::as_str) == Some("--launcher-prepare") {
         let result = match arg_value(&args, "--disc") {
-            Some(path) if action == "--launcher-prepare" => launcher::prepare(&path),
-            Some(path) => launcher::start(&path),
+            Some(path) => launcher::prepare(&path),
             None => Err("wrong-input game Choose your own European Sega GT .nrg disc image.".to_owned()),
         };
         if let Err(message) = result {
@@ -1944,7 +1906,9 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--verify-disc") {
-        verify::report(&disc);
+        if !verify::report(&disc) {
+            std::process::exit(1);
+        }
         return;
     }
     if args.iter().any(|a| a == "--mechanics") {
@@ -1959,10 +1923,6 @@ fn main() {
             .filter(|v| !v.starts_with("--"))
             .unwrap_or_else(|| ".".to_string());
         audit_release(&root);
-        return;
-    }
-    if args.iter().any(|a| a == "--setup") {
-        setup(&disc);
         return;
     }
     if args.iter().any(|a| a == "--prepare") {

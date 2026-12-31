@@ -211,7 +211,7 @@ impl Cpu {
         let pc = self.pc;
         // Un campione ogni 64 istruzioni: costo trascurabile, e il profilo
         // dei PC dice dove il guest passa il tempo.
-        if self.steps & 0x3F == 0 {
+        if self.steps & 0x3F == 0 && self.pc_hist.len() < 4096 {
             *self.pc_hist.entry(pc).or_insert(0) += 1;
         }
         self.mem.pc = pc;
@@ -1189,5 +1189,18 @@ mod shift_tests {
         assert_eq!(cpu.r[12], 0x7856_1234);
         exec_raw(&mut cpu, 0x6CC8); // SWAP.B R12, R12 -> 0x7856_3412
         assert_eq!(cpu.r[12], 0x7856_3412);
+    }
+
+    #[test]
+    fn interpreter_pc_histogram_stays_bounded() {
+        let mut cpu = Cpu::new();
+        for addr in 0..4096u32 {
+            cpu.pc_hist.insert(0x8C01_0000 + addr * 2, 1);
+        }
+        cpu.pc = 0x8C02_0000;
+        cpu.mem.write16(cpu.pc, 0x0009); // nop
+        cpu.steps = 63;
+        cpu.step();
+        assert_eq!(cpu.pc_hist.len(), 4096);
     }
 }

@@ -179,6 +179,14 @@ fn untranslated_native_reason(native: bool, pc: u32) -> Option<String> {
     native.then(|| format!("AOT block not compiled for guest PC 0x{pc:08x}"))
 }
 
+fn check_guest_image_fits(ram_len: usize, base: usize, data_len: usize) -> Result<(), String> {
+    if data_len > ram_len.saturating_sub(base) {
+        Err(format!("1ST_READ.BIN too large for guest RAM: {data_len} bytes"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Fixed-size 64-entry ring buffer of recent guest PCs (zero heap churn).
 #[derive(Clone)]
 pub struct PcRing {
@@ -264,11 +272,17 @@ impl Game {
             .read_at(main.lba, main.size as usize)
             .map_err(|e| format!("estrazione fallita: {e}"))?;
         let program_sha256 = crate::sha256::sha256(&data);
+        if crate::verify::known_revision(&program_sha256).is_none() {
+            return Err(format!(
+                "copia non riconosciuta: 1ST_READ.BIN sha256 {program_sha256}"
+            ));
+        }
 
         let mut cpu = dc::Cpu::new();
-        cpu.mem.vmu.attach_file(dc::vmu::default_vmu_path());
         // il Dreamcast carica il binario a 0x8C010000
         let base = 0x0001_0000usize;
+        check_guest_image_fits(cpu.mem.ram.len(), base, data.len())?;
+        cpu.mem.vmu.attach_file(dc::vmu::default_vmu_path());
         cpu.mem.ram[base..base + data.len()].copy_from_slice(&data);
         cpu.pc = 0x8C01_0000;
         cpu.r[15] = 0x8C00_F400; // puntatore di pila iniziale del BIOS
@@ -876,7 +890,14 @@ impl Game {
 
 #[cfg(test)]
 mod native_mode_tests {
-    use super::untranslated_native_reason;
+    use super::{check_guest_image_fits, untranslated_native_reason};
+
+    #[test]
+    fn guest_image_must_fit_inside_guest_ram() {
+        assert!(check_guest_image_fits(0x1000, 0x100, 0xF00).is_ok());
+        assert!(check_guest_image_fits(0x1000, 0x100, 0xF01).is_err());
+        assert!(check_guest_image_fits(0x1000, 0x1000, 1).is_err());
+    }
 
     #[cfg(segagt_game_module)]
     #[test]

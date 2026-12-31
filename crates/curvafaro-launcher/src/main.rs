@@ -47,7 +47,7 @@ fn main() {
         }
         "play" => {
             let disc = PathBuf::from(&settings.disc_path);
-            match runner::prepare_and_spawn_game(&disc, &settings, &data_dir, true, |line| {
+            match runner::prepare_and_spawn_game(&disc, &settings, &data_dir, install_rust, |line| {
                 println!("{line}");
                 let _ = io::stdout().flush();
             }) {
@@ -61,7 +61,7 @@ fn main() {
         }
         "verify" => {
             let disc = PathBuf::from(&settings.disc_path);
-            runner::verify_disc(&disc, &data_dir, true, |line| {
+            runner::verify_disc(&disc, &data_dir, false, |line| {
                 println!("{line}");
                 let _ = io::stdout().flush();
             })

@@ -128,6 +128,11 @@ impl Canvas {
         self.buf.borrow().clone()
     }
 
+    pub fn with_pixels_mut(&mut self, f: impl FnOnce(&mut [u32])) {
+        let mut buf = self.buf.borrow_mut();
+        f(&mut buf);
+    }
+
     pub fn blit(&self, pixels: &[u32], width: i32, height: i32, x: i32, y: i32) {
         let mut buf = self.buf.borrow_mut();
         for row in 0..height {

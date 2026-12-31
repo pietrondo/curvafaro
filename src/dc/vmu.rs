@@ -62,17 +62,48 @@ impl Vmu {
     /// Attaches a backing file (`{data}/saves/vmu_a1.bin`). Loads an existing
     /// non-empty 128 KB VMU image if present, or writes a freshly formatted one.
     pub fn attach_file(&mut self, path: PathBuf) {
-        if let Ok(bytes) = fs::read(&path) {
-            if bytes.len() == VMU_SIZE && bytes.iter().any(|&b| b != 0) {
+        match fs::read(&path) {
+            Ok(bytes) if bytes.len() == VMU_SIZE && bytes.iter().any(|&b| b != 0) => {
                 self.flash.copy_from_slice(&bytes);
                 self.path = Some(path);
                 self.dirty = false;
-                return;
+            }
+            Ok(_) => {
+                let backup = path.with_extension("bin.bak");
+                match fs::rename(&path, &backup) {
+                    Ok(()) => {
+                        eprintln!(
+                            "warning: unreadable VMU save preserved at {}",
+                            backup.display()
+                        );
+                        self.path = Some(path);
+                        self.dirty = true;
+                        let _ = self.flush();
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "warning: cannot preserve VMU save {}: {error}; save disabled",
+                            path.display()
+                        );
+                        self.path = None;
+                        self.dirty = false;
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.path = Some(path);
+                self.dirty = true;
+                let _ = self.flush();
+            }
+            Err(error) => {
+                eprintln!(
+                    "warning: cannot read VMU save {}: {error}; save disabled",
+                    path.display()
+                );
+                self.path = None;
+                self.dirty = false;
             }
         }
-        self.path = Some(path);
-        self.dirty = true;
-        let _ = self.flush();
     }
 
     /// Persists the 128 KB VMU image to disk if attached and modified.
@@ -88,9 +119,9 @@ impl Vmu {
         }
         let tmp = path.with_extension("bin.tmp");
         fs::write(&tmp, &self.flash[..]).map_err(|e| e.to_string())?;
-        if fs::rename(&tmp, path).is_err() {
-            fs::write(path, &self.flash[..]).map_err(|e| e.to_string())?;
+        if let Err(error) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
+            return Err(error.to_string());
         }
         self.dirty = false;
         Ok(())
@@ -217,7 +248,7 @@ impl Vmu {
                         }
                         self.writes += 1;
                         self.dirty = true;
-                        if self.flush().is_err() {
+                        if phase == 3 && self.flush().is_err() {
                             return (MDRE_FILE_ERROR, Vec::new());
                         }
                         (MDRS_DEVICE_REPLY, Vec::new())
@@ -259,23 +290,13 @@ pub fn default_vmu_path() -> PathBuf {
             }
         }
     }
-    if cfg!(windows) {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            return Path::new(&appdata)
-                .join("curvafaro")
-                .join("saves")
-                .join("vmu_a1.bin");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return Path::new(&home)
-            .join(".local")
-            .join("share")
-            .join("curvafaro")
-            .join("saves")
-            .join("vmu_a1.bin");
-    }
     PathBuf::from("recompdata").join("saves").join("vmu_a1.bin")
+}
+
+impl Drop for Vmu {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
 }
 
 fn default_media_info_bytes() -> [u8; 24] {
@@ -358,7 +379,8 @@ mod tests {
 
     #[test]
     fn vmu_maple_block_write_read_and_disk_persistence_round_trip() {
-        let dir = std::env::temp_dir().join("curvafaro-vmu-test");
+        let dir = std::env::temp_dir().join(format!("curvafaro-vmu-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         let save_path = dir.join("vmu_a1.bin");
         let _ = fs::remove_file(&save_path);
@@ -406,6 +428,23 @@ mod tests {
                 assert_eq!(got, 0x5347_0000 | ((phase as u32) << 8) | (w as u32));
             }
         }
-        let _ = fs::remove_file(&save_path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_vmu_save_is_preserved_as_backup_before_formatting() {
+        let dir = std::env::temp_dir().join(format!("curvafaro-vmu-corrupt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let save_path = dir.join("vmu_a1.bin");
+        fs::write(&save_path, b"truncated-save").unwrap();
+
+        let mut vmu = Vmu::new();
+        vmu.attach_file(save_path.clone());
+
+        let backup = save_path.with_extension("bin.bak");
+        assert_eq!(fs::read(&backup).unwrap(), b"truncated-save");
+        assert_eq!(fs::read(&save_path).unwrap().len(), VMU_SIZE);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

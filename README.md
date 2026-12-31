@@ -193,7 +193,6 @@ and no game file is ever copied into the project.
 | `--verify-disc` | list the disc and identify `1ST_READ.BIN` by SHA-256 |
 | `--mechanics` | read the game's options, tables and constants off the disc |
 | `--prepare [--max N]` | translate the SH-4 code into `src/gen/` (then `cargo build --release`) |
-| `--setup` | headless preparation for RecompLauncher: verify the copy, record it under `RECOMPLAUNCHER_DATA`, compile nothing |
 | `--window` (`diag` only) | open an interactive Win32 window (960×720) with live keyboard→Maple controls |
 | `--boot <N> [--native] [--start \| --start-after M] [--frame f]` | diagnostic boot up to N instructions; optional START press and PNG frame capture |
 | `--trace <N> --every M --trace-out f` | regression trace (PC, registers, RAM, frames) |
@@ -205,8 +204,9 @@ and no game file is ever copied into the project.
 | `--disasm`, `--scan-thunks`, `--diff-test` | SH-4 analysis tools |
 
 `--prepare` needs a Rust toolchain: it writes Rust modules and then tells you to compile
-them. That is a developer step, not the player step. `--setup` is the player step and
-needs nothing installed.
+them. That is a developer step. The player step is Easy Setup through `curvafaro-launcher`
+(`prepare` / `play`), which verifies the copy and builds the native game locally, installing
+the portable Rust toolchain first if it is missing.
 
 ## RecompLauncher Easy Setup (`v0.2.4`)
 
@@ -257,35 +257,31 @@ The release is built from the official RecompLauncher SDK
 **It is not validated yet, and nothing is published before the tests below pass.** A
 readable `recomplauncher.json` alone does not make a working release.
 
-What the package is:
+The current Easy Setup package is built by `tools/package-recomplauncher.ps1` (Windows)
+and `tools/package-recomplauncher.sh` (Linux). It contains the launcher executable plus
+the clean Rust runtime sources and `recomplauncher.json`; it never contains generated game
+code or disc data.
 
-- **Portable files only.** Windows x64: a ZIP of the folder
-  (`recomp-gt-<version>-Windows-x64.zip`). Linux x64: a tarball of the same folder
-  (`recomp-gt-<version>-Linux-x64.tar.gz`) and an AppImage of it. Never an `.msi` or a
-  `setup.exe`: the launcher does not run installers.
-- **`recomplauncher.json` at the top of the ZIP and at the AppDir root.** It is kept in
-  the repo and copied by the packaging script, never re-typed into a release by hand.
-- **One program for setup and play.** `prepare` runs `segagt --setup --disc "{input:game}"`;
-  `start` runs `segagt --disc "{input:game}"`. The program that runs is the one in the
-  package.
-- **Nothing to compile on the player's PC.** `--setup` verifies the copy and writes one
-  small record; it does not call `cargo`. The player never installs Rust or Cargo. If a
-  local translation step is added later, it must keep that property, and `prepare` will
-  carry it.
+- **Portable files only.** Never an `.msi` or a `setup.exe`: the launcher does not run
+  installers.
+- **`recomplauncher.json` at the top of the archive.** It is kept in the repo and copied by
+  the packaging script, never re-typed into a release by hand.
+- **One program for setup and play.** `prepare` runs `curvafaro-launcher prepare
+  --disc="{input:game}"`; `start` runs `curvafaro-launcher play --disc="{input:game}"`.
+- **Local translation on the player's PC.** `prepare` verifies the copy, translates it and
+  compiles the native game under `{data}/cache/native-build`, installing the portable Rust
+  toolchain first if needed and allowed by the setup option.
 - **Data under `RECOMPLAUNCHER_DATA`.** `{install}/recompdata`, created by the launcher and
   passed as `RECOMPLAUNCHER_DATA`; the cache lives in its `cache/` folder. Nothing is
   written next to the program, because an update replaces those files.
 - **No fixed paths, no privileges.** No absolute path from anyone's PC, no writing outside
   `{install}` and `{data}`, no administrator rights.
-- **Linux runs unpacked.** The launcher always unpacks the AppImage and runs it from a
-  plain folder, so `APPIMAGE` is never set and the AppImage is not mounted in place. The
-  program must work from wherever it is unpacked.
 
 Packaging:
 
 ```
-pwsh tools/package-release.ps1            # Windows x64 zip
-bash tools/package-release.sh             # Linux x64 tarball, plus AppImage if appimagetool is present
+pwsh tools/package-recomplauncher.ps1 -Out dist/curvafaro-windows-x64.zip
+sh tools/package-recomplauncher.sh dist/curvafaro-linux-x86_64.tar.gz
 ```
 
 Still to prove before any release, on clean PCs and on both systems:
@@ -294,7 +290,6 @@ Still to prove before any release, on clean PCs and on both systems:
 - [ ] A wrong disc is refused with a readable reason, and the player can pick again.
 - [ ] The second launch reuses the prepared result and does not redo the work.
 - [ ] Play starts the game from the package, on Windows and on Linux.
-- [ ] The AppImage runs after unpacking, from the folder the launcher uses.
 - [ ] `--audit-release` passes on the tagged tree, and the packaging script finds no game
       data in either archive.
 
@@ -315,7 +310,8 @@ flow is adapted, not assumed.
 - **The disc is not found.** Pass `--disc "<file>"`, or set `SEGAGT_DISC`. Under the
   launcher the path is passed for you.
 - **`--prepare` says to run cargo.** That is expected: the developer step writes Rust
-  modules, then you compile them. Players use `--setup`, which does not compile.
+  modules, then you compile them. Players use Easy Setup (`curvafaro-launcher prepare`),
+  which compiles the native build locally.
 - **Black frame around 200M or 2.0B.** Expected on transitions: `Presented by SEGA®` appears around 350M–700M, `MPEG Sofdec` around 1.2B, and the splash loop exits into a fade-to-black transition near 2.0B. Use `--window` or capture past the transition to inspect subsequent screens.
 - **No window or audio on Linux.** Ensure `DISPLAY` is set for the X11 window (`libX11.so.6` loaded via `dlopen`) and `pacat` (PulseAudio/PipeWire) or `aplay` (ALSA) is installed; headless CLI/screenshot runs skip both automatically.
 

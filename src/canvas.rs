@@ -157,6 +157,15 @@ impl Canvas {
         out
     }
 
+    /// Direct mutable access to the bitmap pixels (row-major 0x00RRGGBB).
+    pub fn with_pixels_mut(&mut self, f: impl FnOnce(&mut [u32])) {
+        let n = (self.width * self.height) as usize;
+        unsafe {
+            let slice = std::slice::from_raw_parts_mut(self.bits, n);
+            f(slice);
+        }
+    }
+
     #[inline]
     pub fn put(&self, x: i32, y: i32, color: u32) {
         if x >= 0 && y >= 0 && x < self.width && y < self.height {

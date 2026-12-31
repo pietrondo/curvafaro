@@ -413,18 +413,25 @@ impl Bios {
                     return 0;
                 }
                 let lba = fad - 150;
+                let total = count as usize * 2048;
                 let mut read_sectors = 0u32;
-                for i in 0..count {
-                    match disc.read_sector(lba + i) {
-                        Ok(sector) => {
-                            for (j, b) in sector.iter().enumerate() {
-                                cpu.mem.write8(dest.wrapping_add(i * 2048 + j as u32), *b);
+                match disc.read_at(lba, total) {
+                    Ok(data) => {
+                        read_sectors = ((data.len() + 2047) / 2048) as u32;
+                        cpu.mem.write_ram_block(dest, &data);
+                    }
+                    Err(e) => {
+                        for i in 0..count {
+                            match disc.read_sector(lba + i) {
+                                Ok(sector) => {
+                                    cpu.mem.write_ram_block(dest.wrapping_add(i * 2048), &sector);
+                                    read_sectors += 1;
+                                }
+                                Err(_) => {
+                                    self.note(format!("GDROM READ fallita a LBA {lba}: {e}"));
+                                    return read_sectors * 2048;
+                                }
                             }
-                            read_sectors += 1;
-                        }
-                        Err(e) => {
-                            self.note(format!("GDROM READ fallita a LBA {lba}: {e}"));
-                            return read_sectors * 2048;
                         }
                     }
                 }

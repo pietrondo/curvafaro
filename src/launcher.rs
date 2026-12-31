@@ -275,7 +275,9 @@ fn is_core_source(name: &str) -> bool {
 fn translation_identity(program: &crate::verify::Program, sources: &[(&str, Vec<u8>)]) -> String {
     let relevant: Vec<_> = sources
         .iter()
-        .filter(|(name, _)| *name == "functions.extra" || name.starts_with("src/sh4/"))
+        .filter(|(name, _)| {
+            matches!(*name, "functions.extra" | "src/main.rs") || name.starts_with("src/sh4/")
+        })
         .map(|(name, bytes)| format!("{name}:{}", crate::sha256::sha256(bytes)))
         .collect();
     format!(
@@ -437,31 +439,6 @@ pub fn prepare(disc: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn start(disc: &str) -> Result<(), String> {
-    let program = check_copy(disc)?;
-    let package = package_root().map_err(|e| e.to_string())?;
-    let sources = source_contents(&package).map_err(|e| e.to_string())?;
-    let root = workspace();
-    let expected = identity(&program, &sources);
-    if !binary(&root).is_file()
-        || !fs::read_to_string(root.join("prepare.done")).is_ok_and(|stamp| stamp == expected)
-    {
-        return Err(
-            "The native build for this copy is missing or outdated. Run Easy Setup first."
-                .to_owned(),
-        );
-    }
-    let status = Command::new(binary(&root))
-        .args(["--native-window", "--disc", disc])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("The native preview stopped with {status}."))
-    }
-}
-
 fn remove_if_present(file: &Path) -> Result<(), String> {
     match fs::remove_file(file) {
         Ok(()) => Ok(()),
@@ -549,6 +526,26 @@ mod tests {
         assert!(files.contains(&"src/gen.rs"));
         assert!(files.contains(&"functions.extra"));
         assert!(!files.iter().any(|name| name.starts_with("src/gen/")));
+    }
+
+    #[test]
+    fn translation_identity_changes_when_main_seed_logic_changes() {
+        let program = crate::verify::Program {
+            data: Vec::new(),
+            sha256: "disc-hash".to_owned(),
+            layout_sha256: "layout-hash".to_owned(),
+            revision: "test".to_owned(),
+        };
+        let sources = vec![
+            ("functions.extra", b"seeds".to_vec()),
+            ("src/main.rs", b"fn seeds_v1() {}".to_vec()),
+        ];
+        let first = translation_identity(&program, &sources);
+        let changed = vec![
+            ("functions.extra", b"seeds".to_vec()),
+            ("src/main.rs", b"fn seeds_v2() {}".to_vec()),
+        ];
+        assert_ne!(first, translation_identity(&program, &changed));
     }
 
     #[test]

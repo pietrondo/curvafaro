@@ -4,8 +4,85 @@
 //! Geometria dei settori verificata sul disco "Sega GT.nrg":
 //! settore da 2336 byte, 8 byte di subheader, 2048 byte di dati utili.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+type Geometry = (u64, u64, u32);
+
+fn geometry_cache() -> &'static Mutex<HashMap<String, Geometry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Geometry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn geometry_cache_file() -> Option<PathBuf> {
+    for key in ["RECOMPLAUNCHER_DATA", "SEGAGT_DATA"] {
+        if let Ok(value) = std::env::var(key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(PathBuf::from(value).join("cache").join("disc-geometry.tsv"));
+            }
+        }
+    }
+    None
+}
+
+fn parse_geometry_line(line: &str) -> Option<(String, Geometry)> {
+    let mut parts = line.split('\t');
+    let key = parts.next()?.to_owned();
+    let sector_size = parts.next()?.parse().ok()?;
+    let base_data_off = parts.next()?.parse().ok()?;
+    let base_lba = parts.next()?.parse().ok()?;
+    Some((key, (sector_size, base_data_off, base_lba)))
+}
+
+fn load_cached_geometry(key: &str) -> Option<Geometry> {
+    if let Some(found) = geometry_cache().lock().ok()?.get(key).copied() {
+        return Some(found);
+    }
+    let path = geometry_cache_file()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let found = text
+        .lines()
+        .filter_map(parse_geometry_line)
+        .find(|(line_key, _)| line_key == key)
+        .map(|(_, geometry)| geometry)?;
+    geometry_cache()
+        .lock()
+        .ok()?
+        .insert(key.to_owned(), found);
+    Some(found)
+}
+
+fn save_cached_geometry(key: &str, geometry: Geometry) {
+    if let Ok(mut cache) = geometry_cache().lock() {
+        cache.insert(key.to_owned(), geometry);
+    }
+    let Some(path) = geometry_cache_file() else {
+        return;
+    };
+    let mut lines: Vec<String> = std::fs::read_to_string(&path)
+        .map(|text| {
+            text.lines()
+                .filter(|line| parse_geometry_line(line).is_some_and(|(k, _)| k != key))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    lines.push(format!(
+        "{key}\t{}\t{}\t{}",
+        geometry.0, geometry.1, geometry.2
+    ));
+    if lines.len() > 16 {
+        lines.drain(..lines.len() - 16);
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, lines.join("\n") + "\n");
+}
 
 pub const SECTOR_SIZE: u64 = 2336;
 pub const DATA_OFFSET: u64 = 8;
@@ -49,7 +126,21 @@ pub struct DiscToc {
 impl Disc {
     pub fn open(path: &str) -> std::io::Result<Disc> {
         let mut file = File::open(path)?;
-        let (sector_size, base_data_off, base_lba) = Self::detect_geometry(&mut file);
+        let metadata = file.metadata()?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let key = format!("{path}|{}|{modified}", metadata.len());
+        let (sector_size, base_data_off, base_lba) = if let Some(found) = load_cached_geometry(&key) {
+            found
+        } else {
+            let detected = Self::detect_geometry(&mut file);
+            save_cached_geometry(&key, detected);
+            detected
+        };
         Ok(Disc {
             file,
             sector_size,
@@ -187,13 +278,15 @@ impl Disc {
             }
         }
         let mut out = Vec::with_capacity(capacity);
+        let mut buf = vec![0u8; DATA_SIZE];
+        self.file.seek(SeekFrom::Start(self.offset_of(lba)))?;
+        let gap = self.sector_size.saturating_sub(DATA_SIZE as u64);
         for i in 0..sectors {
-            self.file.seek(SeekFrom::Start(
-                self.offset_of(lba) + i as u64 * self.sector_size,
-            ))?;
-            let mut buf = vec![0u8; DATA_SIZE];
             self.file.read_exact(&mut buf)?;
             out.extend_from_slice(&buf);
+            if i + 1 < sectors && gap > 0 {
+                self.file.seek(SeekFrom::Current(gap as i64))?;
+            }
         }
         out.truncate(size);
         Ok(out)
@@ -570,6 +663,16 @@ impl Disc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_cache_line_parses_round_trip() {
+        let key = "C:/games/Sega GT.cdi|798970711|12345";
+        let line = format!("{key}\t2336\t455754104\t205023");
+        let (parsed_key, geometry) = parse_geometry_line(&line).unwrap();
+        assert_eq!(parsed_key, key);
+        assert_eq!(geometry, (2336, 455_754_104, 205_023));
+        assert!(parse_geometry_line("broken\tline").is_none());
+    }
 
     #[test]
     fn parse_nrg_toc_extracts_daoi_audio_tracks_and_etnf_data_track() {

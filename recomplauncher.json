@@ -323,6 +323,6 @@
         "storage": "2 GB free space (plus your Sega GT .nrg or .cdi image)"
       }
     },
-    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and your platform C/C++ linker. Windows is the tested interactive platform; the Linux build includes the native launcher GUI and CLI/AOT runtime (interactive Linux game window is not implemented yet). No SEGA assets or generated code are shipped."
+    "notes": "Easy Setup translates and compiles your own Sega GT disc locally using stable Rust (cargo) and your platform C/C++ linker. Windows is the tested interactive platform; the Linux build includes the native launcher GUI, CLI/AOT runtime, and the X11 window with pacat/aplay audio (CPU software rendering). No SEGA assets or generated code are shipped."
   }
 }

@@ -673,7 +673,7 @@ fn main() {
             if use_gpu {
                 if let Some(renderer) = gpu.as_mut() {
                     let cfg = settings_overlay.config.present_config();
-                    let ov_buf = settings_overlay.render_argb_overlay(&hud);
+                    let ov_buf = settings_overlay.render_argb_overlay_cached(&hud);
                     let ov_layer = ov_buf.as_ref().map(|(pixels, ow, oh)| gpu::OverlayLayer {
                         pixels,
                         width: *ow,
@@ -696,9 +696,9 @@ fn main() {
                 let needs_overlay = settings_overlay.is_open() || settings_overlay.config.show_fps;
                 if let Some(f) = &g.frame {
                     if needs_overlay {
-                        if let Some(overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
+                        if let Some(mut overlay_canvas) = canvas::Canvas::new(f.width as i32, f.height as i32) {
                             settings_overlay.draw_over(
-                                &overlay_canvas,
+                                &mut overlay_canvas,
                                 &f.pixels,
                                 f.width as i32,
                                 f.height as i32,

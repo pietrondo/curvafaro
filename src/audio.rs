@@ -3,8 +3,8 @@
 //! card.
 //!
 //! Windows uses the WinMM `waveOut` API (part of every Windows install, no
-//! extra dependency). Linux has no interactive window yet, so the output there
-//! is a silent stub.
+//! extra dependency). Linux pipes stereo PCM to `pacat` (PulseAudio/PipeWire)
+//! with `aplay` (ALSA) as fallback.
 //!
 //! The output queue doubles as the emulation clock: when more than
 //! [`HIGH_WATER_MS`] of sound is queued the frame loop waits, so the game runs
@@ -403,7 +403,7 @@ mod imp {
 pub use imp::Output;
 
 /// Writes interleaved stereo 44.1 kHz i16 samples as a WAV file.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn write_wav(path: &str, samples: &[i16]) -> std::io::Result<()> {
     let data_len = (samples.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data_len as usize);
