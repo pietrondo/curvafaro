@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.13] - 2026-12-31
+
+### Added
+- **GPU post-FX & CRT polish (`src/gpu/d3d11_part_02.rs`)**: curved CRT tube with phosphor grille, sharpness-driven scanlines, halation and vignette; cinematic FX adds wide highlight streaks and a gentle vignette.
+- **Launcher graphics & GUI (`crates/curvafaro-launcher/src/gui_part_01.rs`, `gui_part_02.rs`)**: upscaler dropdown offers Lanczos3, xBRZ and CRT Scanline too; version footer; headless GUI test for the Rust-install checkbox.
+
 ### Fixed
 - **Launcher bootstrap cache (`crates/curvafaro-launcher/src/runner.rs`)**: cached bootstrap binary is reused before checking for Cargo; GUI Verify now honors the Rust-install checkbox.
 - **Linux window focus (`src/win_stub.rs`, `src/win_stub_pad.rs`)**: clears held key state on FocusOut so controls cannot stick after Alt-Tab.
