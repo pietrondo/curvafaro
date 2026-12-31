@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-31
+
+### Fixed
+- **Pinned portable Rust installer (`crates/curvafaro-launcher/src/toolchain.rs`)**: downloads rustup `1.29.4` from versioned archive URLs and verifies pinned SHA-256 hashes for Windows and Linux before running.
+- **GUI Rust-install consent (`crates/curvafaro-launcher/src/gui*.rs`)**: added "Install portable Rust toolchain if missing" checkbox, passed to Prepare and Play.
+- **Audit release path (`src/main_part_05.rs`)**: ignores local runtime `recompdata/` directory during release audit.
+
+### Performance & Maintenance
+- **CPU overlay blend (`src/settings_part_03.rs`)**: fixed-point scaling and integer alpha blending instead of per-pixel divisions (with unit test).
+- **Disc geometry cache (`src/disc_part_01.rs`)**: persists under `recompdata/cache/disc-geometry.tsv` even without launcher env variables; ignored by git.
+- **Modularity**: split all source files over 600 lines into included part files (all source modules now <=600 lines).
+- **Docs**: aligned README/TODO roadmap with shipped `v0.2.5` GPU features; updated status version.
+
 ## [0.2.11] - 2026-12-31
 
 ### Fixed
