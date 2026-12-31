@@ -6,7 +6,7 @@ fn collect_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<St
         if p.is_dir() {
             if matches!(
                 name.as_str(),
-                ".git" | "target" | "dist" | ".godot" | "shots" | ".codegraph" | "graphify-out"
+                ".git" | "target" | "dist" | ".godot" | "shots" | ".codegraph" | "graphify-out" | "recompdata"
             ) {
                 continue;
             }
